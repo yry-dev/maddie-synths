@@ -73,9 +73,11 @@ jobs:
             # A shared library (or the firmware build itself) changed: rebuild all.
             firmwares="$all"
           else
-            # Only the firmware directories that changed.
+            # Only the firmware directories that changed. A sketch sits one
+            # or two levels down (firmwares/<name>/ or firmwares/<platform>/<name>/),
+            # so take both folder names; the filter below drops the platform.
             firmwares="$(echo "$changed" \
-              | sed -n 's#^firmwares/\([^/]*\)/.*#\1#p' \
+              | awk -F/ '$1 == "firmwares" { if (NF >= 3) print $2; if (NF >= 4) print $3 }' \
               | sort -u \
               | jq -R . | jq -cs 'map(select(length > 0))')"
             # Keep only names that are real, buildable firmwares.
