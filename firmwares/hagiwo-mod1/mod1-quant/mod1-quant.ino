@@ -69,7 +69,7 @@ Deliberate changes from the original:
 
 Version History:
   - 1.0 Quant firmware by Sean Luke for AE Modular GRAINS
-  - 1.1 Ported to HAGIWO MOD1; engine extracted to sc::QuantEngine, output
+  - 1.1 Ported to HAGIWO MOD1; engine extracted to sc::QuantCore, output
         converted from the calibrated Mozzi tables to 12-bit 1 V/oct PWM,
         note-change trigger added
 
@@ -107,7 +107,7 @@ constexpr float kCountsPerVolt = (float)(kPitchPwmTop + 1) / kOutputFullScaleVol
 constexpr unsigned long kTrigMs = 10;
 constexpr uint8_t kLedFlash = 200;  // brightness of the note-change flash
 
-sc::QuantEngine quant;
+sc::QuantCore quant;
 
 unsigned long lastMicros = 0;
 unsigned long trigOffMs = 0;

@@ -59,7 +59,7 @@ struct Kick : Mod2Module {
 	};
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::KickVoice voice;
+	sc::KickCore voice;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::BooleanTrigger modeTrigger;

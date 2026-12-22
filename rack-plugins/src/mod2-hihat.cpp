@@ -7,7 +7,7 @@
 	Port of firmwares/mod2-hihat/mod2-hihat.ino (HAGIWO Mod2, RP2350).
 
 	Band-pass filtered noise shaped by an exponential decay, rendered live at
-	Rack's sample rate by the shared sc::HihatVoice (the firmware bakes the same
+	Rack's sample rate by the shared sc::HihatCore (the firmware bakes the same
 	core into a table per strike). Mirrors the Mod2 panel (3 pots, 1 button, 1
 	LED, 4 jacks):
 		POT1   -> Decay time
@@ -55,7 +55,7 @@ struct Hihat : Mod2Module {
 		LIGHTS_LEN
 	};
 
-	sc::HihatVoice voice;
+	sc::HihatCore voice;
 	float accentGain = 1.f; // captured at trigger time (1.0 or 0.5)
 
 	dsp::SchmittTrigger gateTrigger;

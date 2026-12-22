@@ -127,7 +127,7 @@ inline float chordalPolyBLEP(float t, float dt) {
   return 0.0f;
 }
 
-struct ChordalVoice {
+struct ChordalCore {
   // Fundamental in Hz. Upstream derived this from a 1536-entry frequency table
   // indexed at 1/17 semitone; both platforms here use V/oct arithmetic instead.
   float rootFreq = 32.703f;  // C0 — the note upstream plays at 0 V

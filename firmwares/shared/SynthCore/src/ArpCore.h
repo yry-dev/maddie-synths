@@ -20,7 +20,7 @@
 // from a MOD1 sketch: its Biquad names coefficients B0..B2 / A1..A2, and on AVR
 // those are already macros (Arduino's binary.h and the analog-pin defines), so
 // the header fails to compile behind Arduino.h. The xorshift32 steps are
-// therefore written out inline in ArpEngine::nextRandom() below — the same
+// therefore written out inline in ArpCore::nextRandom() below — the same
 // three shifts as sc::xorshift32, so the streams still match. Deliberately a
 // member rather than another free function of that name: RandomCvCore.h,
 // RandomLagCore.h and sc_dsp.h each define one already, and a fourth would
@@ -136,7 +136,7 @@ inline uint8_t arpRootSemitone(float v01) {
 }
 
 // ── The engine ────────────────────────────────────────────────────────────
-struct ArpEngine {
+struct ArpCore {
   int8_t map[kArpMapSize];  // the run of semitone offsets, -1 past the end
   uint8_t mapLen;           // entries actually filled
   int8_t idx;               // cursor into map; -1 means "not started"
@@ -147,7 +147,7 @@ struct ArpEngine {
   int8_t note;              // semitone offset emitted by the last step()
   uint32_t rng;             // PRNG state for the random styles
 
-  ArpEngine() {
+  ArpCore() {
     chord = 0;
     style = 0;
     inversion = 0;

@@ -28,7 +28,7 @@
 
 	Divergences from the firmware: none behavioural — the probability model, the
 	Bernoulli nesting, the 10 ms trigger width and the PRNG all live in
-	sc::GeigerEngine and are shared verbatim, so the same seed gives the same
+	sc::GeigerCore and are shared verbatim, so the same seed gives the same
 	pattern on both. Two Rack-side notes:
 	  - the seed comes from Rack's host RNG at construction and on Initialize
 	    (the firmware mixes ADC noise off its spare CV pins), so two instances of
@@ -79,7 +79,7 @@ struct Geiger : Module {
 		LIGHTS_LEN
 	};
 
-	sc::GeigerEngine geiger;
+	sc::GeigerCore geiger;
 
 	dsp::SchmittTrigger clockIn;
 	dsp::BooleanTrigger manualBtn;

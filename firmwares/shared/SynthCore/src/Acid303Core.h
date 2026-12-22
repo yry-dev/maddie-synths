@@ -45,7 +45,7 @@
 
 namespace sc {
 
-struct Acid303Voice {
+struct Acid303Core {
   // Firmware audio ISR rate; per-sample coefficients below are specified here
   // and re-derived for the host rate so decay/slide times are rate independent.
   static constexpr float kRefRate = 31250.0f;

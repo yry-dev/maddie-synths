@@ -57,7 +57,7 @@ HAGIWO MOD1
 #include <Mod1Common.h>
 #include <RandomLagCore.h>
 
-sc::RandomLagVoice voice;
+sc::RandomLagCore voice;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
 

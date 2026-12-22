@@ -26,7 +26,7 @@
 
 	Everything musical — the nine tonewheel ratios, the 16 registrations, the
 	drawbar taper, the level relationship that makes Full Organ overdrive, and
-	the Leslie — is sc::BookerVoice, shared verbatim with the firmware. This file
+	the Leslie — is sc::BookerCore, shared verbatim with the firmware. This file
 	owns only Rack I/O.
 
 	Three divergences from the firmware, all of them because Rack knows things
@@ -84,7 +84,7 @@ struct Booker : Mod2Module {
 	static constexpr float TUNE_SPAN_OCT = 4.94f;
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::BookerVoice core;
+	sc::BookerCore core;
 
 	dsp::BooleanTrigger leslieButton;
 	dsp::SchmittTrigger gateTrigger;   // IN1 level, with hysteresis

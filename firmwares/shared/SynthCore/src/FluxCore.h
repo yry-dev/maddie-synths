@@ -38,7 +38,7 @@
 
 #include "sc_math.h"
 #include "sc_dsp.h"
-#include "LorenzVoice.h"
+#include "LorenzCore.h"
 
 namespace sc {
 
@@ -53,7 +53,7 @@ static constexpr int kFluxKsBufferMask  = kFluxKsBufferSize - 1;
 static constexpr int kFluxPinkStages    = 6;    // Voss-McCartney rows
 static constexpr int kFluxDroneHarmonics = 16;
 
-class FluxVoice {
+class FluxCore {
  public:
   // Current mode (0..6). Public so the firmware can cycle it with the button.
   uint8_t mode = 0;
@@ -209,7 +209,7 @@ class FluxVoice {
   float shPhase = 0.0f;  // 0..1 clock phase
 
   // ----- quantum (Lorenz chaos) -----
-  LorenzVoice lorenz;
+  LorenzCore lorenz;
   float quantumOut = 0.0f;
 
   // ----- harmonic drone -----

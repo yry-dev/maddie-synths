@@ -104,7 +104,7 @@ inline float motifSemitoneToVolts(int8_t semitone) {
   return (float)semitone * (1.0f / 12.0f);
 }
 
-struct MotifEngine {
+struct MotifCore {
   uint8_t position;  // 0..15, step within the motif
   int8_t note;       // scale-degree index, 0..kMotifNoteMax
   int8_t semitone;   // last emitted pitch, 0..kMotifSemitoneMax
@@ -120,7 +120,7 @@ struct MotifEngine {
   // never reach.  Every byte Motif actually plays is identical.
   uint8_t noise[kMotifNoiseSize];
 
-  MotifEngine() { reset(); }
+  MotifCore() { reset(); }
 
   void reset() {
     position = 0;

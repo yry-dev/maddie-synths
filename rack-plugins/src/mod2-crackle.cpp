@@ -7,7 +7,7 @@
 
 	Port of firmwares/mod2-crackle/mod2-crackle.ino, itself a port of Sean Luke's
 	GRAINS `crackle`. The whole model — when crackles arrive, how long each one
-	lasts, how loud it is — is sc::CrackleVoice, shared verbatim with the
+	lasts, how loud it is — is sc::CrackleCore, shared verbatim with the
 	firmware; this file owns only the Rack I/O.
 
 	Mirrors the Mod2 panel (3 pots, 1 button, 1 LED, 4 jacks):
@@ -48,7 +48,7 @@
 
 	License:
 	Apache License 2.0, Copyright 2024 Sean Luke (sean@cs.gmu.edu) — this module
-	and its sc::CrackleVoice are derived from the GRAINS `crackle` firmware
+	and its sc::CrackleCore are derived from the GRAINS `crackle` firmware
 	(github.com/eclab/grains), and Apache 2.0 permits modification and
 	redistribution only so long as the license notice ships with every copy or
 	substantial portion of the work, and modified files carry prominent notice of
@@ -78,7 +78,7 @@ struct Crackle : Mod2Module {
 	enum LightId { CRACKLE_LIGHT, LIGHTS_LEN };
 
 	// The whole model lives in the shared core (same code as the firmware).
-	sc::CrackleVoice voice;
+	sc::CrackleCore voice;
 
 	dsp::SchmittTrigger gateTrigger;
 

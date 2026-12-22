@@ -38,7 +38,7 @@ struct MemoirFrame {
   float led;   // 0..1 panel LED
 };
 
-struct MemoirEngine {
+struct MemoirCore {
   // Storage geometry, unchanged from upstream.  9 bits of CV leaves bit 1 of
   // the high byte free for the gate, which is what makes a frame fit in two:
   //

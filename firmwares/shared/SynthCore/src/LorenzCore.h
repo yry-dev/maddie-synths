@@ -49,7 +49,7 @@ inline LorenzParams lorenzMapParams(float pot1, float pot2, float pot3, bool slo
 
 // The attractor state. x/y are naturally bipolar (~+/-30), z is unipolar
 // (~0..50). reset() restores the firmware's power-on seed.
-struct LorenzVoice {
+struct LorenzCore {
   float x = 0.1f;
   float y = 0.0f;
   float z = 0.0f;

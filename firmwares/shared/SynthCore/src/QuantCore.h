@@ -132,7 +132,7 @@ inline float quantNoteVolts(uint8_t note) {
   return (float)note * (1.0f / 12.0f);
 }
 
-struct QuantEngine {
+struct QuantCore {
   // Upstream getPitch()'s state: the running filtered value, the two previous
   // raw reads that feed the median, and the countdown that holds the filter
   // open for a few ticks after a jump.

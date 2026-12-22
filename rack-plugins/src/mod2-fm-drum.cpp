@@ -26,7 +26,7 @@
 
 	Deviation: knob directions are non-inverted (CW = more); the firmware inverts
 	some pots purely as a hardware-pickup choice. The FM synthesis is the shared
-	sc::FmDrumVoice core, identical to the firmware.
+	sc::FmDrumCore core, identical to the firmware.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -81,7 +81,7 @@ struct FMDrum : Mod2Module {
 	};
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::FmDrumVoice voice;
+	sc::FmDrumCore voice;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::BooleanTrigger modeButton;

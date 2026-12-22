@@ -31,12 +31,12 @@
 		DIV / SWING     -> latch one to retarget the encoder; latch BOTH to pause
 
 	Everything above the I/O — tempo, the ratio's two directions, swing, tap
-	averaging, the pause latch and the digit formatting — is sc::ClkEngine and
+	averaging, the pause latch and the digit formatting — is sc::ClkCore and
 	friends, shared verbatim with the firmware. This file owns only Rack I/O, the
 	encoder widget and the display widget.
 
 	Timing translation: the firmware's Timer1 fires an interrupt and asks the
-	engine how long until the next tick; here ClkEngine::step() subtracts
+	engine how long until the next tick; here ClkCore::step() subtracts
 	args.sampleTime from the same countdown. Identical tempo at any sample rate,
 	and the 16 ms pulse width is the engine's own constant rather than OCR1B.
 
@@ -58,7 +58,7 @@
 
 	License:
 	MIT License, Copyright 2015-2020 Julian Knight — this module and its
-	sc::ClkEngine are derived from rabid.audio's `clock`, and MIT permits
+	sc::ClkCore are derived from rabid.audio's `clock`, and MIT permits
 	modification and redistribution (including commercially) only so long as the
 	copyright and permission notice ships with every copy or substantial portion
 	of the software. The full notice is kept verbatim at
@@ -110,7 +110,7 @@ struct RabidClk : Module {
 	};
 
 	// Shared engine + UI helpers, all from ClkCore.h.
-	sc::ClkEngine clk;
+	sc::ClkCore clk;
 	sc::ClkTapTempo tapTempo;
 	sc::ClkPauseState pauseState;
 	// Whichever parameter the encoder last moved owns the display for 1.5 s,

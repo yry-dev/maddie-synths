@@ -55,7 +55,7 @@ struct HihatFrame {
     float env;
 };
 
-struct HihatVoice {
+struct HihatCore {
     bool  playing     = false;
     float strikePhase = 0.0f;    // 0..1 across the full strike window
     float env         = 0.0f;    // current envelope amplitude

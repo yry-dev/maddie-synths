@@ -96,7 +96,7 @@ volatile float phase = 0.0f;      // fractional table index
 uint16_t finalTable[TABLE_SIZE];  // clipped & tapered copy streamed by PWM
 
 // Shared FM synthesis core: fills finalTable on each strike (one sample/tick).
-sc::FmDrumVoice fmVoice;
+sc::FmDrumCore fmVoice;
 
 /**********************  PWM slice numbers (set in setup)  *******************/
 uint sliceAudio;  // GPIO1 – PWM channel B → audio

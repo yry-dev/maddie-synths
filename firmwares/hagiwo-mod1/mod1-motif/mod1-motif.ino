@@ -128,7 +128,7 @@ const unsigned long triggerTime = 10;
 // (3.9 ms); the clock input is read every loop regardless.
 const unsigned long controlIntervalMs = 4;
 
-sc::MotifEngine engine;
+sc::MotifCore engine;
 
 mod1::EdgeInput clockEdge(LOW);
 mod1::EdgeInput resetEdge(LOW);

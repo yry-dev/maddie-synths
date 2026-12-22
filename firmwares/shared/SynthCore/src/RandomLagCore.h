@@ -80,7 +80,7 @@ inline RandomLagParams randomLagMapParams(float pot0, float pot1, float pot2,
 }
 
 // Walk + lag voice state.  reset() restores power-on defaults.
-struct RandomLagVoice {
+struct RandomLagCore {
     float    walkPhase   = 0.5f;
     float    laggedPhase = 0.5f;
     bool     gravityMode = false;   // toggled by button; readable from outside

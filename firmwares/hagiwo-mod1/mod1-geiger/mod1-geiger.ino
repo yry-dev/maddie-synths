@@ -117,7 +117,7 @@ const int buttonPin     = mod1::PIN_BUTTON;  // Manual clock
 const int ledPin        = mod1::PIN_LED;     // Activity LED
 
 // Shared engine (probability model + pulse timer)
-sc::GeigerEngine geiger;
+sc::GeigerCore geiger;
 
 // Clock edge detection on F1
 mod1::EdgeInput clockEdge(LOW);

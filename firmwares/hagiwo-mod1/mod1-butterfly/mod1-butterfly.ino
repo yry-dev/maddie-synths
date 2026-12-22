@@ -50,7 +50,7 @@ Version History:
 #include <Arduino.h>
 #include <EEPROM.h>
 #include <Mod1Common.h>
-#include <LorenzVoice.h>  // Shared Lorenz core (also used by the VCV Rack port)
+#include <LorenzCore.h>  // Shared Lorenz core (also used by the VCV Rack port)
 
 #define EEPROM_ADDR 0  // Address to store slowMode
 
@@ -72,7 +72,7 @@ mod1::DebouncedInput buttonDebounce(50, HIGH);
 mod1::EdgeInput triggerEdge(LOW);
 
 // Lorenz state lives in the shared core; dt is kept for the LED blink timing.
-sc::LorenzVoice lorenz;
+sc::LorenzCore lorenz;
 float dt = 0.01;
 
 void setup() {

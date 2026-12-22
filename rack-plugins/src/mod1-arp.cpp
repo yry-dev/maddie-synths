@@ -6,7 +6,7 @@
 
 	Port of firmwares/mod1-arp/mod1-arp.ino, itself a port of Sean Luke's GRAINS
 	`arp`. The chord tables, the twelve traversal styles and the inversion rule
-	live in sc::ArpEngine; this file owns only the Rack I/O.
+	live in sc::ArpCore; this file owns only the Rack I/O.
 
 	Mirrors the Mod1 hardware: 3 pots, 1 push button, 1 PWM LED and 4 flexible
 	jacks (F1..F4). For the Arp firmware:
@@ -76,7 +76,7 @@ struct Arp : Module {
 		LIGHTS_LEN
 	};
 
-	sc::ArpEngine arp;
+	sc::ArpCore arp;
 	dsp::SchmittTrigger clockTrigger;
 
 	// The gate trails the clock's rising edge so an envelope reads the new note
