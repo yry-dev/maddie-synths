@@ -62,7 +62,10 @@ _Avoid_: Panel mode, generic panel
 ### Hardware and build
 
 **Board**:
-The shared electronics of a platform. A board becomes a given module when it carries that module's firmware and faceplate.
+The electronics of a module: the PCB with its parts. The firmware runs on it.
+
+**Unit**:
+One built copy of a module: a board with its faceplate fitted and its firmware flashed.
 
 **Platform**:
 A board that several modules share: MOD1, MOD2, or #30.
