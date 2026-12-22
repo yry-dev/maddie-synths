@@ -133,12 +133,21 @@ jobs:
           while IFS= read -r fw; do
             [ -n "$fw" ] || continue
             echo "=== Building $fw (${{ matrix.fqbn }}) ==="
+            # Sketches are grouped by platform (firmwares/hagiwo-mod1/mod1-arp/)
+            # and a few stay flat (firmwares/rabid-audio-clk/). Find the real
+            # folder from the flat name, as the root Makefile's fwdir does.
+            ino="$(ls firmwares/*/"$fw/$fw.ino" firmwares/"$fw/$fw.ino" 2>/dev/null | head -n1)"
+            if [ -z "$ino" ]; then
+              echo "::warning title=firmware build skipped::$fw has no sketch folder under firmwares/"
+              failed="$failed $fw"
+              continue
+            fi
             if arduino-cli compile \
                 --config-file arduino-cli.yaml \
                 --fqbn "${{ matrix.fqbn }}" \
                 --libraries firmwares/shared \
                 --output-dir "out/$fw" \
-                "firmwares/$fw"; then
+                "$(dirname "$ino")"; then
               cp "out/$fw/$fw.ino.${{ matrix.ext }}" "artifacts/$fw.${{ matrix.ext }}"
               built="$built $fw"
             else
