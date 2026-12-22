@@ -225,3 +225,17 @@ plugin targets, so `v2608.15` ships as plugin version `2.2608.15`. Bump
 Read the nearest sibling module (firmware + core + Rack `.cpp`) and
 `rack-plugins/PORTING.md`, and match them. If no precedent exists, ask before
 inventing one.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in GitHub Issues on `yry-dev/maddie-synths`; use the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five default labels: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Domain docs
+
+Single-context: one `GLOSSARY.md` and `docs/adr/` at the repo root. See `docs/agents/domain.md`.
