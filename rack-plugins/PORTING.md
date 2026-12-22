@@ -7,15 +7,15 @@ re-implementing each module's DSP twice (once in the `.ino`, once in the Rack
 ```
                 ┌────────────────────────────────────────────┐
                 │  firmwares/shared/SynthCore/src/*.h          │
-                │  pure C++ voice cores (no Arduino, no Rack)  │
+                │  pure C++ cores (no Arduino, no Rack)        │
                 │   - sc_math.h   shared math/mapping          │
                 │   - sc_dsp.h    shared DSP (Biquad, noise,   │
                 │                 soft-clip, DC block, Q12) —  │
                 │                 pure ports of Mod2Common DSP │
-                │   - <Name>Core.h  one engine per module      │
+                │   - <Name>Core.h  one core per module        │
                 └───────────────┬───────────────┬──────────────┘
                                 │               │
-            #include <LorenzVoice.h>     #include <LorenzVoice.h>
+            #include <LorenzCore.h>      #include <LorenzCore.h>
                                 │               │
         ┌───────────────────────▼──┐   ┌────────▼───────────────────────┐
         │ firmwares/mod1-butterfly │   │ rack-plugins/src/mod1-butterfly.cpp       │
@@ -30,7 +30,7 @@ The core compiles on **AVR (MOD1 / Arduino Nano)**, **RP2350 (MOD2)**, and the
 only — never `Arduino.h`, `rack.hpp`, or the Pico SDK — and uses `float`, no heap
 allocation, and no STL containers (AVR-friendly).
 
-The core is **sample-rate independent**: every engine advances by a caller-supplied
+The core is **sample-rate independent**: every core advances by a caller-supplied
 `dt` (seconds). The firmware drives it at its native loop / audio rate; Rack drives
 it at `args.sampleTime`. Same math, same sound.
 
@@ -38,17 +38,17 @@ it at `args.sampleTime`. Same math, same sound.
 
 - **Firmware:** `SynthCore` is a normal Arduino library under
   `firmwares/shared/` (which `make` and `scripts/build-fw.fish` already pass to
-  `arduino-cli --libraries`). Sketches just `#include <LorenzVoice.h>`.
+  `arduino-cli --libraries`). Sketches just `#include <LorenzCore.h>`.
 - **VCV Rack:** `rack-plugins/Makefile` adds `-I../firmwares/shared/SynthCore/src` to
   `CXXFLAGS`, so the plugin sees the same headers.
 
-## The Voice pattern
+## The Core pattern
 
-Each engine is a small struct with:
+Each core is a small struct with:
 
 - plain state members (`reset()` returns them to the firmware's power-on values),
 - a parameter-mapping free function that turns **normalised 0..1 controls** into
-  engine units (so the knob math is shared, not just the DSP),
+  the core's units (so the knob math is shared, not just the DSP),
 - a per-sample (or per-step) `process()`/`step()` taking `dt`.
 
 Platform code stays thin and owns only I/O:
@@ -65,7 +65,7 @@ Platform code stays thin and owns only I/O:
 
 1. **Find the algorithm** in the `.ino` — the part that isn't `analogRead`,
    `digitalWrite`, PWM register pokes, or `millis()` bookkeeping.
-2. **Add a core header** `firmwares/shared/SynthCore/src/<Name>Voice.h` in
+2. **Add a core header** `firmwares/shared/SynthCore/src/<Name>Core.h` in
    `namespace sc`: state + `reset()` + a `…MapParams(pot0,pot1,pot2,…)` mapper +
    a `process(dt,…)`/`step(…)`. Reuse helpers from `sc_math.h`.
 3. **Thin the firmware:** replace the inline math with the core; keep all I/O.
@@ -75,8 +75,8 @@ Platform code stays thin and owns only I/O:
    Rack voltages. Register it in `plugin.cpp`, `plugin.hpp`, `plugin.json`.
 5. **Build both** (`make <firmware>` and `cd rack-plugins && make`).
 
-See `LorenzVoice.h` + `mod1-butterfly` + `mod1-butterfly.cpp` (CV/control example) and
-`ClavesVoice.h` + `mod2-claves` + `mod2-claves.cpp` (audio example) as references.
+See `LorenzCore.h` + `mod1-butterfly` + `mod1-butterfly.cpp` (CV/control example) and
+`ClavesCore.h` + `mod2-claves` + `mod2-claves.cpp` (audio example) as references.
 
 ## Behavior notes (intended convergences)
 
@@ -98,7 +98,7 @@ port historically differed. These choices are deliberate:
   firmware's 64-point interpolated LUT. The result is slightly cleaner (no LUT
   interpolation harmonics); the strike envelope and length match within float
   tolerance.
-- **Closed-form replaces lookup tables in several voices** to keep the mod1/AVR
+- **Closed-form replaces lookup tables in several cores** to keep the mod1/AVR
   cores RAM-light: LFO waveforms (was six PROGMEM tables), EG / Dual-AD exp
   curves, and Euclidean patterns (on-the-fly Bjorklund vs stored tables).
   Mathematically equivalent to the tables within float precision.
@@ -122,23 +122,23 @@ port historically differed. These choices are deliberate:
   compander (duration = 40960/D ms). Exact at the sample points (40 / 142 / 519
   / 2276 ms), ≤4.5% across the musical range; the earlier power-law / pure-exp
   fits were 2.5–3× off mid-dial and were replaced.
-- **PRNG**: all random voices use portable `sc::xorshift32` (not Arduino
+- **PRNG**: all random cores use portable `sc::xorshift32` (not Arduino
   `random()`), so firmware and Rack produce bit-identical sequences from the
   same seed.
 
 ### `rabid-audio-clk` — a clock, not a voice
 
 `ClkCore.h` is the first core that is a *scheduler* rather than a per-sample
-engine, so the split falls in a different place: the core owns the tempo,
+core, so the split falls in a different place: the core owns the tempo,
 subdivision, swing and pulse state machine and answers one question — *how long
 until the next tick* — while each platform supplies the time source. The
 firmware's Timer1 COMPA interrupt writes that interval into `OCR1A`; Rack's
-`ClkEngine::step(dt)` counts it down per sample. Same ticks, same swing, same
+`ClkCore::step(dt)` counts it down per sample. Same ticks, same swing, same
 `beatOut()`/`divOut()` levels.
 
 - **The 1586-entry PROGMEM `CLOCK_LOOKUP` table is gone.** Every entry equalled
   `trunc(937500 / clock)` — i.e. `trunc(period_seconds × 15625)` for Timer1's
-  64 µs tick — so the engine works in seconds and the sketch scales on the way
+  64 µs tick — so the core works in seconds and the sketch scales on the way
   out. Verified against all 1586 entries: bit-identical, and ~3.2 KB of AVR flash
   returned (the sketch builds at 24 % of an ATmega328P).
 - **Swing is applied to seconds, not to a truncated timer count.** The original
@@ -157,8 +157,8 @@ firmware's Timer1 COMPA interrupt writes that interval into `OCR1A`; Rack's
   disagreed: `setSubdivisions` clamped to `[-4, 8]` while `incrementSubdivisions`
   clamped to `[-8, 4]`. The core keeps the range the encoder can actually reach.
 - **EEPROM validation widened.** The original rejected any stored tempo above
-  300 BPM although the engine goes to 400, silently discarding a saved fast
-  tempo; the sketch now range-checks against the engine's real limits, and checks
+  300 BPM although the core goes to 400, silently discarding a saved fast
+  tempo; the sketch now range-checks against the core's real limits, and checks
   the subdivision and swing fields too.
 - **One 7-segment font, two consumers.** `sc::clkSegments()` returns a standard
   a–g mask; the sketch permutes it into its two PCB bit orders (the CLK's centre
