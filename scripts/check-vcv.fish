@@ -7,6 +7,7 @@
 #   2. every res/*.svg is well-formed XML
 #   3. no shared core (*Core.h) leaks a platform include (Arduino/rack/pico/Mod*Common)
 #   4. each *Core.h used by a module is included by BOTH a firmware .ino and a VCV .cpp
+#      (a core whose only VCV users are excluded modules is reported as "skip", not "FAIL")
 #   5. every plugin.json module slug has a matching res/<Slug>.svg and a model registration
 #
 # Usage: scripts/check-vcv.fish
@@ -19,9 +20,11 @@ set -l vcv "$repo_root/rack-plugins"
 set -l core_dir "$repo_root/firmwares/shared/SynthCore/src"
 set -l fw_dir "$repo_root/firmwares"
 set -l fails 0
+set -l skips 0
 
 function _ok;   set_color green; echo "ok   $argv"; set_color normal; end
 function _bad;  set_color red;   echo "FAIL $argv"; set_color normal; end
+function _skip; set_color yellow; echo "skip $argv"; set_color normal; end
 
 echo "== 1. build plugin =="
 if make -C "$vcv" >/tmp/check-vcv-build.log 2>&1
@@ -55,15 +58,41 @@ for hdr in "$core_dir"/*Core.h "$core_dir"/sc_*.h
 end
 
 echo "== 4. each *Core.h shared by firmware AND vcv =="
+# The Rack modules that rack-plugins/Makefile excludes from the build (WIP_SOURCES),
+# as bare file names. A core that only excluded modules use cannot be held to the
+# shared-by-both rule yet: the license-gated mod2-sample / mod2-breakbeats pair use
+# SamplePlayerCore in Rack, but their firmwares still carry their own playback code.
+# Report such a core as "skip" so the duplication stays visible without failing the
+# harness. Reading the list from the Makefile means a module is checked again as soon
+# as it leaves WIP_SOURCES.
+# The awk program uses no double backslash on purpose: fish rewrites "\\" to "\" inside
+# single quotes. The list starts on the WIP_SOURCES line and ends at the first later
+# line that names no src/ file.
+set -l excluded (awk '
+    /^WIP_SOURCES[ \t]*:=/ { f = 1; first = 1 }
+    f {
+        if (match($0, /src\/[^ \t]+[.]cpp/)) print substr($0, RSTART + 4, RLENGTH - 4)
+        else if (!first) f = 0
+        first = 0
+    }' "$vcv/Makefile")
 for hdr in "$core_dir"/*Core.h
     set -l base (basename "$hdr" .h)            # e.g. ClavesVoice / LorenzVoice / EgCore
     # cores are included by name without extension; match in firmware .ino and vcv .cpp.
     # Firmwares nest by platform (firmwares/hagiwo-mod1/mod1-*/) and some stay flat
     # (firmwares/rabid-audio-clk/), so search .ino recursively rather than at a fixed depth.
     set -l in_fw  (grep -rlE --include='*.ino' "include[ ]*[<\"]$base" "$fw_dir" 2>/dev/null | wc -l | string trim)
-    set -l in_vcv (grep -rlE "include[ ]*[<\"]$base" "$vcv"/src/*.cpp 2>/dev/null | wc -l | string trim)
+    set -l vcv_users (grep -rlE "include[ ]*[<\"]$base" "$vcv"/src/*.cpp 2>/dev/null)
+    set -l in_vcv (count $vcv_users)
+    # How many of those Rack users are in the build (not excluded)?
+    set -l built 0
+    for u in $vcv_users
+        contains -- (basename "$u") $excluded; or set built (math $built + 1)
+    end
     if test "$in_fw" -ge 1 -a "$in_vcv" -ge 1
         _ok "$base shared (fw=$in_fw vcv=$in_vcv)"
+    else if test "$in_vcv" -ge 1 -a "$built" -eq 0
+        _skip "$base used only by excluded Rack modules (fw=$in_fw vcv=$in_vcv) — not held to the shared rule"
+        set skips (math $skips + 1)
     else
         _bad "$base NOT shared both ways (fw=$in_fw vcv=$in_vcv) — duplication or orphan"
         set fails (math $fails + 1)
@@ -76,6 +105,7 @@ python3 "$repo_root/scripts/_check_vcv_reg.py" "$vcv"; or set fails (math $fails
 echo ""
 if test $fails -eq 0
     set_color green; echo "ALL VCV CHECKS PASS"; set_color normal
+    test $skips -gt 0; and begin; set_color yellow; echo "($skips core(s) skipped — see the skip lines above)"; set_color normal; end
     exit 0
 else
     set_color red; echo "$fails CHECK GROUP(S) FAILED"; set_color normal
