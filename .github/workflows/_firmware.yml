@@ -136,7 +136,12 @@ jobs:
             # Sketches are grouped by platform (firmwares/hagiwo-mod1/mod1-arp/)
             # and a few stay flat (firmwares/rabid-audio-clk/). Find the real
             # folder from the flat name, as the root Makefile's fwdir does.
-            ino="$(ls firmwares/*/"$fw/$fw.ino" firmwares/"$fw/$fw.ino" 2>/dev/null | head -n1)"
+            # (A loop, not `ls | head`: the step runs under bash -e with
+            # pipefail, and ls exits non-zero when one of the two paths is absent.)
+            ino=""
+            for cand in firmwares/*/"$fw/$fw.ino" firmwares/"$fw/$fw.ino"; do
+              if [ -f "$cand" ]; then ino="$cand"; break; fi
+            done
             if [ -z "$ino" ]; then
               echo "::warning title=firmware build skipped::$fw has no sketch folder under firmwares/"
               failed="$failed $fw"
