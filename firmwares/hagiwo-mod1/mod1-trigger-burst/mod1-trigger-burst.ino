@@ -63,7 +63,7 @@ const int pinButton          = mod1::PIN_BUTTON;
 const int pinExternalClock   = mod1::PIN_F1;
 
 // Burst voice (shared core)
-sc::TriggerBurstVoice burst;
+sc::TriggerBurstCore burst;
 
 // Trigger input edge detection
 int lastTriggerInState = LOW;

@@ -1,5 +1,5 @@
 #include "plugin.hpp"
-#include <LorenzVoice.h>  // Shared Lorenz core (also used by mod1-butterfly firmware)
+#include <LorenzCore.h>  // Shared Lorenz core (also used by mod1-butterfly firmware)
 
 /*
 	Butterfly — Lorenz attractor chaotic CV generator.
@@ -63,7 +63,7 @@ struct Butterfly : Module {
 	};
 
 	// Lorenz state lives in the shared core (same seed as the firmware).
-	sc::LorenzVoice lorenz;
+	sc::LorenzCore lorenz;
 
 	// LED blink state.
 	float blinkPhase = 0.f;

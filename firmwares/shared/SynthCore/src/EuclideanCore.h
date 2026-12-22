@@ -65,7 +65,7 @@ inline EuclideanParams euclideanMapParams(float potHits, float potProb, float po
 
 // Euclidean sequencer state. Advances one step per rising clock edge.
 // currentStep: current position in the pattern, 0-indexed, wraps at p.length.
-struct EuclideanVoice {
+struct EuclideanCore {
     int currentStep = 0;
 
     // Return to step 0, mirroring the firmware's currentStep = 0 on reset.

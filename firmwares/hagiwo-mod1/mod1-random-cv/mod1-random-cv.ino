@@ -74,7 +74,7 @@ unsigned long trigOutTime  = 0;
 unsigned long trigOutStart = 0;
 byte trigOutState = 2;
 
-sc::RandomCvVoice core;
+sc::RandomCvCore core;
 
 void setup() {
   pinMode(buttonPin,   INPUT_PULLUP);

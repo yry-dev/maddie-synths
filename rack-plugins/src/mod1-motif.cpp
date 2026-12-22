@@ -5,7 +5,7 @@
 	Motif — 16-step random melody generator, "Topograf for notes".
 
 	Port of firmwares/mod1-motif/mod1-motif.ino (for Hagiwo Mod1), itself a port
-	of Sean Luke's GRAINS `motif`. The melody lives in sc::MotifEngine; this file
+	of Sean Luke's GRAINS `motif`. The melody lives in sc::MotifCore; this file
 	owns only the Rack I/O.
 
 	Rather than rolling dice per step, Motif exposes a navigable space of short
@@ -72,7 +72,7 @@ struct Motif : Module {
 		LIGHTS_LEN
 	};
 
-	sc::MotifEngine engine;
+	sc::MotifCore engine;
 	dsp::SchmittTrigger clockTrig;
 	dsp::SchmittTrigger resetInputTrig;
 	dsp::BooleanTrigger resetParamTrig;

@@ -123,7 +123,7 @@ const unsigned long kGateDelayMs =
 const uint8_t kInversionCount = 4;   // button cycles 0..3
 const int kEepromInversionAddr = 0;  // one byte
 
-sc::ArpEngine arp;
+sc::ArpCore arp;
 sc::ArpPitchFilter pitchFilter;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);

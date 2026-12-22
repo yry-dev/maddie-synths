@@ -53,7 +53,7 @@ struct Eg : Module {
 	};
 
 	// Envelope state lives in the shared core (same algorithm as the firmware).
-	sc::EgVoice eg;
+	sc::EgCore eg;
 
 	dsp::SchmittTrigger inTrig;
 	dsp::BooleanTrigger btnTrig;

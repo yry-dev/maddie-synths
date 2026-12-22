@@ -40,7 +40,7 @@ Version History:
   - 1.0 LFO firmware by Hagiwo
   - 1.1 Forked and refactored from https://github.com/modulove/MOD1/tree/main/Firmware
   - 1.2 Shared LfoCore: six PROGMEM lookup tables replaced by closed-form
-        waveforms in sc::LfoVoice; saves ~5 KB flash. Waveform shapes are
+        waveforms in sc::LfoCore; saves ~5 KB flash. Waveform shapes are
         mathematically equivalent to the original tables. See LfoCore.h for
         the table-to-closed-form behavioral note.
 
@@ -65,7 +65,7 @@ unsigned long previousMillis = 0;
 unsigned long currentMillis = 0;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
-sc::LfoVoice lfo;
+sc::LfoCore lfo;
 
 void setup() {
   pinMode(mod1::PIN_BUTTON, INPUT_PULLUP);

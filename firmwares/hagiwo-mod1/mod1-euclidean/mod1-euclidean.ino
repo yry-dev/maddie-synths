@@ -67,7 +67,7 @@ const int stepModePin     = mod1::PIN_POT3;    // Analog pin for selecting step 
 const unsigned long triggerTime = 10;          // Trigger duration in milliseconds
 
 // Shared sequencer core (algorithm + state)
-sc::EuclideanVoice euclid;
+sc::EuclideanCore euclid;
 
 // State management variables
 unsigned long triggerStartMillis       = 0;

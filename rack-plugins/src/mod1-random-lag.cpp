@@ -51,7 +51,7 @@ struct RandomLag : Module {
 		LIGHTS_LEN
 	};
 
-	sc::RandomLagVoice voice;
+	sc::RandomLagCore voice;
 
 	RandomLag() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);

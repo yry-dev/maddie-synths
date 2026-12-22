@@ -1,5 +1,5 @@
 #include "plugin.hpp"
-#include <Acid303Voice.h>  // Shared Acid303 voice + sequencer (also compiled into firmwares/mod2-acid303/mod2-acid303.ino)
+#include <Acid303Core.h>  // Shared Acid303 voice + sequencer (also compiled into firmwares/mod2-acid303/mod2-acid303.ino)
 
 /*
 	Acid303 — generative 303-style acid bass voice + Turing-machine sequencer.
@@ -21,14 +21,14 @@
 		CV         -> transpose CV, summed as 1V/Oct semitones with POT3.
 		OUT        -> audio output.
 
-	The synthesis and sequencing live in the shared core Acid303Voice.h. The
+	The synthesis and sequencing live in the shared core Acid303Core.h. The
 	firmware runs its audio ISR at 31250 Hz; here we synthesise live at the host
 	sample rate, so it is sample-rate independent.
 
 	When the clock input is unpatched the voice free-runs (like the firmware's
 	no-clock demo mode), with the internal tempo taken from the TRANSPOSE knob.
 
-	Convergences (see Acid303Voice.h): deterministic xorshift PRNG instead of
+	Convergences (see Acid303Core.h): deterministic xorshift PRNG instead of
 	Arduino random(); the subtle per-odd-step swing is omitted; transpose CV is
 	summed as 1V/Oct semitones.
 
@@ -62,7 +62,7 @@ struct Acid303 : Mod2Module {
 		LIGHTS_LEN
 	};
 
-	sc::Acid303Voice voice;
+	sc::Acid303Core voice;
 	dsp::SchmittTrigger clockTrigger;
 
 	// Single-button gesture decoder (mirrors the firmware's handleButton timing).

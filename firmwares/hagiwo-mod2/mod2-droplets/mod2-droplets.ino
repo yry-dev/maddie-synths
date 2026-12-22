@@ -144,7 +144,7 @@ uint sliceIRQ;
 uint sliceLED;
 
 // Shared synthesis core (the whole droplet model lives here).
-sc::DropletsVoice droplets;
+sc::DropletsCore droplets;
 
 // Panel state, written by loop() and read by the ISR when it services a strike.
 // Each is a single word, so a torn read is not possible on this core.

@@ -170,7 +170,7 @@ struct DivMultTrack {
 
 // ── The engine ─────────────────────────────────────────────────────────────
 
-struct DivMultEngine {
+struct DivMultCore {
   DivMultTrack tracks[kDivMultTracks];
 
   float pulseWidth = 0.5f;   // 0..1, shared by every track (upstream's POT3)

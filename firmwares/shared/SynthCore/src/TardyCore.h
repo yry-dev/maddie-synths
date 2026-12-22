@@ -67,7 +67,7 @@ inline float tardyRangeScale(uint8_t range) {
   return 1.0f;
 }
 
-struct TardyEngine {
+struct TardyCore {
   // One bit per tick per channel. bit(pos) holds the gate level scheduled to
   // come out when the read head reaches tick `pos`.
   uint8_t buffer[kTardyChannels][kTardyBufferBytes];
@@ -81,7 +81,7 @@ struct TardyEngine {
   uint8_t range;                     // 0 short / 1 medium / 2 long
   bool link;                         // channel B follows channel A's knob
 
-  TardyEngine() { reset(); }
+  TardyCore() { reset(); }
 
   void reset() {
     for (uint8_t ch = 0; ch < kTardyChannels; ++ch) {

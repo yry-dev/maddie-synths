@@ -51,7 +51,7 @@ struct LogicPairResult {
 // Logic pair state. Only the FLIP-FLOP mode has persistent state; the other
 // five modes are purely combinational. reset() restores power-on values
 // (matches the firmware's global-variable initialisation: all false).
-struct LogicPairVoice {
+struct LogicPairCore {
     bool flipA = false;  // T flip-flop latch for channel A
     bool flipB = false;  // T flip-flop latch for channel B
     bool lastA = false;  // previous gate state for A (rising-edge detection)

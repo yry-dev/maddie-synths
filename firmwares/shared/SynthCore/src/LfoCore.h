@@ -85,7 +85,7 @@ inline float lfoMapFreq(float rate01, int freqRange) {
 
 // LFO voice state. `phase` runs 0..1 (one complete oscillator cycle).
 // Power-on default matches the firmware's waveIndex = 0 at startup.
-struct LfoVoice {
+struct LfoCore {
     float phase = 0.0f;
 
     void reset() { phase = 0.0f; }

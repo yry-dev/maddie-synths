@@ -72,7 +72,7 @@ inline float adEnvApplyVariation(float baseTime, float deviation, float varAmoun
 //
 // Re-trigger: if fired during release the attack starts from the current
 // output level, matching the firmware's lastOutput logic.
-struct ADEnvVoice {
+struct DualADEnvCore {
   enum State : uint8_t { kIdle = 0, kAttack = 1, kRelease = 2 };
 
   State state      = kIdle;

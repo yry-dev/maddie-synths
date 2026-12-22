@@ -199,7 +199,7 @@ struct ByteFrame {
 
 // ── Voice ───────────────────────────────────────────────────────────────────
 
-struct ByteVoice {
+struct ByteCore {
   // Parameters, in upstream's own units so the arithmetic below is unchanged.
   uint8_t expression = 0;   // 0..15   upstream `expression` (POT2 >> 6)
   uint8_t pitchStep = 8;    // 1..16   upstream `frequency`  (POT1 >> 6, +1)

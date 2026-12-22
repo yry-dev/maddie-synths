@@ -149,7 +149,7 @@ const uint8_t kLedA    = 255;
 const uint8_t kLedB    = 96;
 const uint8_t kLedThru = 20;
 
-sc::DivMultEngine engine;
+sc::DivMultCore engine;
 mod1::EdgeInput clockEdge(LOW);
 mod1::DebouncedInput resetButton(20, HIGH);
 

@@ -99,7 +99,7 @@ const unsigned long kHoldMs = 600;
 
 // The recorder is 1046 bytes of the ATmega328P's 2048, which is why this sketch
 // keeps everything else to a handful of scalars.
-sc::MemoirEngine engine;
+sc::MemoirCore engine;
 
 mod1::DebouncedInput buttonDebounce(20, HIGH);
 
@@ -114,7 +114,7 @@ unsigned long lastMicros = 0;
 // engine resynchronises rather than fast-forwarding when we come back.
 void store() {
   const uint8_t* bytes = engine.bytes();
-  for (uint16_t i = 0; i < sc::MemoirEngine::kBytes; i++) {
+  for (uint16_t i = 0; i < sc::MemoirCore::kBytes; i++) {
     EEPROM.update(i, bytes[i]);
   }
 }
@@ -122,7 +122,7 @@ void store() {
 void load() {
   uint8_t* bytes = engine.bytes();
   bool virgin = true;
-  for (uint16_t i = 0; i < sc::MemoirEngine::kBytes; i++) {
+  for (uint16_t i = 0; i < sc::MemoirCore::kBytes; i++) {
     bytes[i] = EEPROM.read(i);
     if (bytes[i] != 0xFF) virgin = false;
   }
@@ -184,7 +184,7 @@ void loop() {
   } else if (gateAdc < kGateLow) {
     gateIn = false;
   }
-  engine.setRate(sc::MemoirEngine::rateFromPot(analogRead(mod1::PIN_POT3) / 1023.0f));
+  engine.setRate(sc::MemoirCore::rateFromPot(analogRead(mod1::PIN_POT3) / 1023.0f));
 
   const float dt = elapsed * 1.0e-6f;
   const sc::MemoirFrame f = engine.process(dt, cvAdc / 1023.0f, gateIn);

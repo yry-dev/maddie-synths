@@ -67,7 +67,7 @@ struct CrackleFrame {
   float env;    // 1 while a crackle is sounding, else 0 (LED / gate)
 };
 
-struct CrackleVoice {
+struct CrackleCore {
   // ── Mapped parameters (set by setParams / setDigital / setAccent) ────────
   float lambdaHz = 16.0f;  // mean crackle arrivals per second
   float gain = 0.5f;       // 0..1, upstream's GAIN pot (a variance control)

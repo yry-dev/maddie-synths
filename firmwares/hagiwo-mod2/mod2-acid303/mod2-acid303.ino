@@ -7,7 +7,7 @@ locked 8-step pattern (CCW) through fully random / evolving pitch+rhythm
 sequence; the accent input forces accents. Transpose is quantized to
 semitones and shared with CV. Earle Philhower Arduino-Pico core.
 
-The voice and sequencer live in the shared core <Acid303Voice.h>, which is
+The voice and sequencer live in the shared core <Acid303Core.h>, which is
 also compiled into the VCV Rack port (rack-plugins/src/mod2-acid303.cpp) so
 both stay bit-for-bit in step. This sketch is just the MOD2 hardware glue:
 ADC reads, the PWM audio ISR, the clock-input interrupt, the button gestures
@@ -47,7 +47,7 @@ Key Variables:
 Version History:
   - 1.0 ACIDWALK303 generative 303 voice + sequencer
   - 1.1 Forked and refactored for maddie synths
-  - 1.2 Voice + sequencer moved to the shared <Acid303Voice.h> core
+  - 1.2 Voice + sequencer moved to the shared <Acid303Core.h> core
         (shared with the VCV Rack port); sketch is now hardware glue only.
 
 License:
@@ -63,10 +63,10 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include "hardware/pwm.h"
 #include "hardware/irq.h"
 #include <Mod2Common.h>   // Shared MOD2 pin map + PWM-audio setup
-#include <Acid303Voice.h> // Shared voice + sequencer (also used by the VCV Rack port)
+#include <Acid303Core.h> // Shared voice + sequencer (also used by the VCV Rack port)
 
 // ── Shared synthesis/sequencer core ─────────────────────────────────────────
-static sc::Acid303Voice voice;
+static sc::Acid303Core voice;
 
 // The audio ISR renders one sample per tick; the core is rate-independent, so
 // we hand it the MOD2 audio path's fixed dt (~36.6 kHz).

@@ -24,7 +24,7 @@
 		F4 out       — the same CV mirrored about 5 V
 		LED          — brightness tracks the F3 output
 
-	Everything between the jacks is sc::SwitchbladeVoice, shared verbatim with the
+	Everything between the jacks is sc::SwitchbladeCore, shared verbatim with the
 	firmware; this file owns only Rack I/O.
 
 	Divergences from the firmware, all of them consequences of the medium:
@@ -80,7 +80,7 @@ struct Switchblade : Module {
 		LIGHTS_LEN
 	};
 
-	sc::SwitchbladeVoice voice;
+	sc::SwitchbladeCore voice;
 
 	Switchblade() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);

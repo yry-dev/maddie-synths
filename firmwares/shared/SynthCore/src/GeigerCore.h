@@ -80,13 +80,13 @@ struct GeigerResult {
 	bool any;  // any output high — drives the LED
 };
 
-struct GeigerEngine {
+struct GeigerCore {
 	uint32_t rngState;
 	bool     out1, out2, out3;
 	float    pulseTimer;      // seconds of trigger left, 0 when idle
 	float    timeSinceClock;  // seconds since the last clock edge (caps width)
 
-	GeigerEngine()
+	GeigerCore()
 		: rngState(0x9E3779B9u), out1(false), out2(false), out3(false),
 		  pulseTimer(0.0f), timeSinceClock(1.0f) {}
 

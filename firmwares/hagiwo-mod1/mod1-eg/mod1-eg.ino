@@ -55,7 +55,7 @@ HAGIWO MOD1
 
 #define Brightness 160  // 0-255: LED brightness cap
 
-sc::EgVoice eg;
+sc::EgCore eg;
 
 unsigned long previousMillis = 0;
 unsigned long currentMillis  = 0;
