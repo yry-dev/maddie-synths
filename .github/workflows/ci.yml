@@ -5,7 +5,7 @@ name: CI
 #
 #   * The VCV Rack plugin builds only when rack-plugins/**, plugin.json, or the
 #     shared class folder the plugin includes (firmwares/shared/SynthCore/**)
-#     is touched.
+#     is touched. It builds for lin-x64 only; release.yml builds every platform.
 #   * Firmwares build only for the sketches that changed. If any shared firmware
 #     library (firmwares/shared/**) changes, every firmware is rebuilt.
 #
@@ -90,6 +90,8 @@ jobs:
     needs: changes
     if: needs.changes.outputs.rack == 'true'
     uses: ./.github/workflows/_rack.yml
+    with:
+      platforms: linux
 
   firmwares:
     needs: changes
