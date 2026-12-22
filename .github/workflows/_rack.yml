@@ -87,7 +87,8 @@ jobs:
         include:
           - { os: ubuntu-latest, platform: lin-x64 }
           - { os: macos-15-intel, platform: mac-x64 }
-          - { os: macos-14, platform: mac-arm64 }
+          # macos-15 is the oldest arm64 image GitHub still hosts; macos-14 was retired.
+          - { os: macos-15, platform: mac-arm64 }
     steps:
       - uses: actions/checkout@v4
 
