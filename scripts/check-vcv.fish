@@ -56,7 +56,7 @@ end
 
 echo "== 4. each *Core.h shared by firmware AND vcv =="
 for hdr in "$core_dir"/*Core.h
-    set -l base (basename "$hdr" .h)            # e.g. ClavesVoice / LorenzVoice / EgCore
+    set -l base (basename "$hdr" .h)            # e.g. ClavesCore / LorenzCore / EgCore
     # cores are included by name without extension; match in firmware .ino and vcv .cpp.
     # Firmwares nest by platform (firmwares/hagiwo-mod1/mod1-*/) and some stay flat
     # (firmwares/rabid-audio-clk/), so search .ino recursively rather than at a fixed depth.
