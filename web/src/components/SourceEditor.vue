@@ -1,7 +1,7 @@
 <script setup>
 // The source chooser for one input jack, with that source's parameters. The
 // parameter controls come from SOURCE_KINDS in src/lib/sources.js.
-import { computed } from 'vue'
+import { computed, useId } from 'vue'
 import { SOURCE_KINDS, defaultParams, sourceKindsFor } from '../lib/sources.js'
 
 const props = defineProps({
@@ -12,7 +12,9 @@ const emit = defineEmits(['update:source', 'fire'])
 
 const kinds = computed(() => sourceKindsFor(props.jack.kind))
 const params = computed(() => SOURCE_KINDS[props.source.kind].params)
-const id = computed(() => `wm-src-${props.jack.index}`)
+// Ids are global to the document, and the host page has ids of its own, so
+// take a unique one instead of a fixed name.
+const id = `wm-src-${useId()}`
 
 function setKind(kind) {
   emit('update:source', { kind, params: defaultParams(kind) })

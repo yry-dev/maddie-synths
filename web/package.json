@@ -7,6 +7,8 @@
   "scripts": {
     "dev": "vite",
     "build": "vite build",
+    "build:embed": "vite build --config vite.embed.config.js",
+    "check:embed": "node tools/check-scoped-css.js dist-embed/maddie-synths.css",
     "preview": "vite preview",
     "format": "prettier --write .",
     "format:check": "prettier --check .",
