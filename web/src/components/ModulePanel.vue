@@ -14,10 +14,11 @@ defineProps({
   lights: { type: Array, required: true },
   activeInputs: { type: Object, required: true },
 })
-const emit = defineEmits(['control'])
+const emit = defineEmits(['control', 'panel-error'])
 
-// Gradient ids are global to the document. Give each panel its own, so two
-// panels on one page (the blog embed) do not share or fight over one id.
+// Gradient ids are global to the document, and the host page has ids of its
+// own. A unique id cannot clash with one of them, or with the next panel when
+// the picker mounts another module.
 const gradientId = `wm-knob-gradient-${useId()}`
 
 // Sizes from Rack's component library, in mm: VCVButton 18 px, PJ301M 23.7 px,
@@ -64,7 +65,7 @@ function onButtonKey(control, e, isDown) {
 
 <template>
   <div class="wm-panel" :style="{ aspectRatio: `${desc.panel.width} / ${desc.panel.height}` }">
-    <img :src="panelSrc" :alt="`${desc.name} panel`" draggable="false" />
+    <img :src="panelSrc" :alt="`${desc.name} panel`" draggable="false" @error="emit('panel-error')" />
     <svg :viewBox="`0 0 ${desc.panel.width} ${desc.panel.height}`" xmlns="http://www.w3.org/2000/svg">
       <defs>
         <linearGradient :id="gradientId" x1="0" y1="0" x2="0" y2="1">

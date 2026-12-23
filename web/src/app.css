@@ -1,8 +1,8 @@
 /*
  * The theme and the web module classes. Every class rule is under
  * .maddie-web-module. The @theme variables are not: Tailwind puts them on
- * :root. The embed build (issue #31) must scope them before it ships on a page
- * that it does not own.
+ * :root. On the development page that is correct. The embed build moves them
+ * to .maddie-web-module (see tools/scope-selectors.js).
  * The panel colors come from the panel SVGs (#221b22 board, #f0e6ee ink).
  */
 
@@ -20,6 +20,9 @@
     @apply mx-auto flex max-w-5xl flex-col gap-6 p-4 font-sans text-paper;
   }
 
+  .maddie-web-module .wm-picker-view {
+    @apply flex flex-col gap-6;
+  }
   .maddie-web-module .wm-header {
     @apply flex flex-wrap items-end justify-between gap-4;
   }

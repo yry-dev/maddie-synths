@@ -1,14 +1,16 @@
 name: Build web modules
 
 # Reusable workflow: builds every web module to wasm, builds the development
-# page (web/), and runs Vitest. The wasm test in web/tests/unit/wasm.test.js
-# loads each built wasm file, so the tests run after `make web`.
+# page and the embed build (web/), checks that the embed stylesheet has no
+# rule outside the widget root, and runs Vitest. The wasm test in
+# web/tests/unit/wasm.test.js loads each built wasm file, so the tests run
+# after `make web`.
 #
 # Called by ci.yml when one of these changes: web/**, a core
 # (firmwares/shared/SynthCore/**), a Rack panel SVG (rack-plugins/res/**, the
 # page shows them), the root Makefile (it holds the wasm build), or this
-# workflow or ci.yml. Nothing is published from here. The blog site gets the
-# web modules in a later slice (issue #29).
+# workflow or ci.yml. Nothing is published from here. The blog site copies the
+# embed build with its own scripts/sync-tools.sh.
 on:
   workflow_call:
 
@@ -73,6 +75,12 @@ jobs:
 
       - name: Build web modules and page
         run: make web
+
+      # The embed build goes onto pages that the widget does not own. The
+      # target also runs tools/check-scoped-css.js, which fails if any rule in
+      # the stylesheet can reach outside .maddie-web-module.
+      - name: Build the embed and check its stylesheet
+        run: make web-embed
 
       - name: Test
         working-directory: web
