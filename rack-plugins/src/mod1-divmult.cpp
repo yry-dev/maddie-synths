@@ -19,7 +19,7 @@
 	module covers all of divvy, all of multiple, and the combination neither
 	upstream could reach — a divided and a multiplied track off one clock.
 
-	Everything above the I/O is sc::DivMultEngine, shared verbatim with the
+	Everything above the I/O is sc::DivMultCore, shared verbatim with the
 	firmware: both option tables, the counted-edge divider, the measured-period
 	multiplier, the swing-2 suppression and both pulse-width rules. This file
 	owns only Rack I/O.
@@ -63,7 +63,7 @@
 
 	License:
 	Apache License 2.0, Copyright 2023 Sean Luke (sean@cs.gmu.edu) — this module
-	and its sc::DivMultEngine are derived from the GRAINS `divvy` and `multiple`
+	and its sc::DivMultCore are derived from the GRAINS `divvy` and `multiple`
 	firmwares, and Apache 2.0 permits modification and redistribution (including
 	commercially) only so long as the attribution and license notice ships with
 	every copy or substantial portion of the work, and modified files carry
@@ -97,7 +97,7 @@ struct DivMult : Module {
 		LIGHTS_LEN
 	};
 
-	sc::DivMultEngine engine;
+	sc::DivMultCore engine;
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger resetBtnTrigger;
 

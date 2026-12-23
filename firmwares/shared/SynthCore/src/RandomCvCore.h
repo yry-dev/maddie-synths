@@ -68,7 +68,7 @@ struct RandomCvFrame {
 // The sequencer state. CV and trigger tables are stored as uint8_t (0..255) to
 // match the firmware's RAM footprint on the 2 KB ATmega328P (64 bytes here vs
 // 128 bytes for int arrays or 256 bytes for float arrays).
-struct RandomCvVoice {
+struct RandomCvCore {
     uint8_t  cvValues[32];     // random CV pattern (0..255)
     uint8_t  trigValues[32];   // random gate pattern (0..255)
     uint8_t  currentStep;
@@ -79,7 +79,7 @@ struct RandomCvVoice {
     float currentCv;
     bool  currentGate;
 
-    RandomCvVoice()
+    RandomCvCore()
         : currentStep(0), currentTotalSteps(8), rngState(0xDEADBEEFu),
           currentCv(0.0f), currentGate(false) {
         _fillArrays();

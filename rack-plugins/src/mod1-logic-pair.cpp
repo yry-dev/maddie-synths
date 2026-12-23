@@ -53,7 +53,7 @@ struct LogicPair : Module {
 	};
 
 	// Logic state lives in the shared core (same initial state as the firmware).
-	sc::LogicPairVoice logic;
+	sc::LogicPairCore logic;
 
 	// Schmitt triggers for the two gate inputs.
 	dsp::SchmittTrigger schmittA;

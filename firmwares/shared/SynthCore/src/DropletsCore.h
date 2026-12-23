@@ -193,7 +193,7 @@ struct DropletsFrame {
   float env;
 };
 
-struct DropletsVoice {
+struct DropletsCore {
   // One sine droplet. `relRate` is latched per droplet so a droplet already
   // ringing keeps the release it was struck with when the pot moves — upstream
   // copies `releases[release]` into a per-oscillator `max[]` for the same reason.

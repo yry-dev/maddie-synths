@@ -422,7 +422,7 @@ class SettingsStore {
 };
 
 // ── Globals ────────────────────────────────────────────────────────────────
-sc::ClkEngine clk;
+sc::ClkCore clk;
 sc::ClkTapTempo tapTempo;
 sc::ClkPauseState pauseState;
 sc::ClkChangeTimeout bpmChange;

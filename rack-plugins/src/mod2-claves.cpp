@@ -1,5 +1,5 @@
 #include "plugin.hpp"
-#include <ClavesVoice.h>  // Shared Claves voice (also used by mod2-claves firmware)
+#include <ClavesCore.h>  // Shared Claves voice (also used by mod2-claves firmware)
 
 /*
 	Claves — tunable claves / woodblock percussion voice.
@@ -57,7 +57,7 @@ struct Claves : Mod2Module {
 	};
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::ClavesVoice voice;
+	sc::ClavesCore voice;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::BooleanTrigger buttonTrigger;

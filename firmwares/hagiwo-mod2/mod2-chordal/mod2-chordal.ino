@@ -143,7 +143,7 @@ mod2::PotSmoother<POT_SMOOTH_SAMPLES> pot2Smoother;
 mod2::PotSmoother<POT_SMOOTH_SAMPLES> pot3Smoother;
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::ChordalVoice voice;
+sc::ChordalCore voice;
 
 /* Volatile shadows: loop() writes, the ISR reads (the mod2-vco pattern). */
 volatile float g_rootFreq = ROOT_MIN_HZ;

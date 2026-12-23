@@ -140,7 +140,7 @@ uint sliceIRQ;
 uint sliceLED;
 
 // Shared synthesis core (the whole organ and its Leslie live here).
-sc::BookerVoice booker;
+sc::BookerCore booker;
 
 // Panel settings, restored from flash at boot.
 uint8_t leslieSetting = sc::BOOKER_LESLIE_FAST;  // upstream ships the Leslie on

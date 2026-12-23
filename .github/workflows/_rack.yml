@@ -1,12 +1,15 @@
 name: Build Rack plugin
 
-# Reusable workflow: builds the VCV Rack plugin (rack-plugins/) for every
-# supported platform and uploads one artifact per platform:
+# Reusable workflow: builds the VCV Rack plugin (rack-plugins/) and uploads
+# one artifact per platform:
 #
 #   maddie-synths-lin-x64  maddie-synths-mac-x64
 #   maddie-synths-mac-arm64  maddie-synths-win-x64
 #
-# Called by ci.yml (validation) and release.yml (publish). The version is
+# Called by ci.yml (validation) and release.yml (publish). release.yml builds
+# every platform. ci.yml passes `platforms: linux` and builds lin-x64 only:
+# that catches compile errors in about two minutes, and it does not wait for
+# a macOS runner, which GitHub often cannot supply. The version is
 # derived from the triggering ref: a date tag stamps `2.<YYMM.DD>`, any other
 # ref stamps a `-dev.<sha>` version so manual/CI artifacts stay identifiable.
 #
@@ -15,6 +18,11 @@ name: Build Rack plugin
 # which is what previously made this workflow fail to parse (0 jobs ran).
 on:
   workflow_call:
+    inputs:
+      platforms:
+        description: "`all` builds every platform. `linux` builds lin-x64 only."
+        type: string
+        default: all
     outputs:
       version:
         description: Resolved plugin version stamped into every artifact.
@@ -84,10 +92,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: ubuntu-latest, platform: lin-x64 }
-          - { os: macos-15-intel, platform: mac-x64 }
-          - { os: macos-14, platform: mac-arm64 }
+        # A matrix cannot drop entries with an `if:`, so the list is JSON chosen
+        # by the `platforms` input. macos-15 is the oldest arm64 image GitHub
+        # still hosts; macos-14 was retired.
+        include: >-
+          ${{ fromJSON(inputs.platforms == 'linux'
+          && '[{"os":"ubuntu-latest","platform":"lin-x64"}]'
+          || '[{"os":"ubuntu-latest","platform":"lin-x64"},
+               {"os":"macos-15-intel","platform":"mac-x64"},
+               {"os":"macos-15","platform":"mac-arm64"}]') }}
     steps:
       - uses: actions/checkout@v4
 
@@ -147,6 +160,7 @@ jobs:
   # step the msys2 shell as a static value (no matrix expression).
   build-windows:
     needs: meta
+    if: inputs.platforms != 'linux'
     name: build (win-x64)
     runs-on: windows-latest
     defaults:

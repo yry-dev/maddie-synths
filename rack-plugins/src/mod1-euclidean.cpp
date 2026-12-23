@@ -51,7 +51,7 @@ struct Euclidean : Module {
 	};
 
 	// Sequencer state lives in the shared core (same initial step as firmware).
-	sc::EuclideanVoice euclid;
+	sc::EuclideanCore euclid;
 
 	dsp::SchmittTrigger resetTrigger;
 	dsp::SchmittTrigger clockTrigger;

@@ -55,7 +55,7 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include "hardware/irq.h"
 #include <math.h>
 #include <Mod2Common.h>  // Shared MOD2 pin map, PWM-audio setup and helpers
-#include <ClavesVoice.h>  // Shared Claves voice (also used by the VCV Rack port)
+#include <ClavesCore.h>  // Shared Claves voice (also used by the VCV Rack port)
 
 /* ============================================================ */
 /* ★ Basic constants                                            */
@@ -87,7 +87,7 @@ volatile bool  playing  = false;     // Playback state flag
 volatile uint16_t tblIdx = 0;        // Current playback index
 
 // Shared synthesis core: renders the sine/triangle morph + decay envelope.
-sc::ClavesVoice clavesVoice;
+sc::ClavesCore clavesVoice;
 
 uint sliceAudio, sliceIRQ, sliceLED;           // PWM slice numbers
 

@@ -131,7 +131,7 @@ uint sliceIRQ;
 uint sliceLED;
 
 // Shared synthesis core (the whole crackle model lives here).
-sc::CrackleVoice crackle;
+sc::CrackleCore crackle;
 
 // LED peak-hold level, owned by the ISR.
 float ledLevel = 0.0f;

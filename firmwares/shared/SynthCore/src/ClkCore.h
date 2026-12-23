@@ -106,7 +106,7 @@ inline uint8_t clkAbs8(int8_t v) { return (uint8_t)(v < 0 ? -v : v); }
 //
 // Swing offsets alternate ticks early then late by `swingSec`, so a pair of ticks
 // still spans exactly two nominal periods (the tempo does not drift).
-struct ClkEngine {
+struct ClkCore {
   // --- Settings ---
   uint16_t baseBPM = kClkDefaults.baseBPM;
   uint16_t bpmOffset = 0;  // added by the CV input
@@ -129,7 +129,7 @@ struct ClkEngine {
   float nextTickSec = 0.0f;
   float pulseLeftSec = 0.0f;
 
-  ClkEngine() { update(); }
+  ClkCore() { update(); }
 
   // True when DIV is slower than BEAT, i.e. BEAT is the fast line.
   bool superdivision() const { return subdivisions < 0; }

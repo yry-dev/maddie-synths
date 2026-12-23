@@ -7,7 +7,7 @@
 
 	Port of firmwares/mod2-chordal/mod2-chordal.ino (HAGIWO Mod2, RP2350), which
 	is itself a port of Sean Luke's GRAINS `chordal`. Synthesis lives in
-	sc::ChordalVoice; this file owns only the Rack I/O.
+	sc::ChordalCore; this file owns only the Rack I/O.
 
 	Mirrors the Mod2 hardware — 3 pots, 1 button, 1 LED, and the Mod2 jack set:
 		POT1   -> Chord select (24 voicings, snapped)
@@ -74,7 +74,7 @@ struct Chordal : Mod2Module {
 	static constexpr float ROOT_MIN_HZ = 32.703f;
 	static constexpr float VOCT_SPAN = 8.3f * (33.0f / 55.0f);
 
-	sc::ChordalVoice voice;
+	sc::ChordalCore voice;
 	dsp::SchmittTrigger inversionTrigger;
 	dsp::BooleanTrigger waveButton;
 

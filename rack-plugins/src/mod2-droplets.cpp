@@ -6,7 +6,7 @@
 
 	Port of firmwares/mod2-droplets/mod2-droplets.ino, itself a port of Sean
 	Luke's GRAINS `droplets`. The chord tables, the draw, the fade-in and the
-	linear ring-down are all sc::DropletsVoice, shared verbatim with the
+	linear ring-down are all sc::DropletsCore, shared verbatim with the
 	firmware; this file owns only the Rack I/O.
 
 	Mirrors the Mod2 panel (3 pots, 1 button, 1 LED, 4 jacks):
@@ -49,7 +49,7 @@
 
 	License:
 	Apache License 2.0, Copyright 2023 Sean Luke (sean@cs.gmu.edu) — this module
-	and its sc::DropletsVoice are derived from the GRAINS `droplets` firmware
+	and its sc::DropletsCore are derived from the GRAINS `droplets` firmware
 	(github.com/eclab/grains), and Apache 2.0 permits modification and
 	redistribution only so long as the license notice ships with every copy or
 	substantial portion of the work, and modified files carry prominent notice of
@@ -97,7 +97,7 @@ struct Droplets : Mod2Module {
 	enum LightId { ENV_LIGHT, LIGHTS_LEN };
 
 	// The whole model lives in the shared core (same code as the firmware).
-	sc::DropletsVoice voice;
+	sc::DropletsCore voice;
 
 	dsp::SchmittTrigger gateTrigger;
 

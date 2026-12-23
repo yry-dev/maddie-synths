@@ -12,7 +12,7 @@
 	instrument, not a bug.
 
 	The recorder itself — buffer, packing, transport, the tail-padding that holds
-	a short take's last value — is sc::MemoirEngine, shared verbatim with the
+	a short take's last value — is sc::MemoirCore, shared verbatim with the
 	firmware. This file owns only Rack I/O and the patch-JSON persistence that
 	stands in for the module's EEPROM.
 
@@ -44,7 +44,7 @@
 
 	License:
 	Apache License 2.0, Copyright 2023 Sean Luke (sean@cs.gmu.edu) — this module
-	and sc::MemoirEngine are derived from `memoir` in the GRAINS project
+	and sc::MemoirCore are derived from `memoir` in the GRAINS project
 	(github.com/eclab/grains). Apache requires the license notice to travel with
 	the code and modified files to carry prominent notice of changes; the notice
 	is kept at firmwares/mod1-memoir/LICENSE.md and the firmware header carries
@@ -78,7 +78,7 @@ struct Memoir : Module {
 		LIGHTS_LEN
 	};
 
-	sc::MemoirEngine engine;
+	sc::MemoirCore engine;
 	dsp::BooleanTrigger recTrigger;
 	dsp::BooleanTrigger playTrigger;
 

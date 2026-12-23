@@ -40,7 +40,7 @@ Version History:
   - 1.0 HiHat firmware by Hagiwo
   - 1.1 LED envelope display
   - 1.2 Forked and refactored for maddie synths
-  - 1.3 Synthesis moved to the shared sc::HihatVoice core (also used by VCV Rack)
+  - 1.3 Synthesis moved to the shared sc::HihatCore core (also used by VCV Rack)
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -78,7 +78,7 @@ const uint16_t ADC_MAX_VAL  = (1 << ADC_RES_BITS) - 1;
 int16_t  outHH[TABLE_SZ];        // Output waveform buffer (already amplitude-scaled, ±PWM_MID)
 uint16_t envTbl[TABLE_SZ];       // Envelope values for LED brightness
 
-sc::HihatVoice hh;               // Shared Hi-hat synthesis core
+sc::HihatCore hh;               // Shared Hi-hat synthesis core
 
 /********************  === Playback state / control ===  *********************************/
 volatile bool     playingHH   = false;

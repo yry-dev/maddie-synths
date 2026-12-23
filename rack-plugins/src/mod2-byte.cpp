@@ -13,7 +13,7 @@
 
 	A bytebeat is one C expression over a free-running 32-bit counter `t` whose
 	low eight bits are the sample. The sixteen expressions, the rate divider and
-	the level stage are sc::ByteVoice, shared verbatim with the firmware; this
+	the level stage are sc::ByteCore, shared verbatim with the firmware; this
 	file owns only Rack I/O.
 
 	Mirrors the Mod2 panel (3 pots, 1 button, 1 LED, 4 jacks):
@@ -85,7 +85,7 @@ struct Byte : Mod2Module {
 
 	// The bytebeat itself lives in the shared core (same arithmetic as the
 	// firmware, evaluated at its own base rate and held in between).
-	sc::ByteVoice voice;
+	sc::ByteCore voice;
 	dsp::SchmittTrigger resetTrigger;
 
 	// Short/long press detection on the single panel button (firmware behavior).

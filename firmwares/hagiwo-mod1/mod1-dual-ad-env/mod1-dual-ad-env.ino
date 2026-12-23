@@ -56,8 +56,8 @@ HAGIWO MOD1
 
 #define Brightness 160 // 0 - 255
 
-sc::ADEnvVoice env1;
-sc::ADEnvVoice env2;
+sc::DualADEnvCore env1;
+sc::DualADEnvCore env2;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
 mod1::EdgeInput trig1Edge(HIGH);
