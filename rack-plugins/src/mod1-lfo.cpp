@@ -60,7 +60,7 @@ struct LFO : Module {
 	};
 
 	// LFO state lives in the shared core (same phase init as the firmware).
-	sc::LfoVoice lfo;
+	sc::LfoCore lfo;
 
 	LFO() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);

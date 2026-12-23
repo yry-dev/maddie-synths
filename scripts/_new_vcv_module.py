@@ -4,7 +4,7 @@
 Generates (and registers) the four files a port needs, following the pattern in
 rack-plugins/PORTING.md and the Claves/Butterfly references:
 
-  firmwares/shared/SynthCore/src/<Slug>Core.h    pure sc:: voice-core stub
+  firmwares/shared/SynthCore/src/<Slug>Core.h    pure sc:: core stub
   rack-plugins/src/<Slug>.cpp                     Module + Widget + model line
   rack-plugins/res/<Slug>.svg                     placeholder panel
   + registration in rack-plugins/src/plugin.{hpp,cpp} (at SCAFFOLD: sentinels)
@@ -27,7 +27,7 @@ import sys
 
 CORE_TMPL = '''#pragma once
 
-// {disp} voice — shared core for the {slug} module.  STUB — fill in from firmware.
+// {disp} — shared core for the {slug} module.  STUB — fill in from firmware.
 //
 // Used by:
 //   - firmwares/<firmware>/<firmware>.ino   (TODO: wire this core in)
@@ -55,7 +55,7 @@ struct {slug}Frame {{
   float env;    // 0..1     (LED brightness)
 }};
 
-struct {slug}Voice {{
+struct {slug}Core {{
   bool  playing = false;
   float phase   = 0.0f;
   // TODO: real state
@@ -79,12 +79,12 @@ struct {slug}Voice {{
 '''
 
 CPP_TMPL = '''#include "plugin.hpp"
-#include <{slug}Core.h>  // Shared {disp} voice (also used by the firmware)
+#include <{slug}Core.h>  // Shared {disp} core (also used by the firmware)
 
 /*
 \t{disp} — TODO one-line description.
 
-\tPort of firmwares/<firmware>/<firmware>.ino. Synthesis lives in sc::{slug}Voice;
+\tPort of firmwares/<firmware>/<firmware>.ino. Synthesis lives in sc::{slug}Core;
 \tthis file owns only the Rack I/O. STUB — fill in params/jacks to match the
 \tfirmware, and replace the placeholder panel + coordinates with the KiCad
 \tfaceplate output (see scripts/panels/tools).
@@ -101,7 +101,7 @@ struct {slug} : Module {{
 \tenum OutputId {{ AUDIO_OUTPUT, OUTPUTS_LEN }};
 \tenum LightId {{ ENV_LIGHT, LIGHTS_LEN }};
 
-\tsc::{slug}Voice voice;
+\tsc::{slug}Core voice;
 \tdsp::SchmittTrigger gateTrigger;
 \tdsp::BooleanTrigger buttonTrigger;
 

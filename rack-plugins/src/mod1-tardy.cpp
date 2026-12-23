@@ -6,7 +6,7 @@
 
 	Port of firmwares/mod1-tardy/mod1-tardy.ino, itself a port of Sean Luke's
 	GRAINS `tardy`. The ring buffers, the tick grid and the knob law all live in
-	sc::TardyEngine; this file owns only the Rack I/O.
+	sc::TardyCore; this file owns only the Rack I/O.
 
 	Mod1 hardware mapping — 3 pots, 1 button, 1 LED, 4 flexible jacks:
 		DLY A  -> channel A delay (POT1)
@@ -69,7 +69,7 @@ struct Tardy : Module {
 	};
 
 	// All of the delay memory and timing lives in the shared engine.
-	sc::TardyEngine tardy;
+	sc::TardyCore tardy;
 
 	// The engine wants the sustained gate LEVEL, not an edge, so these are read
 	// back with isHigh() rather than from process()'s return value.

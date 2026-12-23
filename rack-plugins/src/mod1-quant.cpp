@@ -6,7 +6,7 @@
 
 	Port of firmwares/mod1-quant/mod1-quant.ino (HAGIWO MOD1), itself a port of
 	Sean Luke's `quant` from the GRAINS collection. The tracker, the scale tables
-	and the quantizing are sc::QuantEngine, shared verbatim with the firmware;
+	and the quantizing are sc::QuantCore, shared verbatim with the firmware;
 	this file owns only the Rack I/O.
 
 	Mirrors the MOD1 hardware: 3 pots, a PWM LED and four jacks.
@@ -37,7 +37,7 @@
 
 	License:
 	Apache License 2.0, Copyright 2023 Sean Luke (sean@cs.gmu.edu) — the engine
-	in sc::QuantEngine is derived from the `quant` firmware in the GRAINS project
+	in sc::QuantCore is derived from the `quant` firmware in the GRAINS project
 	(github.com/eclab/grains), and Apache 2.0 permits modification and
 	redistribution only so long as the license notice ships with every copy or
 	substantial portion of the work and modified files carry prominent notice of
@@ -82,7 +82,7 @@ struct Quant : Module {
 		LIGHTS_LEN
 	};
 
-	sc::QuantEngine quant;
+	sc::QuantCore quant;
 	dsp::PulseGenerator notePulse;
 
 	Quant();

@@ -64,7 +64,7 @@ HAGIWO MOD1
 #define OUT_B_PIN mod1::PIN_F4          // PWM output for result B side (Timer2 OCR2A)
 
 // Logic core holds the T flip-flop state for FLIP-FLOP mode.
-sc::LogicPairVoice logic;
+sc::LogicPairCore logic;
 
 void setup() {
   // Set pin modes

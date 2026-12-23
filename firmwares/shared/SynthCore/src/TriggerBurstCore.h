@@ -69,7 +69,7 @@ struct TriggerBurstResult {
 // On an input trigger the voice emits numTriggers pulses, each kBurstGateSec wide,
 // separated by (clockPeriodSec * divRatio - kBurstGateSec) of silence.
 // A new trigger while active is ignored (matches firmware's startBurst() guard).
-struct TriggerBurstVoice {
+struct TriggerBurstCore {
     bool  active     = false;
     int   remaining  = 0;
     float phaseTimer = 0.0f;   // seconds until next state transition

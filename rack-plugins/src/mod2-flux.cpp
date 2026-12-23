@@ -65,7 +65,7 @@ struct Flux : Mod2Module {
 	static constexpr int kNumModes = 7;
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::FluxVoice voice;
+	sc::FluxCore voice;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::PulseGenerator ledPulse;

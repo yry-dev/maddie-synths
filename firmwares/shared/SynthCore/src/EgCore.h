@@ -80,7 +80,7 @@ inline EgParams egMapParams(float pot_attack, float pot_release, float pot_level
 static constexpr float kEgEocDuration        = 0.010f;           // 10 ms EoC pulse
 static constexpr float kEgInstantAttackRate  = 25.0f * 1021.0f / 1024.0f; // atkTime > 1020
 
-struct EgVoice {
+struct EgCore {
   int   state       = 0;      // 0 = idle, 1 = attack, 2 = release
   float phase       = 0.0f;   // 0..1 within the current segment
   float lastEnvNorm = 0.0f;   // un-level-scaled envelope at the last retrigger point

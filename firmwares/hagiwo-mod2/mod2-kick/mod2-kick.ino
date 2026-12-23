@@ -103,7 +103,7 @@ volatile uint16_t tableLen = 0;        // Valid samples in finalTable
 volatile uint16_t playIdx = 0;         // Current playback index
 
 /* Shared synthesis core (sine sweep + decay + soft-clip + tail fade) */
-sc::KickVoice kickVoice;
+sc::KickCore kickVoice;
 
 /* --------------------------------------------------
    PWM slice numbers (filled in at runtime)

@@ -96,7 +96,7 @@ HAGIWO MOD1
 #include <Mod1Common.h>
 #include <SwitchbladeCore.h>
 
-sc::SwitchbladeVoice voice;
+sc::SwitchbladeCore voice;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
 

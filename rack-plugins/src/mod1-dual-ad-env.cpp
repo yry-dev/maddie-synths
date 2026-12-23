@@ -51,8 +51,8 @@ struct DualADEnv : Module {
 		LIGHTS_LEN
 	};
 
-	sc::ADEnvVoice env1;
-	sc::ADEnvVoice env2;
+	sc::DualADEnvCore env1;
+	sc::DualADEnvCore env2;
 
 	dsp::SchmittTrigger trig1In;
 	dsp::SchmittTrigger trig2In;

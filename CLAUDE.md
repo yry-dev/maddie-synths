@@ -25,7 +25,7 @@ no package manager, and no test framework — builds are driven by `make` +
 │       ├── Mod1Common/         Nano board helpers (pins, ADC, PWM)
 │       ├── Mod2Common/         RP2350 board helpers (audio I/O, panel modes)
 │       ├── Hagiwo30Common/     OLED + encoder UI for the #30 platform
-│       └── Hagiwo30Sequencers/ sequencer engines for the #30 platform
+│       └── Hagiwo30Sequencers/ sequencer library for the #30 platform
 │
 ├── rack-plugins/               VCV Rack 2 plugin (slug: maddie-synths)
 │   ├── src/<firmware-name>.cpp one Rack module per firmware, same kebab name
@@ -112,7 +112,7 @@ no package manager, and no test framework — builds are driven by `make` +
   else → AVR Nano, which is also what the ATmega328P `rabid-audio-*` ports build
   against).
 - `firmwares/shared/` — repo-local Arduino library root (`--libraries` path):
-  `SynthCore` (platform-pure voice cores), `Mod1Common`, `Mod2Common`,
+  `SynthCore` (platform-pure cores), `Mod1Common`, `Mod2Common`,
   `Hagiwo30Common`, `Hagiwo30Sequencers`. Standard Arduino library layout
   (`library.properties` + `src/`).
 - `rack-plugins/` — the VCV Rack plugin. `src/<firmware-name>.cpp` (one module

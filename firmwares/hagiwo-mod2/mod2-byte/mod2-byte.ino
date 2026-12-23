@@ -101,7 +101,7 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include <ByteCore.h>    // Shared bytebeat engine (also used by the VCV Rack port)
 
 // ── Shared engine ───────────────────────────────────────────────────────────
-static sc::ByteVoice voice;
+static sc::ByteCore voice;
 
 // The ISR renders one sample per tick; the core is rate-independent, so we hand
 // it the MOD2 audio path's fixed dt (~36.6 kHz) and it clocks the bytebeat at

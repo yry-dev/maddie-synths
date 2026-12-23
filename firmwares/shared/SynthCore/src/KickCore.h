@@ -54,7 +54,7 @@ struct KickFrame {
   float env;
 };
 
-struct KickVoice {
+struct KickCore {
   bool playing = false;
   float strikePhase = 0.0f;  // 0..1 across the strike window
   float oscPhase = 0.0f;     // oscillator phase in radians

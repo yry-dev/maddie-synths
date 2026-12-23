@@ -99,7 +99,7 @@ inline SwitchbladeParams switchbladeMapParams(float pot1, float pot2, float pot3
 
 // The engine. All signals are unipolar 0..1 CV, mid-scale (0.5) being the
 // attenuverter's pivot and its resting output.
-struct SwitchbladeVoice {
+struct SwitchbladeCore {
   // MOD1 addition, set from outside: GRAINS has a hardware switch that takes
   // POT 1 off IN 1 and makes it a manual level. MOD1 has no such switch, so the
   // panel button toggles this instead. false = attenuate input A (the default,

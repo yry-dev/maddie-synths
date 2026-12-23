@@ -29,7 +29,7 @@ deliberately released on different terms
 │       ├── Mod1Common/         Nano board helpers (pins, ADC, PWM)
 │       ├── Mod2Common/         RP2350 board helpers (audio I/O, panel modes)
 │       ├── Hagiwo30Common/     OLED + encoder UI for the #30 platform
-│       └── Hagiwo30Sequencers/ sequencer engines for the #30 platform
+│       └── Hagiwo30Sequencers/ sequencer library for the #30 platform
 │
 ├── rack-plugins/               VCV Rack 2 plugin (slug: maddie-synths)
 │
@@ -212,7 +212,7 @@ repeats all of this at the terminal.
 ## VCV Rack plugin builds
 
 The same root Makefile also drives the VCV Rack plugin in [`rack-plugins/`](rack-plugins/)
-(which shares the platform-agnostic voice cores in `firmwares/shared/SynthCore`):
+(which shares the platform-agnostic cores in `firmwares/shared/SynthCore`):
 
 - Build the plugin:
   - make rack

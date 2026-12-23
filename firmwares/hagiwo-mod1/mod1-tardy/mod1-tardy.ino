@@ -98,7 +98,7 @@ const uint8_t OUT_B_PIN = mod1::PIN_F4;  // delayed B
 const uint8_t LED_ON_LEVEL   = 255;  // LED while an output is high
 const uint8_t LED_LINK_LEVEL = 20;   // LED at idle when LINK is on
 
-sc::TardyEngine tardy;
+sc::TardyCore tardy;
 mod1::DebouncedInput buttonDebounce(50, HIGH);
 
 bool linkDelays = false;

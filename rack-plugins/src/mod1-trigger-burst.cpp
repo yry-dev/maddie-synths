@@ -53,7 +53,7 @@ struct TriggerBurst : Module {
 		LIGHTS_LEN
 	};
 
-	sc::TriggerBurstVoice burst;
+	sc::TriggerBurstCore burst;
 
 	dsp::SchmittTrigger trigIn;
 	dsp::SchmittTrigger extClkIn;

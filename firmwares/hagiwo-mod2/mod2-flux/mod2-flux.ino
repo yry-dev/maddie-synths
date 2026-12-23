@@ -90,7 +90,7 @@ uint sliceAudio;
 uint sliceIRQ;
 
 // Shared synthesis core (all DSP for the seven modes lives here).
-sc::FluxVoice flux;
+sc::FluxCore flux;
 
 
 /* ═══════════════════════════════════════════════════════════════════════════

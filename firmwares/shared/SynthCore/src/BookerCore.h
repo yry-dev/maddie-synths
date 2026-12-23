@@ -183,7 +183,7 @@ struct BookerFrame {
   float env;    // 0..1 — key level, pulsing at the rotor rate (LED)
 };
 
-struct BookerVoice {
+struct BookerCore {
   // ── controls: set these at control rate, then call process() per sample ──
   float freq = kBookerBaseHz;  // Hz of the 16' drawbar (the fundamental)
   float volume = 1.0f;         // 0..1, upstream's gain pot
@@ -198,7 +198,7 @@ struct BookerVoice {
   float keyLevel = 0.0f;
   int registration = -1;  // set through setRegistration(), which recomputes amp[]
 
-  BookerVoice() { reset(); }
+  BookerCore() { reset(); }
 
   void reset() {
     for (int i = 0; i < kBookerDrawbars; ++i) {

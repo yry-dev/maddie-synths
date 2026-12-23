@@ -25,7 +25,7 @@
 // Implementation note vs. the original firmware: the firmware read its sine and
 // triangle from 8192-point hermite/linear LUTs and accumulated phase in 32-bit
 // fixed point. This core computes sinf()/triangle directly with a float phase in
-// [0,1) (the same "compute the waveform directly" choice made for ClavesVoice),
+// [0,1) (the same "compute the waveform directly" choice made for ClavesCore),
 // and folds the firmware's control-rate sweep/AM updates (originally stepped in
 // loop() at ~1 kHz) into the audio-rate process(dt). Both are exact-rate
 // equivalents of the originals; the amplitude smoothing is expressed as a
@@ -384,7 +384,7 @@ struct SpiralCore {
       eulerPartials[i].phase = spiralWrap01(eulerPartials[i].phase + freq * dt);
       float s = spiralSine(eulerPartials[i].phase);
       // Exact triangle from the same phase (firmware used a band-limited
-      // additive triangle LUT; the direct form matches the ClavesVoice choice).
+      // additive triangle LUT; the direct form matches the ClavesCore choice).
       float tri = (2.0f / kPi) * asinf(clampf(s, -1.0f, 1.0f));
       float wave = s * (1.0f - harmonicMix * 0.4f) + tri * harmonicMix * 0.4f;
       mix += wave * amp;

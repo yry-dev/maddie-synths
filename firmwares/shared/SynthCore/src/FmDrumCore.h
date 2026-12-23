@@ -48,7 +48,7 @@ struct FmDrumFrame {
   float env;
 };
 
-struct FmDrumVoice {
+struct FmDrumCore {
   bool playing = false;
   float strikePhase = 0.0f;  // 0..1 across the strike window
   float phaseC = 0.0f;       // carrier phase (radians)

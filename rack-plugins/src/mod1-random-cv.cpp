@@ -55,7 +55,7 @@ struct RandomCV : Module {
 		LIGHTS_LEN
 	};
 
-	sc::RandomCvVoice voice;
+	sc::RandomCvCore voice;
 	dsp::SchmittTrigger clockTrig;
 	dsp::SchmittTrigger reseedInputTrig;
 	dsp::BooleanTrigger reseedParamTrig;

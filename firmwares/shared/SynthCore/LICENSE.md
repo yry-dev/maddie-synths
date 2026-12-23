@@ -9,7 +9,7 @@ that work and travel with it.
 
 Four cores descend from Rob Scape's
 <https://github.com/rob-scape/hgw-mod1-firmwares/> rather than from HAGIWO
-directly. `LorenzVoice.h` and `DualADEnvCore.h` come via sketches that declare
+directly. `LorenzCore.h` and `DualADEnvCore.h` come via sketches that declare
 MIT — MIT to MIT, so the terms below still govern them. `TerrainLfoCore.h` and
 `RandomLagCore.h` come via sketches that declare CC0 1.0, which likewise places
 no conditions on derivative works. Either way the terms below cover the work
