@@ -57,6 +57,13 @@ rack-plugins/plugin.dll
 # build-time copy synced in by rack-plugins/Makefile.
 rack-plugins/plugin.json
 
+# Web modules: dependencies, the built page, and the wasm files and panel SVGs
+# that `make web-wasm` generates into web/public/.
+web/node_modules/
+web/dist/
+web/public/wasm/
+web/public/panels/
+
 # KiCad generated output / backup folders
 *-backups/
 fp-info-cache

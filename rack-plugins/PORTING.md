@@ -23,16 +23,17 @@ re-implementing each module's DSP twice (once in the `.ino`, once in the Rack
         └──────────────────────────┘   └─────────────────────────────────┘
 ```
 
-## Why this works on three targets at once
+## Why this works on four targets at once
 
-The core compiles on **AVR (MOD1 / Arduino Nano)**, **RP2350 (MOD2)**, and the
-**desktop (VCV Rack)**. To stay portable it depends on `<math.h>` / `<stdint.h>`
+The core compiles on **AVR (MOD1 / Arduino Nano)**, **RP2350 (MOD2)**, the
+**desktop (VCV Rack)**, and the **browser (wasm, for the web module)**. To stay portable it depends on `<math.h>` / `<stdint.h>`
 only — never `Arduino.h`, `rack.hpp`, or the Pico SDK — and uses `float`, no heap
 allocation, and no STL containers (AVR-friendly).
 
 The core is **sample-rate independent**: every core advances by a caller-supplied
 `dt` (seconds). The firmware drives it at its native loop / audio rate; Rack drives
-it at `args.sampleTime`. Same math, same sound.
+it at `args.sampleTime`; the web module drives it at `1 / sampleRate` of the
+browser's audio. Same math, same sound.
 
 ## How each platform finds the core
 
@@ -41,6 +42,39 @@ it at `args.sampleTime`. Same math, same sound.
   `arduino-cli --libraries`). Sketches just `#include <LorenzCore.h>`.
 - **VCV Rack:** `rack-plugins/Makefile` adds `-I../firmwares/shared/SynthCore/src` to
   `CXXFLAGS`, so the plugin sees the same headers.
+- **Web module:** the root `Makefile` passes `-I firmwares/shared/SynthCore/src`
+  to `emcc`, so the web glue sees the same headers too.
+
+## Third consumer: the web module
+
+The firmware and the Rack module are the first two programs that include a
+core. The web module is the third: it plays a module in a browser. The browser
+is the fourth target (after AVR, RP2350 and desktop), and the cores need no
+change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
+
+- `web/modules/<name>.cpp` is the glue. It includes the core and copies the
+  Rack module's `process()`: the same control mapping, the same Schmitt
+  thresholds, the same LED and the same output volts. It does not copy the
+  firmware.
+- Every glue file exports the fixed `wm_*` interface in
+  `web/modules/web_module.h`: controls (0..1), settings (the Rack menu
+  choices), one block of input and output volts per jack, and LEDs. The page
+  and the bench treat all web modules alike.
+- `web/modules/<name>.json` describes the controls and jacks with the Rack
+  widget's `mm2px(Vec(...))` hole centers, and carries the upstream credit and
+  license.
+
+When you change a Rack module's `process()`, change its web glue to match. If
+the code that both of them repeat is real algorithm, move it into the core.
+Share nothing else between `rack-plugins/` and `web/`.
+
+| Concern            | Web module glue                                   |
+|--------------------|---------------------------------------------------|
+| Read a pot         | `wm_set_control(i, v01)`, once per block          |
+| Trigger edge       | `wm::SchmittTrigger` (copies Rack 2.6.4's), per sample |
+| Audio / CV out     | `wm_output(i)` buffer, in volts                   |
+| LED                | `wm_light(i)`                                     |
+| Persisted toggle   | `wm_set_setting` / `wm_get_setting`; not saved    |
 
 ## The Core pattern
 

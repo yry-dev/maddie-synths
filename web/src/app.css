@@ -1,0 +1,147 @@
+/*
+ * The theme and the web module classes. Every class rule is under
+ * .maddie-web-module. The @theme variables are not: Tailwind puts them on
+ * :root. The embed build (issue #31) must scope them before it ships on a page
+ * that it does not own.
+ * The panel colors come from the panel SVGs (#221b22 board, #f0e6ee ink).
+ */
+
+@theme {
+  --color-bench: #151115;
+  --color-board: #221b22;
+  --color-paper: #f0e6ee;
+  --color-dim: #a99aa6;
+  --color-go: #7cf0b4;
+  --color-warn: #ff8f8f;
+}
+
+@layer components {
+  .maddie-web-module {
+    @apply mx-auto flex max-w-5xl flex-col gap-6 p-4 font-sans text-paper;
+  }
+
+  .maddie-web-module .wm-header {
+    @apply flex flex-wrap items-end justify-between gap-4;
+  }
+  .maddie-web-module h1 {
+    @apply text-xl font-bold;
+  }
+  .maddie-web-module .wm-title {
+    @apply text-lg font-bold;
+  }
+  .maddie-web-module .wm-desc {
+    @apply text-sm text-dim;
+  }
+
+  .maddie-web-module .wm-main {
+    @apply flex flex-col gap-6;
+  }
+  .maddie-web-module .wm-module {
+    @apply flex flex-wrap items-start gap-6;
+  }
+  .maddie-web-module .wm-side {
+    @apply flex min-w-64 flex-1 flex-col gap-4;
+  }
+  .maddie-web-module .wm-transport {
+    @apply flex flex-wrap items-end gap-4;
+  }
+
+  /* The panel scales with its height. The image and the overlay SVG fill the
+     same box, so the overlay's millimetres line up with the panel's. */
+  .maddie-web-module .wm-panel {
+    @apply relative shrink-0 overflow-hidden rounded-sm shadow-lg select-none;
+    height: min(80vh, 640px);
+  }
+  .maddie-web-module .wm-panel img,
+  .maddie-web-module .wm-panel svg {
+    @apply absolute inset-0 block h-full w-full;
+  }
+  .maddie-web-module .wm-knob,
+  .maddie-web-module .wm-button {
+    @apply cursor-pointer outline-none;
+    /* Without this, a touch drag on a knob scrolls the page. */
+    touch-action: none;
+  }
+  .maddie-web-module .wm-focus-ring {
+    fill: none;
+    stroke: none;
+  }
+  .maddie-web-module .wm-knob:focus-visible .wm-focus-ring,
+  .maddie-web-module .wm-button:focus-visible .wm-focus-ring {
+    stroke: var(--color-go);
+    stroke-width: 0.5;
+  }
+  .maddie-web-module .wm-jack-active circle:first-of-type {
+    stroke: var(--color-go);
+    stroke-width: 0.6;
+  }
+
+  .maddie-web-module .wm-card {
+    @apply flex flex-col gap-2 rounded-lg border border-white/15 bg-board p-3;
+  }
+  .maddie-web-module .wm-card-title {
+    @apply px-1 text-sm font-bold;
+  }
+  .maddie-web-module .wm-field {
+    @apply flex flex-col gap-1 text-sm;
+  }
+  .maddie-web-module .wm-field > span:first-child {
+    @apply text-dim;
+  }
+  .maddie-web-module select,
+  .maddie-web-module input[type="text"] {
+    @apply rounded border border-white/20 bg-bench px-2 py-1 text-paper;
+  }
+  .maddie-web-module .wm-range {
+    @apply flex items-center gap-2;
+  }
+  .maddie-web-module .wm-range output {
+    @apply min-w-16 text-right tabular-nums;
+  }
+  .maddie-web-module input[type="range"] {
+    @apply accent-go;
+  }
+
+  .maddie-web-module .wm-btn {
+    @apply rounded-md border border-white/25 bg-board px-3 py-1.5 text-sm font-bold;
+  }
+  .maddie-web-module .wm-btn:hover:not(:disabled) {
+    @apply border-go;
+  }
+  .maddie-web-module .wm-btn:disabled {
+    @apply cursor-wait opacity-60;
+  }
+  .maddie-web-module .wm-btn-go {
+    @apply border-go text-go;
+  }
+  .maddie-web-module :focus-visible {
+    @apply outline-2 outline-offset-2 outline-go;
+  }
+  .maddie-web-module .wm-error {
+    @apply text-sm text-warn;
+  }
+
+  .maddie-web-module .wm-bench {
+    @apply flex flex-col gap-3;
+  }
+  .maddie-web-module .wm-bpm {
+    @apply max-w-sm;
+  }
+  .maddie-web-module .wm-grid {
+    @apply grid gap-3;
+    grid-template-columns: repeat(auto-fill, minmax(16rem, 1fr));
+  }
+  .maddie-web-module .wm-scope {
+    @apply flex flex-col gap-2 rounded-lg border border-white/15 bg-board p-3 text-sm font-bold;
+  }
+  .maddie-web-module .wm-scope canvas {
+    @apply h-32 w-full rounded bg-black/40;
+  }
+
+  .maddie-web-module .wm-credit {
+    @apply text-xs text-dim;
+  }
+  .maddie-web-module .wm-credit a {
+    @apply underline;
+  }
+}
