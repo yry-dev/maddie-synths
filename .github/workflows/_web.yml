@@ -1,0 +1,83 @@
+name: Build web modules
+
+# Reusable workflow: builds every web module to wasm, builds the development
+# page (web/), and runs Vitest. The wasm test in web/tests/unit/wasm.test.js
+# loads each built wasm file, so the tests run after `make web`.
+#
+# Called by ci.yml when one of these changes: web/**, a core
+# (firmwares/shared/SynthCore/**), a Rack panel SVG (rack-plugins/res/**, the
+# page shows them), the root Makefile (it holds the wasm build), or this
+# workflow or ci.yml. Nothing is published from here. The blog site gets the
+# web modules in a later slice (issue #29).
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  # Emscripten builds the wasm. Pin the version that the Homebrew emcc gives
+  # locally, so CI compiles the cores with the same compiler.
+  EMSDK_VERSION: "7.0.5"
+  # Node and pnpm for the page and its tests.
+  NODE_VERSION: "24"
+  PNPM_VERSION: "11.1.1"
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # Cache the installed SDK (about 1 GB of LLVM, Binaryen and node), as
+      # _firmware.yml caches the Arduino cores. The key is the pinned version,
+      # so a version bump installs fresh.
+      - name: Cache Emscripten
+        id: emsdk-cache
+        uses: actions/cache@v4
+        with:
+          path: ~/emsdk
+          key: emsdk-${{ runner.os }}-${{ env.EMSDK_VERSION }}-v1
+
+      # emsdk is Emscripten's own installer. Clone it at the tag of the pinned
+      # version (not at HEAD, which moves), install that version, and put its
+      # tools on PATH for the later steps.
+      - name: Install Emscripten
+        if: steps.emsdk-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$EMSDK_VERSION" https://github.com/emscripten-core/emsdk.git ~/emsdk
+          cd ~/emsdk
+          ./emsdk install "$EMSDK_VERSION"
+          ./emsdk activate "$EMSDK_VERSION"
+
+      - name: Put Emscripten on PATH
+        run: |
+          # No -u: emsdk_env.sh reads variables that may be unset.
+          set -eo pipefail
+          # shellcheck source=/dev/null
+          source "$HOME/emsdk/emsdk_env.sh"
+          echo "$PATH" | tr ':' '\n' | grep -F "$HOME/emsdk" >> "$GITHUB_PATH"
+          echo "EMSDK=$EMSDK" >> "$GITHUB_ENV"
+          emcc --version | head -1
+
+      - uses: pnpm/action-setup@v4
+        with:
+          version: ${{ env.PNPM_VERSION }}
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: pnpm
+          cache-dependency-path: web/pnpm-lock.yaml
+
+      - name: Build web modules and page
+        run: make web
+
+      - name: Test
+        working-directory: web
+        run: pnpm test
+
+      - name: Check formatting
+        working-directory: web
+        run: pnpm format:check

@@ -189,5 +189,47 @@ rack-install:
 rack-clean:
 	$(MAKE) -C $(RACK_PLUGIN_DIR) clean $(if $(RACK_DIR),RACK_DIR=$(RACK_DIR))
 
-# Remove all build output (firmware + Rack plugin).
-clean-all: clean rack-clean
+# ---- Web modules (web/) --------------------------------------------------
+# One wasm file per web module: emcc compiles web/modules/<name>.cpp with the
+# shared cores on its include path. --no-entry makes a library with no main();
+# STANDALONE_WASM makes a wasm file with no JS glue file beside it. The memory
+# has a fixed size and cannot grow, because the bench engine keeps views of the
+# jack buffers in it (web/src/lib/bench.js). The page and its tests read the
+# wasm files and panel SVGs from web/public/, so `make web-wasm` must run
+# before `pnpm dev` or `pnpm test`. All of these are build output (gitignored).
+
+WEB_DIR := web
+EMCC ?= emcc
+WEB_MODULES := $(basename $(notdir $(wildcard $(WEB_DIR)/modules/*.cpp)))
+WEB_WASM := $(WEB_MODULES:%=$(WEB_DIR)/public/wasm/%.wasm)
+WEB_PANELS := $(WEB_MODULES:%=$(WEB_DIR)/public/panels/%.svg)
+EMCC_FLAGS := -O2 -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti \
+	--no-entry -sSTANDALONE_WASM -sINITIAL_MEMORY=1MB -sSTACK_SIZE=64KB \
+	-sALLOW_MEMORY_GROWTH=0 -I $(SHARED_LIB_DIR)/SynthCore/src
+
+.PHONY: web web-wasm web-clean
+
+# Build every web module and the development page (web/dist/).
+web: web-wasm
+	cd $(WEB_DIR) && pnpm install --frozen-lockfile && pnpm build
+
+# Wasm files and panel SVGs only; enough for `pnpm dev` and `pnpm test`.
+web-wasm: $(WEB_WASM) $(WEB_PANELS)
+
+# A wasm file depends on every core header: the glue includes one core, and
+# that core may include sc_math.h, so a change to any header rebuilds it.
+$(WEB_DIR)/public/wasm/%.wasm: $(WEB_DIR)/modules/%.cpp $(WEB_DIR)/modules/web_module.h \
+		$(wildcard $(SHARED_LIB_DIR)/SynthCore/src/*.h)
+	@mkdir -p $(dir $@)
+	$(EMCC) $(EMCC_FLAGS) $< -o $@
+
+# A web module shows the Rack module's labeled panel; it never has its own.
+$(WEB_DIR)/public/panels/%.svg: $(RACK_PLUGIN_DIR)/res/%.svg
+	@mkdir -p $(dir $@)
+	cp $< $@
+
+web-clean:
+	rm -rf $(WEB_DIR)/public/wasm $(WEB_DIR)/public/panels $(WEB_DIR)/dist
+
+# Remove all build output (firmware + Rack plugin + web modules).
+clean-all: clean rack-clean web-clean

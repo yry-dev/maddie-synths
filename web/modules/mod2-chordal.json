@@ -1,0 +1,91 @@
+{
+  "slug": "mod2-chordal",
+  "name": "Chordal",
+  "description": "Chording oscillator: stacked chord voicings cross-faded between sine and a second waveform.",
+  "panel": { "svg": "mod2-chordal.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Chord",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 23,
+      "default": 15,
+      "snap": true,
+      "choices": [
+        "None",
+        "m3",
+        "M3",
+        "4",
+        "5",
+        "m6",
+        "M6",
+        "m7",
+        "Octave",
+        "Octave + m3",
+        "Octave + M3",
+        "Octave + 5",
+        "Minor",
+        "Minor 1st inv",
+        "Minor 2nd inv",
+        "Major",
+        "Major 1st inv",
+        "Major 2nd inv",
+        "7",
+        "Minor 7",
+        "Major 7",
+        "Diminished 7",
+        "Minor + octave",
+        "Major + octave"
+      ]
+    },
+    {
+      "index": 1,
+      "name": "Mix (sine to square/saw/tri)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 2,
+      "name": "Root pitch (C0 up ~5 octaves)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "index": 3,
+      "name": "Second waveform (Square/Saw/Triangle)",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    { "index": 0, "name": "Second waveform", "default": 0, "choices": ["Square", "Saw", "Triangle"] },
+    { "index": 1, "name": "Inversion", "default": 0, "choices": ["0", "1", "2", "3", "4", "5", "6", "7"] }
+  ],
+  "lights": [{ "index": 0, "name": "Second waveform", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    { "index": 0, "name": "IN1 trigger (step inversion)", "short": "IN1", "kind": "trigger", "x": 5.31, "y": 99.32 },
+    { "index": 2, "name": "1V/Oct root pitch", "short": "CV", "kind": "voct", "x": 14.71, "y": 112.28 }
+  ],
+  "outputs": [{ "index": 0, "name": "Audio", "short": "OUT", "kind": "audio", "x": 5.31, "y": 112.28 }],
+  "credit": {
+    "text": "Chordal by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}
