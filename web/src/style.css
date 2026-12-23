@@ -1,0 +1,15 @@
+/*
+ * Development page. The page owns the whole document, so it takes all of
+ * Tailwind, preflight included. The theme and the web module classes are in
+ * app.css, where every class rule sits under the .maddie-web-module root
+ * class, so a later embed build can use them on a page it does not own.
+ */
+
+@import "tailwindcss";
+@import "./app.css";
+
+@layer base {
+  body {
+    @apply bg-bench text-paper antialiased;
+  }
+}

@@ -8,6 +8,9 @@ name: CI
 #     is touched. It builds for lin-x64 only; release.yml builds every platform.
 #   * Firmwares build only for the sketches that changed. If any shared firmware
 #     library (firmwares/shared/**) changes, every firmware is rebuilt.
+#   * The web modules and the development page build and test only when web/**,
+#     a core (firmwares/shared/SynthCore/**), a Rack panel SVG (the page shows
+#     them), or the root Makefile (it holds the wasm build) is touched.
 #
 # Tag pushes are handled by release.yml, not here.
 on:
@@ -29,6 +32,7 @@ jobs:
     runs-on: ubuntu-latest
     outputs:
       rack: ${{ steps.detect.outputs.rack }}
+      web: ${{ steps.detect.outputs.web }}
       firmwares: ${{ steps.detect.outputs.firmwares }}
     steps:
       - uses: actions/checkout@v4
@@ -65,6 +69,14 @@ jobs:
           fi
           echo "rack=$rack" >> "$GITHUB_OUTPUT"
 
+          # Web modules: the web project, the cores it compiles to wasm, the
+          # Rack panels it shows, or the web build workflows.
+          web=false
+          if echo "$changed" | grep -qE '^(web/|firmwares/shared/SynthCore/|rack-plugins/res/|Makefile$|\.github/workflows/(_web|ci)\.yml$)'; then
+            web=true
+          fi
+          echo "web=$web" >> "$GITHUB_OUTPUT"
+
           # All buildable firmwares, per the Makefile (authoritative list).
           all="$(make list | jq -R . | jq -cs .)"
 
@@ -84,7 +96,7 @@ jobs:
             firmwares="$(jq -cn --argjson a "$all" --argjson b "$firmwares" '$b - ($b - $a)')"
           fi
           echo "firmwares=$firmwares" >> "$GITHUB_OUTPUT"
-          echo "rack=$rack firmwares=$firmwares"
+          echo "rack=$rack web=$web firmwares=$firmwares"
 
   rack:
     needs: changes
@@ -92,6 +104,11 @@ jobs:
     uses: ./.github/workflows/_rack.yml
     with:
       platforms: linux
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.web == 'true'
+    uses: ./.github/workflows/_web.yml
 
   firmwares:
     needs: changes
