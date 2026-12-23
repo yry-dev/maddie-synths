@@ -18,8 +18,12 @@ _Avoid_: Sketch
 The form of a module that runs in VCV Rack.
 _Avoid_: Plugin (the plugin is the whole collection), VCV port
 
+**Web module**:
+The form of a module that runs in a browser.
+_Avoid_: Simulator, web port
+
 **Core**:
-The single platform-pure implementation of a module's algorithm, used by both the firmware and the Rack module.
+The single platform-pure implementation of a module's algorithm, used by the firmware, the Rack module, and the web module.
 
 **Voice**:
 A core that produces audible sound.
@@ -59,6 +63,15 @@ A panel that shows the controls with that module's own names.
 A panel that shows the platform's generic faceplate.
 _Avoid_: Panel mode, generic panel
 
+### In the browser
+
+**Bench**:
+The fixed set of sources and monitors that surrounds a web module on the page. A bench holds one web module and has no cables.
+_Avoid_: Rack, patch
+
+**Source**:
+One part of the bench that feeds an input jack of the web module: a clock, a manual trigger, an LFO, a fixed voltage, or a note sequence.
+
 ### Hardware and build
 
 **Board**:
@@ -74,7 +87,7 @@ A board that several modules share: MOD1, MOD2, or #30.
 A module with its own hardware. It has no platform.
 
 **Target**:
-An environment that a core compiles for: AVR, RP2350, or desktop. VCV Rack is a target, not a platform.
+An environment that a core compiles for: AVR, RP2350, desktop, or browser. VCV Rack and the browser are targets, not platforms.
 
 ### Origin
 
