@@ -234,9 +234,8 @@ onBeforeUnmount(stop)
       </section>
 
       <footer class="wm-credit">
-        {{ desc.name }} engine: <a :href="desc.credit.url">{{ desc.credit.text }}</a
-        >, under the <a :href="desc.credit.licenseUrl">{{ desc.credit.license }}</a
-        >. Web module glue: {{ desc.glueLicense }}.
+        {{ desc.name }} engine: <a :href="desc.credit.url">{{ desc.credit.text }}</a>, under the
+        <a :href="desc.credit.licenseUrl">{{ desc.credit.license }}</a>. Web module glue: {{ desc.glueLicense }}.
       </footer>
     </main>
   </div>
