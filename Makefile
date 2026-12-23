@@ -207,7 +207,7 @@ EMCC_FLAGS := -O2 -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti \
 	--no-entry -sSTANDALONE_WASM -sINITIAL_MEMORY=1MB -sSTACK_SIZE=64KB \
 	-sALLOW_MEMORY_GROWTH=0 -I $(SHARED_LIB_DIR)/SynthCore/src
 
-.PHONY: web web-wasm web-clean
+.PHONY: web web-wasm web-embed web-clean
 
 # Build every web module and the development page (web/dist/).
 web: web-wasm
@@ -215,6 +215,13 @@ web: web-wasm
 
 # Wasm files and panel SVGs only; enough for `pnpm dev` and `pnpm test`.
 web-wasm: $(WEB_WASM) $(WEB_PANELS)
+
+# The embed build for the blog site, all in web/dist-embed/:
+#   maddie-synths.iife.js and maddie-synths.css  -> the site's assets/
+#   static/ (bench-processor.js, wasm/, panels/) -> the site's static/synths/web/
+# The blog's scripts/sync-tools.sh runs this target and copies those files.
+web-embed: web-wasm
+	cd $(WEB_DIR) && pnpm install --frozen-lockfile && pnpm build:embed && pnpm check:embed
 
 # A wasm file depends on every core header: the glue includes one core, and
 # that core may include sc_math.h, so a change to any header rebuilds it.
@@ -229,7 +236,7 @@ $(WEB_DIR)/public/panels/%.svg: $(RACK_PLUGIN_DIR)/res/%.svg
 	cp $< $@
 
 web-clean:
-	rm -rf $(WEB_DIR)/public/wasm $(WEB_DIR)/public/panels $(WEB_DIR)/dist
+	rm -rf $(WEB_DIR)/public/wasm $(WEB_DIR)/public/panels $(WEB_DIR)/dist $(WEB_DIR)/dist-embed
 
 # Remove all build output (firmware + Rack plugin + web modules).
 clean-all: clean rack-clean web-clean

@@ -1,0 +1,39 @@
+/*
+ * Embed build. The host page owns <html> and <body>, so no rule in this
+ * stylesheet may reach them or anything else outside the widget.
+ *
+ * The widget needs the preflight resets (buttons, inputs, fieldsets and
+ * headings look wrong without them) and the theme variables. So this file
+ * loads both, and the scope plugin in vite.embed.config.js moves every rule
+ * under .maddie-web-module. The `html`, `body`, `:root` and `:host` rules
+ * become .maddie-web-module rules, so the theme variables sit on the widget
+ * root.
+ *
+ * The layer statement sets the order of the layers in this file. The build
+ * does not keep the statement: the output has no statement, only the layer
+ * blocks, in Tailwind's order (properties, theme, base, components,
+ * utilities). Layers with the same name merge across stylesheets, so a host
+ * page that runs its own Tailwind v4 adds to these layers and does not make a
+ * second set.
+ */
+
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities);
+
+@import "./app.css";
+
+/*
+ * Source detection starts only from a file that imports all of Tailwind. This
+ * file does not, so name the sources here.
+ */
+@source "./**/*.{vue,js}";
+
+/* On the development page these styles are on <body>. Here the widget root gets them. */
+@layer base {
+  .maddie-web-module {
+    @apply rounded-lg bg-bench text-paper antialiased;
+  }
+}
