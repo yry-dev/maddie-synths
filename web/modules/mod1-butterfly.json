@@ -1,0 +1,54 @@
+{
+  "slug": "mod1-butterfly",
+  "name": "Butterfly",
+  "description": "Lorenz attractor: three chaotic CV outputs that move in an organic, non-repeating pattern.",
+  "panel": { "svg": "mod1-butterfly.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Sigma (flow strength + step size)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Rho (divergence / chaos)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Beta (damping)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    { "index": 3, "name": "Slow mode", "type": "latch", "x": 5.19, "y": 78.57, "default": 0 }
+  ],
+  "settings": [],
+  "lights": [{ "index": 0, "name": "Integration step", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [{ "index": 0, "name": "Reset trigger", "short": "F1", "kind": "trigger", "x": 5.31, "y": 99.32 }],
+  "outputs": [
+    { "index": 0, "name": "X axis", "short": "F2", "kind": "cv", "range": [-5, 5], "x": 14.71, "y": 99.3 },
+    { "index": 1, "name": "Y axis", "short": "F3", "kind": "cv", "range": [-5, 5], "x": 5.31, "y": 112.28 },
+    { "index": 2, "name": "Z axis", "short": "F4", "kind": "cv", "range": [0, 10], "x": 14.71, "y": 112.28 }
+  ],
+  "credit": {
+    "text": "Butterfly by Robert Heel (rob-scape), from hgw-mod1-firmwares (mod1-lorenz)",
+    "url": "https://github.com/rob-scape/hgw-mod1-firmwares",
+    "license": "MIT License",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  "glueLicense": "MIT"
+}

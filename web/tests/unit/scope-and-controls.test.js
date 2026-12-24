@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { Scope } from '../../src/lib/scope.js'
+import { RollingScope, Scope, traceRange, traceY } from '../../src/lib/scope.js'
 import { controlText, dragValue, knobAngle } from '../../src/lib/controls.js'
 
 describe('Scope', () => {
@@ -24,6 +24,67 @@ describe('Scope', () => {
     const frames = [scope.push(block), scope.push(block)].filter(Boolean)
     expect(frames.length).toBeGreaterThan(0)
     expect(frames[0].every((v) => v === 2)).toBe(true)
+  })
+})
+
+describe('RollingScope', () => {
+  it('sends the last window in time order, newest sample last', () => {
+    const scope = new RollingScope({ windowSamples: 64, points: 64, every: 128 })
+    const block = new Float32Array(128)
+    for (let i = 0; i < 128; i++) block[i] = i
+    const frame = scope.push(block)
+    expect(frame).toHaveLength(64)
+    expect(frame[0]).toBe(64)
+    expect(frame[63]).toBe(127)
+  })
+
+  it('keeps the largest sample of each group of `decimate` and waits `every` samples between frames', () => {
+    const scope = new RollingScope({ windowSamples: 256, points: 64, every: 256 })
+    const block = new Float32Array(128)
+    let t = 0
+    const next = () => {
+      for (let i = 0; i < 128; i++) block[i] = t++
+      return scope.push(block)
+    }
+    expect(next()).toBe(null)
+    const frame = next()
+    expect(frame[63]).toBe(255)
+    expect(frame[62]).toBe(251)
+  })
+
+  it('shows a 1 ms pulse in a two-second window', () => {
+    const sr = 48000
+    const scope = new RollingScope({ windowSamples: 2 * sr, points: 512, every: sr / 30 })
+    const block = new Float32Array(128)
+    let t = 0
+    let frame = null
+    for (let b = 0; b < sr / 128; b++) {
+      // A 10 V pulse, 1 ms (48 samples) long, at 0.5 s.
+      for (let i = 0; i < 128; i++, t++) block[i] = t >= sr / 2 && t < sr / 2 + sr / 1000 ? 10 : 0
+      frame = scope.push(block) ?? frame
+    }
+    expect(Math.max(...frame)).toBe(10)
+  })
+})
+
+describe('trace range', () => {
+  it('takes the range from the JSON file', () => {
+    expect(traceRange({ kind: 'cv', range: [0, 10] })).toEqual([0, 10])
+  })
+
+  it('falls back to the jack kind for a missing or bad range', () => {
+    expect(traceRange({ kind: 'audio' })).toEqual([-5, 5])
+    expect(traceRange({ kind: 'gate' })).toEqual([0, 10])
+    expect(traceRange({ kind: 'cv' })).toEqual([-10, 10])
+    expect(traceRange({ kind: 'cv', range: [5, -5] })).toEqual([-10, 10])
+    expect(traceRange({ kind: 'other' })).toEqual([-10, 10])
+  })
+
+  it('maps volts to a height from 0 to 1 and stops at the edges', () => {
+    expect(traceY([-5, 5], 0)).toBe(0.5)
+    expect(traceY([0, 10], 10)).toBe(1)
+    expect(traceY([0, 10], -3)).toBe(0)
+    expect(traceY([0, 10], 12)).toBe(1)
   })
 })
 

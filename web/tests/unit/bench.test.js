@@ -50,6 +50,26 @@ describe('normalizeControl', () => {
     expect(normalizeControl(desc.controls[1], 2)).toBe(1)
     expect(normalizeControl(desc.controls[2], 0.7)).toBe(1)
   })
+
+  it('makes a latch 0 or 1', () => {
+    const latch = { index: 4, type: 'latch', default: 0 }
+    expect(normalizeControl(latch, 0.7)).toBe(1)
+    expect(normalizeControl(latch, 0.2)).toBe(0)
+  })
+})
+
+describe('BenchEngine latch', () => {
+  it('sends a latch at once and keeps it after a block', () => {
+    const wm = fakeWebModule()
+    const latchDesc = { ...desc, controls: [{ index: 3, type: 'latch', default: 1 }] }
+    const engine = new BenchEngine(wm, latchDesc, 48000)
+    expect(wm.controls[3]).toBe(1)
+    engine.setControl(3, 0)
+    expect(wm.controls[3]).toBe(0)
+    engine.process()
+    engine.process()
+    expect(wm.controls[3]).toBe(0)
+  })
 })
 
 describe('BenchEngine', () => {
