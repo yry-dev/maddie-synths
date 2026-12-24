@@ -50,6 +50,21 @@ function release(control) {
   press(control, false)
 }
 
+// A latch (Rack's VCVLatch) changes state on each press and stays there, so
+// it has aria-pressed. It toggles on `click`, which a mouse, a touch and a
+// screen reader all send. An SVG element sends no click for a key, so Space
+// and Enter toggle it in the key handler; one press reaches only one of the
+// two handlers.
+function toggle(control, value) {
+  emit('control', control.index, value > 0.5 ? 0 : 1)
+}
+
+function onLatchKey(control, value, e) {
+  if (e.key !== ' ' && e.key !== 'Enter') return
+  e.preventDefault()
+  if (!e.repeat) toggle(control, value)
+}
+
 function onButtonKey(control, e, isDown) {
   if (e.key !== ' ' && e.key !== 'Enter') return
   e.preventDefault()
@@ -98,6 +113,22 @@ function onButtonKey(control, e, isDown) {
           @keyup="(e) => onButtonKey(c, e, false)"
         >
           <title>{{ c.name }}</title>
+          <circle class="wm-focus-ring" :r="BUTTON_R + 0.6" />
+          <circle :r="BUTTON_R" fill="#2b2b2b" stroke="#111" stroke-width="0.25" />
+          <circle :r="BUTTON_R * 0.72" :fill="controls[c.index] > 0.5 ? '#6b6b6b' : '#d8d8d8'" />
+        </g>
+        <g
+          v-else-if="c.type === 'latch'"
+          class="wm-button"
+          :transform="`translate(${c.x} ${c.y})`"
+          tabindex="0"
+          role="button"
+          :aria-label="c.name"
+          :aria-pressed="controls[c.index] > 0.5 ? 'true' : 'false'"
+          @click="toggle(c, controls[c.index])"
+          @keydown="(e) => onLatchKey(c, controls[c.index], e)"
+        >
+          <title>{{ c.name }}: {{ controls[c.index] > 0.5 ? 'on' : 'off' }}</title>
           <circle class="wm-focus-ring" :r="BUTTON_R + 0.6" />
           <circle :r="BUTTON_R" fill="#2b2b2b" stroke="#111" stroke-width="0.25" />
           <circle :r="BUTTON_R * 0.72" :fill="controls[c.index] > 0.5 ? '#6b6b6b' : '#d8d8d8'" />

@@ -25,9 +25,10 @@ export async function instantiateWebModule(bytes) {
 }
 
 // A control's value in the JSON file's own range, scaled to the 0..1 that
-// wm_set_control takes. A button has no range: it is 0 or 1.
+// wm_set_control takes. A button (momentary) and a latch (a toggle that stays
+// where the reader puts it) have no range: each is 0 or 1.
 export function normalizeControl(control, value) {
-  if (control.type === 'button') return value > 0.5 ? 1 : 0
+  if (control.type === 'button' || control.type === 'latch') return value > 0.5 ? 1 : 0
   const { min = 0, max = 1 } = control
   let v = control.snap ? Math.round(value) : value
   v = Math.min(max, Math.max(min, v))
@@ -69,7 +70,8 @@ export class BenchEngine {
   }
 
   // Set a control in the JSON file's range (a chord number, a 0..1 mix, a
-  // button's 0 or 1).
+  // button's or a latch's 0 or 1). Only a button needs the press rule below:
+  // a latch holds its value for many blocks.
   setControl(index, value) {
     const c = this.control(index)
     if (!c) return
