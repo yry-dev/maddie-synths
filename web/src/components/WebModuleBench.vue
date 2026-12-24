@@ -11,6 +11,8 @@ import ScopeTrace from './ScopeTrace.vue'
 import SourceEditor from './SourceEditor.vue'
 import { benchUnsupported, startBench } from '../bench-node.js'
 import { sentValue } from '../lib/controls.js'
+import { defaultMonitor, monitorChoices } from '../lib/monitor.js'
+import { traceRange } from '../lib/scope.js'
 import { createSource } from '../lib/sources.js'
 
 const props = defineProps({
@@ -27,6 +29,8 @@ function defaultState(d) {
     sources: Object.fromEntries(d.inputs.map((j) => [j.index, { kind: off.kind, params: off.params }])),
     bpm: 120,
     volume: 0.3,
+    // The output jack index that the monitor tone plays, or null for off.
+    monitor: defaultMonitor(d.outputs),
   }
 }
 
@@ -45,6 +49,7 @@ const unsupported = benchUnsupported()
 const activeInputs = computed(() =>
   Object.fromEntries(Object.entries(state.sources).map(([i, s]) => [i, s.kind !== 'off'])),
 )
+const monitorJacks = monitorChoices(props.desc.outputs)
 const usesClock = computed(() => Object.values(state.sources).some((s) => s.kind === 'clock' || s.kind === 'sequence'))
 
 function send(msg) {
@@ -86,6 +91,7 @@ function sendAll() {
   }
   send({ type: 'bpm', value: state.bpm })
   send({ type: 'volume', value: state.volume })
+  send({ type: 'monitor', index: state.monitor })
 }
 
 // Each start gets a number. stop() and an unmount raise the number, so a start
@@ -148,6 +154,10 @@ watch(
   () => state.volume,
   (value) => send({ type: 'volume', value }),
 )
+watch(
+  () => state.monitor,
+  (index) => send({ type: 'monitor', index }),
+)
 
 onBeforeUnmount(stop)
 </script>
@@ -183,6 +193,17 @@ onBeforeUnmount(stop)
             <span>Volume</span>
             <input v-model.number="state.volume" type="range" min="0" max="1" step="0.01" />
           </label>
+          <!-- v-memo: the scope frames redraw this component many times a
+               second. A redraw while a select is open can undo the reader's
+               choice in some browsers, so each select is patched only when
+               its own value changes. -->
+          <label v-if="monitorJacks.length" v-memo="[state.monitor]" class="wm-field">
+            <span>Monitor tone</span>
+            <select v-model="state.monitor">
+              <option :value="null">Off</option>
+              <option v-for="j in monitorJacks" :key="j.index" :value="j.index">{{ j.short }}: {{ j.name }}</option>
+            </select>
+          </label>
         </div>
         <p v-if="unsupported" class="wm-error" role="alert">{{ unsupported }}</p>
         <p v-if="panelError" class="wm-error" role="alert">{{ panelError }}</p>
@@ -190,7 +211,7 @@ onBeforeUnmount(stop)
 
         <fieldset v-if="desc.settings.length" class="wm-card">
           <legend class="wm-card-title">Settings</legend>
-          <label v-for="s in desc.settings" :key="s.index" class="wm-field">
+          <label v-for="s in desc.settings" :key="s.index" v-memo="[state.settings[s.index]]" class="wm-field">
             <span>{{ s.name }}</span>
             <select :value="state.settings[s.index]" @change="setSetting(s.index, Number($event.target.value))">
               <option v-for="(name, i) in s.choices" :key="name" :value="i">{{ name }}</option>
@@ -223,7 +244,7 @@ onBeforeUnmount(stop)
           :key="`o${j.index}`"
           :label="`${j.short}: ${j.name}`"
           :data="scopes[j.index]"
-          :volts="j.kind === 'audio' ? 5 : 10"
+          :range="traceRange(j)"
         />
       </div>
     </section>

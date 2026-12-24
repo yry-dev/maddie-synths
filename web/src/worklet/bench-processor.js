@@ -9,11 +9,16 @@
  * the 'init' message with the starting state of every control, setting and
  * source. After that the page sends one message for each change, and this
  * processor sends back the LED values, the settings and scope frames.
+ *
+ * The reader hears every audio output, and the monitor tone
+ * (src/lib/monitor.js) for the CV or gate output that the monitor choice
+ * names.
  */
 
 import { BLOCK, SOURCE_KINDS } from '../lib/sources.js'
 import { BenchEngine, instantiateWebModule } from '../lib/bench.js'
-import { Scope } from '../lib/scope.js'
+import { MonitorTone } from '../lib/monitor.js'
+import { RollingScope, Scope } from '../lib/scope.js'
 
 // About 30 state messages a second: enough for an LED, cheap for the port.
 const STATE_HZ = 30
@@ -29,6 +34,9 @@ class BenchProcessor extends AudioWorkletProcessor {
     this.volume = 0
     this.sinceState = 0
     this.held = []
+    this.monitor = null
+    this.monitorIndex = null
+    this.monitorBuf = new Float32Array(BLOCK)
     this.port.onmessage = (e) => this.onMessage(e.data)
   }
 
@@ -40,12 +48,14 @@ class BenchProcessor extends AudioWorkletProcessor {
       for (const [index, value] of Object.entries(state.settings)) engine.setSetting(Number(index), value)
       for (const [index, s] of Object.entries(state.sources)) engine.setSource(Number(index), s.kind, s.params)
       this.volume = state.volume
-      // An audio output shows a few cycles; a CV or gate output shows about
-      // two seconds, so a slow LFO or a clock is visible.
+      this.monitor = new MonitorTone(sampleRate)
+      this.monitorIndex = state.monitor ?? null
+      // An audio output shows a few cycles. A CV or gate output shows the last
+      // two seconds as a strip chart, so a slow LFO or a clock is visible.
       this.scopes = desc.outputs.map((jack) =>
         jack.kind === 'audio'
           ? new Scope({ windowSamples: 1024, points: 256, holdoff: Math.round(sampleRate / 20) })
-          : new Scope({ windowSamples: Math.round(sampleRate * 2), points: 256, holdoff: 0 }),
+          : new RollingScope({ windowSamples: Math.round(sampleRate * 2), points: 512, every: sampleRate / STATE_HZ }),
       )
       this.engine = engine
       // Changes that came while the wasm compiled were held; apply them now.
@@ -86,6 +96,9 @@ class BenchProcessor extends AudioWorkletProcessor {
       case 'volume':
         this.volume = msg.value
         break
+      case 'monitor':
+        this.monitorIndex = msg.index ?? null
+        break
     }
   }
 
@@ -100,15 +113,24 @@ class BenchProcessor extends AudioWorkletProcessor {
     for (let start = 0; start < frames; start += BLOCK) {
       const n = Math.min(BLOCK, frames - start)
       const jacks = engine.process(n)
+      let monitored = null
       for (let j = 0; j < jacks.length; j++) {
         const { jack, buf } = jacks[j]
         const frame = this.scopes[j].push(buf, n)
         if (frame) this.port.postMessage({ type: 'scope', index: jack.index, data: frame }, [frame.buffer])
+        if (jack.index === this.monitorIndex) monitored = jacks[j]
         if (jack.kind !== 'audio') continue
         const gain = this.volume * VOLTS_TO_AUDIO
         for (const channel of out) {
           for (let i = 0; i < n; i++) channel[start + i] += buf[i] * gain
         }
+      }
+      // The tone runs on every block, also with the monitor off, so that it
+      // fades out instead of stopping at once.
+      const tone = this.monitorBuf
+      this.monitor.fill(tone, monitored?.buf, monitored?.jack, n)
+      for (const channel of out) {
+        for (let i = 0; i < n; i++) channel[start + i] += tone[i] * this.volume
       }
     }
 

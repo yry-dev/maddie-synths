@@ -41,7 +41,7 @@ with a package manager (pnpm) and a test framework (Vitest).
 │   ├── modules/<name>.cpp      glue: one module's core → wasm, mirrors the Rack module
 │   ├── modules/<name>.json     controls, jacks, positions, credit and license
 │   ├── modules/web_module.h    the fixed wm_* interface every glue file exports
-│   ├── src/lib/                pure JS: sources, bench engine, scope (Vitest)
+│   ├── src/lib/                pure JS: sources, bench engine, scope, monitor tone (Vitest)
 │   ├── src/worklet/            AudioWorkletProcessor, a thin wrapper on src/lib/
 │   ├── src/components/         Vue panel, knobs, source editors, scope traces
 │   ├── src/embed.js            embed entry: picker + bench for the blog tools page
@@ -150,8 +150,11 @@ with a package manager (pnpm) and a test framework (Vitest).
   exposes the fixed interface in `web/modules/web_module.h`. Each Rack menu
   setting becomes a setting in that interface. `web/modules/<name>.json` lists
   the controls, settings, jacks and LEDs with the Rack widget's `mm2px` hole
-  centers, and carries the upstream credit and license. The page reads only
-  the JSON, so it has no module-specific code. See `docs/adr/0001-*.md` and
+  centers, each output's kind (`audio`, `cv`, `gate`) and volt range, and the
+  upstream credit and license. The page reads only the JSON, so it has no
+  module-specific code. Every output gets a scope trace; the reader hears
+  audio outputs, and hears a CV or gate output through the bench's monitor
+  tone (`web/src/lib/monitor.js`). See `docs/adr/0001-*.md` and
   the web section of `rack-plugins/PORTING.md`. `WebModuleBench.vue` is one
   web module on its bench, and `WebModulePicker.vue` puts a module picker
   around it (the `?module=` query string selects the module). The development
@@ -217,7 +220,8 @@ Unit tests exist only in `web/` (`pnpm test`). The verify harness is:
   per-firmware failures; `make <firmware>` fails hard for a single target.
 - `make web` then `cd web && pnpm test` — builds every web module's wasm and
   the page, then runs Vitest, which loads each built wasm in node and checks
-  that it makes sound with no NaN. Also run `pnpm format:check` in `web/`.
+  that its outputs move with no NaN and stay in their JSON range. Also run
+  `pnpm format:check` in `web/`.
 - `make web-embed` — builds the embed and fails if its stylesheet has a rule
   outside `.maddie-web-module`.
 
