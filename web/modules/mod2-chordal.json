@@ -80,7 +80,9 @@
     { "index": 0, "name": "IN1 trigger (step inversion)", "short": "IN1", "kind": "trigger", "x": 5.31, "y": 99.32 },
     { "index": 2, "name": "1V/Oct root pitch", "short": "CV", "kind": "voct", "x": 14.71, "y": 112.28 }
   ],
-  "outputs": [{ "index": 0, "name": "Audio", "short": "OUT", "kind": "audio", "x": 5.31, "y": 112.28 }],
+  "outputs": [
+    { "index": 0, "name": "Audio", "short": "OUT", "kind": "audio", "range": [-5, 5], "x": 5.31, "y": 112.28 }
+  ],
   "credit": {
     "text": "Chordal by Sean Luke, from the GRAINS project",
     "url": "https://github.com/eclab/grains",

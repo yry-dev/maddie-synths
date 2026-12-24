@@ -12,8 +12,9 @@
 	of each index.
 
 	Units:
-	- A control is a knob or a button, normalised 0..1, the same value as the
-	  Rack module's param. A button is pressed above 0.5.
+	- A control is a knob, a button or a latch, normalised 0..1, the same value
+	  as the Rack module's param. A button is pressed above 0.5. A latch (a
+	  toggle param, such as Rack's VCVLatch) is on above 0.5.
 	- A setting is an integer choice that the Rack module keeps in its
 	  right-click menu. The glue can change a setting itself (a button or a
 	  trigger can step it), so the page reads settings back with wm_get_setting.

@@ -62,7 +62,16 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
   and the bench treat all web modules alike.
 - `web/modules/<name>.json` describes the controls and jacks with the Rack
   widget's `mm2px(Vec(...))` hole centers, and carries the upstream credit and
-  license.
+  license. A control is a `knob`, a `button` (momentary, like `VCVButton`) or a
+  `latch` (a toggle param, like `VCVLatch`). Each output has a `kind` (`audio`,
+  `cv` or `gate`) and a `range` in volts, the clamp in the Rack module's
+  `setVoltage()`. The page draws one scope trace per output over that range.
+  The reader hears every audio output. A CV or gate output is heard only
+  through the bench's monitor tone, which also takes its pitch span from the
+  output's `range`.
+- MOD1 and MOD2 share one 4 HP panel with the same hole centers and the same
+  widget sizes, so a new MOD1 or MOD2 web module needs only its JSON file and
+  its glue file. The page has no code for one module or one platform.
 
 When you change a Rack module's `process()`, change its web glue to match. If
 the code that both of them repeat is real algorithm, move it into the core.
@@ -74,6 +83,7 @@ Share nothing else between `rack-plugins/` and `web/`.
 | Trigger edge       | `wm::SchmittTrigger` (copies Rack 2.6.4's), per sample |
 | Audio / CV out     | `wm_output(i)` buffer, in volts                   |
 | LED                | `wm_light(i)`                                     |
+| Latch param        | `wm_set_control(i, 0 or 1)`; JSON type `latch`    |
 | Persisted toggle   | `wm_set_setting` / `wm_get_setting`; not saved    |
 
 ## The Core pattern

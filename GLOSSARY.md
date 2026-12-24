@@ -72,6 +72,9 @@ _Avoid_: Rack, patch
 **Source**:
 One part of the bench that feeds an input jack of the web module: a clock, a manual trigger, an LFO, a fixed voltage, or a note sequence.
 
+**Monitor tone**:
+A tone that the bench plays from one CV or gate output of the web module, so the reader can hear a module that makes no sound of its own.
+
 ### Hardware and build
 
 **Board**:
