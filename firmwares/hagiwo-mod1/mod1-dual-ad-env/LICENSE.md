@@ -1,5 +1,11 @@
 # MIT License
 
+Forked from Robert Heel's (rob-scape) HAGIWO MOD1 firmware collection at
+<https://github.com/rob-scape/hgw-mod1-firmwares/> and refactored for maddie
+synths. That collection is MIT-licensed, so its copyright notice stays here.
+The MIT terms below cover this firmware and travel with it.
+
+Copyright (c) 2025 Robert Heel
 Copyright (c) 2026 Madelyn Yeary
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
