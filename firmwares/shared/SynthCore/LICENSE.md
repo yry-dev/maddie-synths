@@ -7,14 +7,16 @@ into `dt`-driven, sample-rate-independent engines that the Arduino sketches and
 the VCV Rack modules compile from the same source. The MIT terms below cover
 that work and travel with it.
 
-Four cores descend from Rob Scape's
+Four cores descend from Robert Heel's (rob-scape)
 <https://github.com/rob-scape/hgw-mod1-firmwares/> rather than from HAGIWO
 directly. `LorenzCore.h` and `DualADEnvCore.h` come via sketches that declare
-MIT — MIT to MIT, so the terms below still govern them. `TerrainLfoCore.h` and
+MIT — MIT to MIT, so the terms below still govern them, and his copyright
+notice stays beside ours for those two cores. `TerrainLfoCore.h` and
 `RandomLagCore.h` come via sketches that declare CC0 1.0, which likewise places
 no conditions on derivative works. Either way the terms below cover the work
 here and travel with it.
 
+Copyright (c) 2025 Robert Heel (`LorenzCore.h`, `DualADEnvCore.h`)
 Copyright (c) 2026 Madelyn Yeary
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
