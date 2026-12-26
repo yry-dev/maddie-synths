@@ -45,8 +45,23 @@ export function sentValue(control, value) {
   return control.snap ? Math.round(value) : value
 }
 
-// Text for a screen reader and for the value readout.
+// True when a latch's `choices` are usable: an array of exactly two non-empty
+// strings. Index 0 names the off state and index 1 the on state, in the order
+// of the Rack switch's labels.
+export function validLatchChoices(choices) {
+  return (
+    Array.isArray(choices) && choices.length === 2 && choices.every((n) => typeof n === 'string' && n.trim() !== '')
+  )
+}
+
+// Text for a screen reader and for the value readout. A latch is on above 0.5,
+// as in bench.js. A latch with bad `choices` says on or off.
 export function controlText(control, value) {
+  if (control.type === 'latch') {
+    const on = value > 0.5
+    if (validLatchChoices(control.choices)) return control.choices[on ? 1 : 0]
+    return on ? 'on' : 'off'
+  }
   const v = sentValue(control, value)
   if (control.choices) return control.choices[v] ?? String(v)
   const shown = v * (control.displayScale ?? 1)

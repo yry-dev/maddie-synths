@@ -63,7 +63,9 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
 - `web/modules/<name>.json` describes the controls and jacks with the Rack
   widget's `mm2px(Vec(...))` hole centers, and carries the upstream credit and
   license. A control is a `knob`, a `button` (momentary, like `VCVButton`) or a
-  `latch` (a toggle param, like `VCVLatch`). Each output has a `kind` (`audio`,
+  `latch` (a toggle param, like `VCVLatch`). A latch may have `choices`: the
+  names of its off and on states, in the order of the Rack switch's labels.
+  The page shows the current name. Each output has a `kind` (`audio`,
   `cv` or `gate`) and a `range` in volts, the clamp in the Rack module's
   `setVoltage()`. The page draws one scope trace per output over that range.
   The reader hears every audio output. A CV or gate output is heard only
@@ -76,7 +78,7 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
 To start a web module, run `scripts/new-web-module.fish <name>`. Web modules
 cover MOD1 and MOD2 modules in the Rack build only, so it refuses any other.
 It reads the Rack module and writes both files: the enums, the controls with
-their ranges and defaults, the settings from the right-click menu, the jacks,
+their ranges, defaults and latch state names, the settings from the right-click menu, the jacks,
 the LEDs and their hole centers. The glue has the whole `wm_*` interface except `wm_process()`. The
 script cannot read `process()`, so you write these by hand:
 

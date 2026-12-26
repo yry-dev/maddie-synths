@@ -5,12 +5,12 @@
 // part of it knows about one module in particular.
 // No state is saved: each mount starts at the JSON defaults. To change the
 // module, mount a new copy.
-import { computed, onBeforeUnmount, reactive, ref, shallowRef, watch } from 'vue'
+import { computed, onBeforeUnmount, reactive, ref, shallowRef, useId, watch } from 'vue'
 import ModulePanel from './ModulePanel.vue'
 import ScopeTrace from './ScopeTrace.vue'
 import SourceEditor from './SourceEditor.vue'
 import { benchUnsupported, startBench } from '../bench-node.js'
-import { sentValue } from '../lib/controls.js'
+import { controlText, sentValue, validLatchChoices } from '../lib/controls.js'
 import { defaultMonitor, monitorChoices } from '../lib/monitor.js'
 import { traceRange } from '../lib/scope.js'
 import { createSource } from '../lib/sources.js'
@@ -50,6 +50,12 @@ const activeInputs = computed(() =>
   Object.fromEntries(Object.entries(state.sources).map(([i, s]) => [i, s.kind !== 'off'])),
 )
 const monitorJacks = monitorChoices(props.desc.outputs)
+// A latch with `choices` names its state. The panel button shows only lit or
+// not lit, so the side lists each name in words.
+const namedLatches = props.desc.controls.filter((c) => c.type === 'latch' && validLatchChoices(c.choices))
+// Each state name's label span gets an id, so its <output> can name itself
+// with aria-labelledby.
+const latchLabelBase = `wm-latch-label-${useId()}`
 const usesClock = computed(() => Object.values(state.sources).some((s) => s.kind === 'clock' || s.kind === 'sequence'))
 
 function send(msg) {
@@ -218,6 +224,16 @@ onBeforeUnmount(stop)
             </select>
           </label>
         </fieldset>
+
+        <div v-if="namedLatches.length" class="wm-card">
+          <p class="wm-card-title">Switch states</p>
+          <div v-for="c in namedLatches" :key="c.index" class="wm-field">
+            <span :id="`${latchLabelBase}-${c.index}`">{{ c.name }}</span>
+            <output :aria-labelledby="`${latchLabelBase}-${c.index}`">{{
+              controlText(c, state.controls[c.index])
+            }}</output>
+          </div>
+        </div>
       </div>
     </section>
 
