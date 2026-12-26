@@ -68,6 +68,7 @@ with a package manager (pnpm) and a test framework (Vitest).
 ├── scripts/                    fish wrappers around Python helpers
 │   ├── check-vcv.fish          verify harness (build + purity + registration)
 │   ├── new-vcv-module.fish     scaffold a core header + Rack module + panel
+│   ├── new-web-module.fish     scaffold a web module's glue + JSON from its Rack module
 │   ├── build-fw.fish / upload-fw.fish / setup-arduino.fish
 │   └── panels/tools/           KiCad → SVG panel generation
 │
@@ -142,7 +143,8 @@ with a package manager (pnpm) and a test framework (Vitest).
   shared KiCad symbol/footprint libs; `hardware/m-power/` has its own
   `CLAUDE.md` — read it before working there.
 - `scripts/` — `new-vcv-module.fish` (scaffolds core header + Rack module +
-  panel stub and registers them), `check-vcv.fish` (verify harness),
+  panel stub and registers them), `new-web-module.fish` (scaffolds a web
+  module's glue and JSON from its Rack module), `check-vcv.fish` (verify harness),
   `build-fw.fish`, `upload-fw.fish`, `setup-arduino.fish`.
 - `web/` — the web modules and the development page. A web module mirrors its
   Rack module: `web/modules/<name>.cpp` copies the Rack module's `process()`
@@ -180,6 +182,11 @@ When adding or changing a module, find the closest existing sibling and match it
 2. New Rack modules go through `scripts/new-vcv-module.fish`, which inserts at
    the `SCAFFOLD:` marker comments in `plugin.hpp`/`plugin.cpp` and edits the
    root `plugin.json`. Don't hand-register a module a different way.
+   New web modules start from `scripts/new-web-module.fish <name>`, which
+   reads the Rack module and writes the glue and the JSON (MOD1 and MOD2
+   only). You copy `process()` into the glue, delete the `#error` line at its
+   top, and settle each `FILL IN` marker by hand; the build and the tests fail
+   until you do.
 3. Every Rack module `.cpp` opens with a block comment documenting the
    pot/button/LED/jack mapping and how it diverges from the firmware (see
    `rack-plugins/src/mod2-vco.cpp`); firmwares open with an ASCII panel diagram
@@ -214,8 +221,10 @@ Unit tests exist only in `web/` (`pnpm test`). The verify harness is:
 
 - `scripts/check-vcv.fish` — builds the plugin, validates panel SVG XML, checks
   core-header purity, checks each used core is included by both a firmware and
-  a Rack `.cpp`, and checks `plugin.json` slug ↔ SVG ↔ model registration.
-  Run it after any porting work.
+  a Rack `.cpp`, checks `plugin.json` slug ↔ SVG ↔ model registration, and
+  checks that each web module mirrors a MOD1 or MOD2 Rack module in the
+  build. It also lists the MOD1 and MOD2 Rack modules in the build that have
+  no web module (a report; it never fails). Run it after any porting work.
 - `make dist` locally / CI — batch firmware build that skips (not aborts on)
   per-firmware failures; `make <firmware>` fails hard for a single target.
 - `make web` then `cd web && pnpm test` — builds every web module's wasm and
@@ -239,6 +248,7 @@ Unit tests exist only in `web/` (`pnpm test`). The verify harness is:
   the blog, in `web/dist-embed/`), `make web-clean`. Then in `web/`:
   `pnpm dev` (development page), `pnpm test`, `pnpm format`.
 - Scaffold a Rack module: `scripts/new-vcv-module.fish <Slug> "<Name>" "<tags>" "<desc>"`
+- Scaffold a web module: `scripts/new-web-module.fish [--dry-run] <name>`
 - Verify: `scripts/check-vcv.fish`
 
 ## Versioning / releases
