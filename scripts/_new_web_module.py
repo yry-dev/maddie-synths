@@ -15,7 +15,8 @@ and the right-click menu items. It cannot read process(), so it cannot know an
 output's kind or volt range, and it cannot know the upstream credit. Each value
 that it cannot fill in becomes a "FILL IN: ..." string in the JSON. Each thing
 it is not sure of, or leaves out, becomes a "FILL IN: check ..." line in the
-glue header. The glue starts with an #error line. So `make web-wasm` fails
+glue header. A latch whose Rack switch names its two states gets those names
+as its "choices". The glue starts with an #error line. So `make web-wasm` fails
 until the author copies process() and removes that line, and the Vitest check
 in web/tests/unit/module-files.test.js fails while any "FILL IN" marker is left.
 
@@ -550,11 +551,23 @@ def control_entry(rack, ident, index, notes):
     if ctype == "latch":
         if (lo, hi) != (0, 1):
             notes.add(f"control {index} ({ident}) is a latch with the range {lo}..{hi}; a latch is 0 or 1")
-        labels = string_list(args[5], rack["vectors"]) if fn == "configSwitch" and len(args) >= 6 else None
-        if labels and labels != ["Off", "On"]:
-            shown = " / ".join(labels)
-            notes.add(f"control {index} ({ident}) is a latch with the labels {shown}; the page shows only on and off")
         entry["default"] = default
+        if fn != "configSwitch" or len(args) < 6:
+            return entry
+        # The Rack switch names its states in value order, so label 0 is the
+        # latch off and label 1 is the latch on. The page shows "off" and "on"
+        # for a latch with no choices, so the labels "Off" and "On" add nothing.
+        labels = string_list(args[5], rack["vectors"])
+        if labels is None:
+            notes.add(f"control {index} ({ident}): cannot read the latch labels `{args[5]}`; the page shows only on and off")
+        elif len(labels) != 2:
+            shown = " / ".join(labels)
+            notes.add(
+                f"control {index} ({ident}) is a latch with {len(labels)} labels ({shown}); "
+                "its choices need exactly two, so the page shows only on and off"
+            )
+        elif labels != ["Off", "On"]:
+            entry["choices"] = labels
         return entry
     entry.update({"min": lo, "max": hi, "default": default})
     snap = fn == "configSwitch" or re.search(

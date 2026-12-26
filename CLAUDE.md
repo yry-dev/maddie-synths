@@ -153,7 +153,8 @@ with a package manager (pnpm) and a test framework (Vitest).
   setting becomes a setting in that interface. `web/modules/<name>.json` lists
   the controls, settings, jacks and LEDs with the Rack widget's `mm2px` hole
   centers, each output's kind (`audio`, `cv`, `gate`) and volt range, and the
-  upstream credit and license. The page reads only the JSON, so it has no
+  upstream credit and license. A latch control may name its off and on
+  states in `choices`. The page reads only the JSON, so it has no
   module-specific code. Every output gets a scope trace; the reader hears
   audio outputs, and hears a CV or gate output through the bench's monitor
   tone (`web/src/lib/monitor.js`). See `docs/adr/0001-*.md` and

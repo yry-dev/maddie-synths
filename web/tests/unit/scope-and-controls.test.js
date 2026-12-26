@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { RollingScope, Scope, traceRange, traceY } from '../../src/lib/scope.js'
-import { controlText, dragValue, knobAngle } from '../../src/lib/controls.js'
+import { controlText, dragValue, knobAngle, validLatchChoices } from '../../src/lib/controls.js'
 
 describe('Scope', () => {
   it('starts each frame at a rising zero crossing', () => {
@@ -107,5 +107,34 @@ describe('knob controls', () => {
   it('names a snapped choice and formats a unit', () => {
     expect(controlText(chord, 14.6)).toBe('c15')
     expect(controlText({ min: 0, max: 1, unit: '%', displayScale: 100 }, 0.5)).toBe('50 %')
+  })
+})
+
+describe('latch controls', () => {
+  it('says on or off for a latch with no choices', () => {
+    const latch = { type: 'latch', default: 0 }
+    expect(controlText(latch, 0)).toBe('off')
+    expect(controlText(latch, 1)).toBe('on')
+  })
+
+  it('names the state from its choices: index 0 is off, index 1 is on', () => {
+    const latch = { type: 'latch', default: 0, choices: ['8 steps', '16 steps'] }
+    expect(controlText(latch, 0)).toBe('8 steps')
+    expect(controlText(latch, 1)).toBe('16 steps')
+    expect(controlText(latch, 0.4)).toBe('8 steps')
+    expect(controlText(latch, 0.6)).toBe('16 steps')
+  })
+
+  it('says on or off when the choices are bad', () => {
+    expect(controlText({ type: 'latch', choices: 'ab' }, 0)).toBe('off')
+    expect(controlText({ type: 'latch', choices: 'ab' }, 1)).toBe('on')
+    expect(controlText({ type: 'latch', choices: ['a'] }, 1)).toBe('on')
+  })
+
+  it('accepts only exactly two non-empty strings as choices', () => {
+    for (const bad of [['a'], ['a', 'b', 'c'], ['', 'x'], ['  ', 'x'], 'ab', [1, 2], null]) {
+      expect(validLatchChoices(bad), JSON.stringify(bad)).toBe(false)
+    }
+    expect(validLatchChoices(['8 steps', '16 steps'])).toBe(true)
   })
 })
