@@ -6,6 +6,7 @@
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
+import { validLatchChoices } from '../../src/lib/controls.js'
 
 const DIR = join(import.meta.dirname, '../../modules')
 const MARK = 'FILL IN'
@@ -36,5 +37,15 @@ describe.each(names)('%s files', (name) => {
           .filter((line) => line.includes(MARK)),
       )
     expect(left, 'finish these lines from scripts/new-web-module.fish').toEqual([])
+  })
+
+  // A latch's optional `choices` name its off state and its on state.
+  it('give each latch with choices exactly two non-empty names', () => {
+    const file = join(DIR, `${name}.json`)
+    if (!existsSync(file)) return
+    const bad = JSON.parse(readFileSync(file, 'utf8'))
+      .controls.filter((c) => c.type === 'latch' && 'choices' in c && !validLatchChoices(c.choices))
+      .map((c) => `control ${c.index} (${c.name}): ${JSON.stringify(c.choices)}`)
+    expect(bad, 'a latch has "choices": ["<name when off>", "<name when on>"]').toEqual([])
   })
 })
