@@ -6,6 +6,7 @@
 // scales with its CSS height.
 import { useId } from 'vue'
 import PanelKnob from './PanelKnob.vue'
+import { controlText, validLatchChoices } from '../lib/controls.js'
 
 defineProps({
   desc: { type: Object, required: true },
@@ -20,6 +21,10 @@ const emit = defineEmits(['control', 'panel-error'])
 // own. A unique id cannot clash with one of them, or with the next panel when
 // the picker mounts another module.
 const gradientId = `wm-knob-gradient-${useId()}`
+// The same rule gives the title of each latch with `choices` an id, for
+// aria-describedby. A latch with no choices or bad choices gets no id.
+const titleIdBase = `wm-latch-title-${useId()}`
+const latchTitleId = (c) => (validLatchChoices(c.choices) ? `${titleIdBase}-${c.index}` : undefined)
 
 // Sizes from Rack's component library, in mm: VCVButton 18 px, PJ301M 23.7 px,
 // MediumLight 3.176 mm.
@@ -54,7 +59,10 @@ function release(control) {
 // it has aria-pressed. It toggles on `click`, which a mouse, a touch and a
 // screen reader all send. An SVG element sends no click for a key, so Space
 // and Enter toggle it in the key handler; one press reaches only one of the
-// two handlers.
+// two handlers. A latch with `choices` in the JSON names its state; the title
+// holds that name, and aria-describedby points a screen reader to the title.
+// aria-label keeps the control's name alone, so the name does not change on
+// each press, and aria-pressed still gives the state.
 function toggle(control, value) {
   emit('control', control.index, value > 0.5 ? 0 : 1)
 }
@@ -125,10 +133,11 @@ function onButtonKey(control, e, isDown) {
           role="button"
           :aria-label="c.name"
           :aria-pressed="controls[c.index] > 0.5 ? 'true' : 'false'"
+          :aria-describedby="latchTitleId(c)"
           @click="toggle(c, controls[c.index])"
           @keydown="(e) => onLatchKey(c, controls[c.index], e)"
         >
-          <title>{{ c.name }}: {{ controls[c.index] > 0.5 ? 'on' : 'off' }}</title>
+          <title :id="latchTitleId(c)">{{ c.name }}: {{ controlText(c, controls[c.index]) }}</title>
           <circle class="wm-focus-ring" :r="BUTTON_R + 0.6" />
           <circle :r="BUTTON_R" fill="#2b2b2b" stroke="#111" stroke-width="0.25" />
           <circle :r="BUTTON_R * 0.72" :fill="controls[c.index] > 0.5 ? '#6b6b6b' : '#d8d8d8'" />
