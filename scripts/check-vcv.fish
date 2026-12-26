@@ -9,6 +9,9 @@
 #   4. each *Core.h used by a module is included by BOTH a firmware .ino and a VCV .cpp
 #      (a core whose only VCV users are excluded modules is reported as "skip", not "FAIL")
 #   5. every plugin.json module slug has a matching res/<Slug>.svg and a model registration
+#   6. every web/modules/<name>.{json,cpp} mirrors a rack-plugins/src/<name>.cpp
+#      that is a MOD1 or MOD2 module in the build
+#   7. report only: the MOD1 and MOD2 Rack modules in the build with no web module yet
 #
 # Usage: scripts/check-vcv.fish
 # Exit status is non-zero if any check fails.
@@ -101,6 +104,15 @@ end
 
 echo "== 5. plugin.json slugs have SVG + registration =="
 python3 "$repo_root/scripts/_check_vcv_reg.py" "$vcv"; or set fails (math $fails + 1)
+
+echo "== 6. each web module mirrors a MOD1 or MOD2 Rack module in the build =="
+python3 "$repo_root/scripts/_check_web_modules.py" "$repo_root" mirror; or set fails (math $fails + 1)
+
+echo "== 7. MOD1 and MOD2 Rack modules with no web module (report only) =="
+# A module is in the build when no exclusion place marks it excluded: the
+# WIP_SOURCES list that check 4 reads, plugin.json, plugin.hpp and plugin.cpp.
+# This section never changes the exit status.
+python3 "$repo_root/scripts/_check_web_modules.py" "$repo_root" report
 
 echo ""
 if test $fails -eq 0
