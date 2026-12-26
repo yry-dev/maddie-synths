@@ -73,6 +73,27 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
   widget sizes, so a new MOD1 or MOD2 web module needs only its JSON file and
   its glue file. The page has no code for one module or one platform.
 
+To start a web module, run `scripts/new-web-module.fish <name>`. Web modules
+cover MOD1 and MOD2 modules in the Rack build only, so it refuses any other.
+It reads the Rack module and writes both files: the enums, the controls with
+their ranges and defaults, the settings from the right-click menu, the jacks,
+the LEDs and their hole centers. The glue has the whole `wm_*` interface except `wm_process()`. The
+script cannot read `process()`, so you write these by hand:
+
+1. Copy `process()` into `wm_process()` and `onReset()` into `wm_reset()`.
+2. Write the glue's header comment: summary, divergences, license. Settle
+   each `FILL IN: check` line, which marks something the script was not sure
+   of or left out, and delete it.
+3. Delete the `#error` line at the top of the glue. Until you do,
+   `make web-wasm` fails.
+4. Replace each `FILL IN` value in the JSON: the description, each jack's
+   `kind`, each output's `range`, each LED's name, and the credit. Until you
+   do, `pnpm test` fails.
+5. Add tests for the module's own behavior to `web/tests/unit/wasm.test.js`.
+
+`scripts/check-vcv.fish` lists the MOD1 and MOD2 Rack modules that have no
+web module yet.
+
 When you change a Rack module's `process()`, change its web glue to match. If
 the code that both of them repeat is real algorithm, move it into the core.
 Share nothing else between `rack-plugins/` and `web/`.
