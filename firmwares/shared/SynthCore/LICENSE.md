@@ -1,22 +1,31 @@
 # MIT License
 
-The platform-pure voice and effect cores in `src/`. Almost all of them are
-substantial rewrites of HAGIWO's MOD1 and MOD2 firmware — released by HAGIWO
-under CC0 1.0, which places no conditions on derivative works — reworked here
-into `dt`-driven, sample-rate-independent engines that the Arduino sketches and
-the VCV Rack modules compile from the same source. The MIT terms below cover
-that work and travel with it.
+The platform-pure voice and effect cores in `src/`: `dt`-driven,
+sample-rate-independent engines that the Arduino sketches and the VCV Rack
+modules compile from the same source. They come from five kinds of source:
+
+- Rewrites of HAGIWO's MOD1 and MOD2 firmware, which HAGIWO released under
+  CC0 1.0. CC0 places no conditions on derivative works.
+- Madelyn Yeary's own MOD2 firmwares (the effects), released
+  under CC0 1.0.
+- Robert Heel's MIT-licensed MOD1 collection (four cores, see below).
+- Sean Luke's GRAINS firmware under the Apache License 2.0 (thirteen cores,
+  see "Carve-out: the GRAINS cores" below).
+- rabid.audio's `clock` firmware under the MIT License (one core, see
+  "Carve-out: `src/ClkCore.h`" below).
+
+The MIT terms below cover every core except those in the two carve-outs, and
+travel with them.
 
 Four cores descend from Robert Heel's (rob-scape)
 <https://github.com/rob-scape/hgw-mod1-firmwares/> rather than from HAGIWO
-directly. `LorenzCore.h` and `DualADEnvCore.h` come via sketches that declare
-MIT — MIT to MIT, so the terms below still govern them, and his copyright
-notice stays beside ours for those two cores. `TerrainLfoCore.h` and
-`RandomLagCore.h` come via sketches that declare CC0 1.0, which likewise places
-no conditions on derivative works. Either way the terms below cover the work
-here and travel with it.
+directly: `LorenzCore.h`, `DualADEnvCore.h`, `TerrainLfoCore.h` and
+`RandomLagCore.h`. That collection is MIT-licensed. MIT to MIT, so the terms
+below still govern these four cores, and his copyright notice stays beside
+ours for them.
 
-Copyright (c) 2025 Robert Heel (`LorenzCore.h`, `DualADEnvCore.h`)
+Copyright (c) 2025 Robert Heel (`LorenzCore.h`, `DualADEnvCore.h`,
+`TerrainLfoCore.h`, `RandomLagCore.h`)
 Copyright (c) 2026 Madelyn Yeary
 
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -43,8 +52,39 @@ SOFTWARE.
 
 `ClkCore.h` is **not** covered by the above. It is derived from rabid.audio's
 `clock` firmware (<https://github.com/rabidaudio/synthesizer>) under the MIT
-License, **Copyright 2015-2020 Julian Knight**. Unlike the CC0-derived cores
-beside it, that upstream licence carries conditions: its copyright and
-permission notice must ship with every copy or substantial portion. The full
-notice is kept verbatim at `firmwares/rabid-audio-clk/LICENSE.md` — keep it
-there.
+License, **Copyright 2015-2020 Julian Knight**. That upstream licence carries
+its own conditions: its copyright and permission notice must ship with every
+copy or substantial portion. The full notice is kept at
+`firmwares/rabid-audio-clk/LICENSE.md` — keep it there.
+
+---
+
+## Carve-out: the GRAINS cores
+
+These thirteen cores are **not** covered by the MIT terms above. Each one
+derives from Sean Luke's GRAINS project (<https://github.com/eclab/grains>)
+under the Apache License 2.0:
+
+| Core | Copyright | Notice kept at |
+|---|---|---|
+| `ArpCore.h` | 2025 Sean Luke | `firmwares/hagiwo-mod1/mod1-arp/LICENSE.md` |
+| `BookerCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod2/mod2-booker/LICENSE.md` |
+| `ByteCore.h` | 2024 Sean Luke | `firmwares/hagiwo-mod2/mod2-byte/LICENSE.md` |
+| `ChordalCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod2/mod2-chordal/LICENSE.md` |
+| `CrackleCore.h` | 2024 Sean Luke | `firmwares/hagiwo-mod2/mod2-crackle/LICENSE.md` |
+| `DivMultCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-divmult/LICENSE.md` |
+| `DropletsCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod2/mod2-droplets/LICENSE.md` |
+| `GeigerCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-geiger/LICENSE.md` |
+| `MemoirCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-memoir/LICENSE.md` |
+| `MotifCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-motif/LICENSE.md` |
+| `QuantCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-quant/LICENSE.md` |
+| `SwitchbladeCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-switchblade/LICENSE.md` |
+| `TardyCore.h` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-tardy/LICENSE.md` |
+
+Apache 2.0 requires that any copy of this code comes with a copy of the
+licence and the upstream notice, and that each changed file carries a notice
+that it was changed. The full licence text is at `LICENSES/Apache-2.0.txt` in
+the repo root. Each firmware folder named in the table keeps the upstream
+notice in its `LICENSE.md`, which also states that the port is a modified
+version. Keep the notices there, and ship them and the licence text with any
+copy of these cores.

@@ -21,8 +21,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-phaser/mod2-phaser.ino, HAGIWO's CC0
-// 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-phaser/mod2-phaser.ino, an
+// original maddie synths firmware by Madelyn Yeary, released under CC0 1.0.
 
 #include "sc_dsp.h"
 #include "sc_math.h"

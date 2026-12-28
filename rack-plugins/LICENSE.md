@@ -22,29 +22,84 @@ SOFTWARE.
 
 ## Upstream firmware
 
-Nearly every module in this plugin is a port of a firmware in `firmwares/` that
-is released under the **CC0 1.0 Universal Public Domain Dedication**, which
-places no conditions on derivative works — no attribution requirement, no notice
-that has to travel with a copy. The MIT grant above therefore covers the Rack
-side of the port outright: the panel layout, the parameter and jack mapping, the
-widgets, and the Rack plumbing in `src/`.
+The MIT grant above covers the Rack side of every module: the panel layout,
+the parameter and jack mapping, the widgets, and the Rack plumbing in `src/`.
+Each module's engine comes from the code listed below, and that code's
+licence applies to the engine:
 
-Two Mod1 modules — `src/mod1-butterfly.cpp` and `src/mod1-dual-ad-env.cpp` —
-port firmwares that are themselves MIT-licensed, forked from Rob Scape's
-<https://github.com/rob-scape/hgw-mod1-firmwares/>. Each file's header names
-that origin.
+- **CC0 1.0 Universal.** Many modules in the plugin port a firmware released
+  under the CC0 1.0 Public Domain Dedication, most of those HAGIWO's. CC0 places
+  no conditions on derivative works: no attribution requirement, no notice
+  that has to travel with a copy.
+- **Madelyn Yeary's own effects, CC0 1.0.** The MOD2 effect modules (Bitcrusher,
+  Chorus, Comb, Delay, Distortion, Dynamics, Filter, Flanger, Freeze, Frequency
+  Shifter, FX, Glitch Delay, Granular, Karplus, Phaser, Pitch Shifter,
+  Resonator, Reverb, Reverse Delay, Ring Mod, Spectral Freeze, Stutter, Tape
+  Echo, Tremolo, Wavefolder) port original maddie synths firmwares, released
+  under CC0 1.0. Their sources are in `src/`, but they are excluded from the
+  Rack build (`WIP_SOURCES` in the Makefile), so the plugin package does not
+  contain them.
+- **MIT, Robert Heel.** Four MOD1 modules — `src/mod1-butterfly.cpp`,
+  `src/mod1-dual-ad-env.cpp`, `src/mod1-random-lag.cpp` and
+  `src/mod1-terrain-lfo.cpp` — port firmwares forked from Robert Heel's
+  (rob-scape) MIT-licensed collection
+  <https://github.com/rob-scape/hgw-mod1-firmwares/>. They carry:
+
+  > MIT License, Copyright (c) 2025 Robert Heel
+
+  The full notice for each is kept at
+  `firmwares/hagiwo-mod1/<module>/LICENSE.md`. MIT requires it to ship with
+  every copy or substantial portion of the software.
+- **Apache 2.0, GRAINS.** Thirteen modules port Sean Luke's GRAINS firmware;
+  see the carve-out below.
+- **Mutable Instruments.** `src/mod2-braids.cpp` and `src/mod2-tides.cpp` call
+  the Mutable Instruments Braids and Tides DSP, MIT License, Copyright (c)
+  Émilie Gillet, compiled from an external package that is not vendored here
+  (see the root `README.md`). The MOD2 firmware wrappers for these two are
+  GPLv3; the Rack files share no code with them.
+- **MIT, rabid.audio.** The CLK module; see the carve-out below.
+
+## Carve-out: GRAINS modules
+
+These modules port Sean Luke's GRAINS project (<https://github.com/eclab/grains>)
+under the Apache License 2.0. The engine in each is **not** covered by the MIT
+grant above; only the Rack-side work in each file is.
+
+| Module | Copyright | Notice kept at |
+|---|---|---|
+| `src/mod1-arp.cpp` | 2025 Sean Luke | `firmwares/hagiwo-mod1/mod1-arp/LICENSE.md` |
+| `src/mod2-booker.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod2/mod2-booker/LICENSE.md` |
+| `src/mod2-byte.cpp` | 2024 Sean Luke | `firmwares/hagiwo-mod2/mod2-byte/LICENSE.md` |
+| `src/mod2-chordal.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod2/mod2-chordal/LICENSE.md` |
+| `src/mod2-crackle.cpp` | 2024 Sean Luke | `firmwares/hagiwo-mod2/mod2-crackle/LICENSE.md` |
+| `src/mod1-divmult.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-divmult/LICENSE.md` |
+| `src/mod2-droplets.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod2/mod2-droplets/LICENSE.md` |
+| `src/mod1-geiger.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-geiger/LICENSE.md` |
+| `src/mod1-memoir.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-memoir/LICENSE.md` |
+| `src/mod1-motif.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-motif/LICENSE.md` |
+| `src/mod1-quant.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-quant/LICENSE.md` |
+| `src/mod1-switchblade.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-switchblade/LICENSE.md` |
+| `src/mod1-tardy.cpp` | 2023 Sean Luke | `firmwares/hagiwo-mod1/mod1-tardy/LICENSE.md` |
+
+Apache 2.0 requires that any copy of this code comes with a copy of the
+licence and the upstream notice, and that each changed file carries a notice
+that it was changed. The full licence text is at `LICENSES/Apache-2.0.txt` in
+the repo root. Each firmware folder named in the table keeps the upstream
+notice in its `LICENSE.md`, which also states that the port is a modified
+version, and each module's header says the same. Keep the notices there, and
+ship them and the licence text with any distribution of this plugin.
 
 ## Carve-out: rabid.audio CLK
 
 `src/rabid-audio-clk.cpp` and the `ClkCore.h` engine it drives are **not**
-covered by the CC0 story above. They derive from rabid.audio's `clock` module
-(<https://github.com/rabidaudio/synthesizer>) and additionally carry:
+covered by the MIT grant above alone. They derive from rabid.audio's `clock`
+module (<https://github.com/rabidaudio/synthesizer>) and additionally carry:
 
 > MIT License, Copyright 2015-2020 Julian Knight
 
 MIT permits modification and redistribution, including commercially, only so
 long as that copyright and permission notice ships with every copy or
-substantial portion of the software. The full notice is kept verbatim at
+substantial portion of the software. The full notice is kept at
 `firmwares/rabid-audio-clk/LICENSE.md`. Keep it there, and ship it with any
 distribution of this plugin.
 

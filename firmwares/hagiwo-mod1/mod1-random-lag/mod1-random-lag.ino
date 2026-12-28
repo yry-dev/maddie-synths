@@ -45,9 +45,8 @@ Version History:
   - 1.2 Algorithm moved to RandomLagCore.h (shared with VCV Rack port)
 
 License:
-CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
-You can copy, modify, distribute and perform the work, even for commercial
-purposes, all without asking permission.
+MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
+Yeary. See LICENSE.md in this folder.
 
 Hardware:
 HAGIWO MOD1

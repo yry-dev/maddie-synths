@@ -4,8 +4,8 @@
 /*
 	DualADEnv — dual attack-decay envelope generator.
 
-	Port of firmwares/mod1-dual-ad-env/mod1-dual-ad-env.ino (Rob Scape / Maddie Synths,
-	for Hagiwo Mod1).
+	Port of firmwares/hagiwo-mod1/mod1-dual-ad-env/mod1-dual-ad-env.ino (Robert
+	Heel (rob-scape) / Maddie Synths, for HAGIWO MOD1).
 
 	Two independent AD envelopes share the Attack, Release, and Vary knobs. Each
 	envelope has its own trigger input; Envelope 1 can also be triggered by the
@@ -22,10 +22,12 @@
 	LED tracks Envelope 1 level.
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod1-dual-ad-env/mod1-dual-ad-env.ino, itself MIT-licensed and
-	forked from Rob Scape's https://github.com/rob-scape/hgw-mod1-firmwares/;
-	MIT requires the copyright and permission notice to travel with every copy.
+	MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
+	Yeary — see rack-plugins/LICENSE.md. Port of
+	firmwares/hagiwo-mod1/mod1-dual-ad-env/mod1-dual-ad-env.ino, itself MIT-licensed and
+	forked from Robert Heel's (rob-scape)
+	https://github.com/rob-scape/hgw-mod1-firmwares/; MIT requires the
+	copyright and permission notice to travel with every copy.
 */
 
 struct DualADEnv : Module {

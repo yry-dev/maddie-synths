@@ -4,7 +4,8 @@
 /*
 	Butterfly — Lorenz attractor chaotic CV generator.
 
-	Port of firmwares/mod1-butterfly/mod1-butterfly.ino (Rob Heel, for Hagiwo Mod1).
+	Port of firmwares/hagiwo-mod1/mod1-butterfly/mod1-butterfly.ino (Robert Heel
+	(rob-scape), for HAGIWO MOD1).
 
 	The Lorenz system:
 		dx = sigma * (y - x)
@@ -29,10 +30,12 @@
 	integration stays stable and sample-rate independent.
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod1-butterfly/mod1-butterfly.ino, itself MIT-licensed and
-	forked from Rob Scape's https://github.com/rob-scape/hgw-mod1-firmwares/;
-	MIT requires the copyright and permission notice to travel with every copy.
+	MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
+	Yeary — see rack-plugins/LICENSE.md. Port of
+	firmwares/hagiwo-mod1/mod1-butterfly/mod1-butterfly.ino, itself MIT-licensed and
+	forked from Robert Heel's (rob-scape)
+	https://github.com/rob-scape/hgw-mod1-firmwares/; MIT requires the
+	copyright and permission notice to travel with every copy.
 */
 
 // Emulated Arduino loop rate (the Nano loop is ~a couple kHz with its analogReads).
