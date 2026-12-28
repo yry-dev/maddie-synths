@@ -319,27 +319,35 @@ struct ClkCore {
 //
 // Averages the last four tap intervals and reports a BPM. dt-driven so the
 // firmware (which used micros()) and Rack (sample time) behave identically.
+//
+// The struct keeps the seconds since the last tap, not a clock time. The count
+// resets on each tap and stops at kSinceMaxSec, so it stays a small float. A
+// float that adds dt each sample without limit loses precision after some
+// minutes (at 48 kHz it runs 46% fast after 256 s and stops after 512 s).
 struct ClkTapTempo {
   static constexpr float kTimeoutSec = 2.0f;  // taps further apart start over
   static constexpr uint8_t kSamples = 4;
+  // The count of seconds since the last tap stops here. Any value above
+  // kTimeoutSec means "no recent tap", so the first tap starts over.
+  static constexpr float kSinceMaxSec = kTimeoutSec * 2.0f;
 
   uint16_t bpm = 0;  // 0 == "no tempo measured"
   float deltas[kSamples] = {0.0f, 0.0f, 0.0f, 0.0f};
   uint8_t deltaIdx = 0;
-  float nowSec = 0.0f;
-  float lastTapSec = -kTimeoutSec * 2.0f;  // so the first tap always starts over
+  float sinceTapSec = kSinceMaxSec;  // seconds since the last tap
   bool wasPressed = false;
 
   void cancel() {
     bpm = 0;
     deltaIdx = 0;
-    lastTapSec = nowSec - kTimeoutSec * 2.0f;
+    sinceTapSec = kSinceMaxSec;
   }
 
   // Advance the internal clock and process the (already debounced) button level.
   // Returns the current BPM estimate, or 0 if there isn't one yet.
   uint16_t tick(float dt, bool pressed) {
-    nowSec += dt;
+    sinceTapSec += dt;
+    if (sinceTapSec > kSinceMaxSec) sinceTapSec = kSinceMaxSec;
     if (pressed == wasPressed) return bpm;
     if (!pressed) {
       wasPressed = false;
@@ -347,14 +355,14 @@ struct ClkTapTempo {
     }
     wasPressed = true;
 
-    const float delta = nowSec - lastTapSec;
+    const float delta = sinceTapSec;
     if (delta > kTimeoutSec) {
       // Too long since the last tap: treat this as the first of a new series.
       cancel();
-      lastTapSec = nowSec;
+      sinceTapSec = 0.0f;
       return 0;
     }
-    lastTapSec = nowSec;
+    sinceTapSec = 0.0f;
     deltas[deltaIdx % kSamples] = delta;
     deltaIdx++;
 
@@ -362,14 +370,17 @@ struct ClkTapTempo {
     float avg = 0.0f;
     for (uint8_t i = 0; i < limit; i++) avg += deltas[i];
     avg /= (float)limit;
-    bpm = (avg > 1.0e-4f) ? (uint16_t)(60.0f / avg) : 0;
+    // Round to the nearest BPM. A sum of many small float steps is slightly
+    // off (taps 1.0 s apart measure 1.0006 s at 48 kHz), and a truncated
+    // 59.96 would read 59.
+    bpm = (avg > 1.0e-4f) ? (uint16_t)(60.0f / avg + 0.5f) : 0;
     return bpm;
   }
 
   // True while the measured tempo is still fresh (drives "show the tapped BPM").
   bool isActive() const {
     if (bpm == 0) return false;
-    return (nowSec - lastTapSec) <= kTimeoutSec;
+    return sinceTapSec <= kTimeoutSec;
   }
 };
 

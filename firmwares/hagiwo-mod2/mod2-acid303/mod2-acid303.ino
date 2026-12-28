@@ -51,6 +51,7 @@ Version History:
   - 1.1 Forked and refactored for maddie synths
   - 1.2 Voice + sequencer moved to the shared <Acid303Core.h> core
         (shared with the VCV Rack port); sketch is now hardware glue only.
+  - 1.3 Button gesture timing moved to the core (sc::Acid303Button).
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -108,43 +109,19 @@ void on_pwm_wrap() {
 }
 
 // ── Button: short = next scale, double = next wave, long-hold = regenerate ───
+// The gesture rule is sc::Acid303Button in the core (shared with the VCV Rack
+// port). The sketch gives it the loop time from millis(); the unsigned
+// subtraction stays correct when millis() wraps.
+static sc::Acid303Button button;
+
 static void handleButton() {
-  static bool wasDown = false;
-  static uint32_t btnDownMs = 0;
-  static uint32_t lastClickMs = 0;
-  static int clickCount = 0;
+  static uint32_t lastMs = 0;
+  uint32_t now = millis();
+  float dt = (float)(now - lastMs) * 0.001f;
+  lastMs = now;
 
   bool down = (digitalRead(mod2::BUTTON_PIN) == LOW);  // active-low
-  uint32_t now = millis();
-
-  if (down && !wasDown) {
-    btnDownMs = now;
-    wasDown = true;
-  } else if (!down && wasDown) {
-    uint32_t held = now - btnDownMs;
-    wasDown = false;
-
-    if (held > 520) {          // long hold -> regenerate pattern
-      voice.regen();
-      clickCount = 0;
-      return;
-    }
-
-    if (now - lastClickMs < 350) clickCount++;
-    else clickCount = 1;
-    lastClickMs = now;
-
-    if (clickCount == 2) {     // double click -> next waveform
-      voice.cycleWave();
-      clickCount = 0;
-    }
-  }
-
-  // A lone click that never became a double-click selects the next scale.
-  if (clickCount == 1 && (millis() - lastClickMs) > 380) {
-    voice.cycleScale();
-    clickCount = 0;
-  }
+  button.update(dt, down, voice);
 }
 
 // ── SETUP ────────────────────────────────────────────────────────────────────
