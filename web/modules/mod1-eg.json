@@ -1,0 +1,105 @@
+{
+  "slug": "mod1-eg",
+  "name": "Envelope",
+  "description": "Attack-release envelope with an inverted output and an end-of-cycle gate, started by a trigger or the button.",
+  "panel": {
+    "svg": "mod1-eg.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Attack time",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Release time",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Output level",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "index": 3,
+      "name": "Manual trigger",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Envelope",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger",
+      "short": "F1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    }
+  ],
+  "outputs": [
+    {
+      "index": 2,
+      "name": "Envelope",
+      "short": "F4",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Inverted envelope",
+      "short": "F3",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 0,
+      "name": "End-of-cycle gate",
+      "short": "F2",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "credit": {
+    "text": "EG by HAGIWO (public domain, CC0 1.0); core rewrite by Madelyn Yeary",
+    "url": "https://note.com/solder_state/n/n7499f01be846",
+    "license": "MIT License",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  "glueLicense": "MIT"
+}

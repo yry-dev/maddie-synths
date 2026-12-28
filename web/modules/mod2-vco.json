@@ -1,0 +1,87 @@
+{
+  "slug": "mod2-vco",
+  "name": "VCO",
+  "description": "Oscillator with six waveforms (sine, triangle, square, saw, two FM shapes), 1 V/oct pitch and an octave button.",
+  "panel": {
+    "svg": "mod2-vco.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Waveform (sine/tri/square/saw/FM 4x/FM 2x)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 1,
+      "name": "Coarse tune (320–410 Hz)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "FM depth (0–4 rad)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 3,
+      "name": "Octave shift (0/+1/+2/+3)",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Octave shift",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 2,
+      "name": "1V/Oct pitch",
+      "short": "CV",
+      "kind": "voct",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "VCO by HAGIWO (public domain, CC0 1.0; link: author's blog); core rewrite by Madelyn Yeary",
+    "url": "https://note.com/solder_state",
+    "license": "MIT License",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  "glueLicense": "MIT"
+}

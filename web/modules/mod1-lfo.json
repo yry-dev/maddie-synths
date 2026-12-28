@@ -1,0 +1,105 @@
+{
+  "slug": "mod1-lfo",
+  "name": "LFO",
+  "description": "Low-frequency oscillator with six waveforms (sine, triangle, square, saw, reverse saw, DC) and CV over rate, wave and level.",
+  "panel": {
+    "svg": "mod1-lfo.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Rate",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Waveform (sine/tri/squ/saw/rsaw/DC)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 2,
+      "name": "Level",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "index": 3,
+      "name": "Freq range",
+      "type": "latch",
+      "x": 5.19,
+      "y": 78.57,
+      "default": 0,
+      "choices": ["1x (0.01–1.5 Hz)", "10x (0.01–15 Hz)"]
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "LFO level",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Frequency CV",
+      "short": "F1",
+      "kind": "cv",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Waveform CV",
+      "short": "F2",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Level CV",
+      "short": "F3",
+      "kind": "cv",
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "LFO",
+      "short": "F4",
+      "kind": "cv",
+      "range": [-5, 5],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "LFO by HAGIWO, from the MOD1 firmware collection (public domain, CC0 1.0); core rewrite by Madelyn Yeary",
+    "url": "https://github.com/modulove/MOD1/tree/main/Firmware",
+    "license": "MIT License",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  "glueLicense": "MIT"
+}
