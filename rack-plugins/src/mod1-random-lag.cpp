@@ -4,7 +4,8 @@
 /*
 	RandomLag — random walk CV generator with lagged follower output.
 
-	Port of firmwares/mod1-random-lag/mod1-random-lag.ino (Rob Heel, for Hagiwo Mod1).
+	Port of firmwares/hagiwo-mod1/mod1-random-lag/mod1-random-lag.ino (Robert Heel
+	(rob-scape), for HAGIWO MOD1).
 
 	The module runs a random walk (or gravity walk) and outputs it on F4. F2 is an
 	exponentially-smoothed follower that trails F4, creating slowly drifting
@@ -22,10 +23,12 @@
 		LED        — brightness tracks the main walk value
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod1-random-lag/mod1-random-lag.ino, Rob Heel's CC0 1.0 firmware for the
-	HAGIWO MOD1 (github.com/rob-scape/hgw-mod1-firmwares); CC0 places no
-	conditions on derivative works.
+	MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
+	Yeary — see rack-plugins/LICENSE.md. Port of
+	firmwares/hagiwo-mod1/mod1-random-lag/mod1-random-lag.ino, itself MIT-licensed and
+	forked from Robert Heel's (rob-scape)
+	https://github.com/rob-scape/hgw-mod1-firmwares/; MIT requires the
+	copyright and permission notice to travel with every copy.
 */
 
 struct RandomLag : Module {

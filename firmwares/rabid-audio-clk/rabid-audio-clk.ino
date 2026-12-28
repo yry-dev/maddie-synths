@@ -72,11 +72,11 @@ third-party code, and MIT requires the copyright and permission notice to travel
 with it:
 
   Copyright 2015-2020 Julian Knight
+  Copyright (c) 2026 Madelyn Yeary
 
-The full notice is kept verbatim beside this sketch as LICENSE.md, copied from
-the upstream repository. Keep it there — MIT permits modification and
-redistribution (including commercially) only so long as that notice ships with
-every copy or substantial portion of the software.
+The full notice is kept beside this sketch as LICENSE.md. Keep it there — MIT
+permits modification and redistribution (including commercially) only so long
+as that notice ships with every copy or substantial portion of the software.
 
 Hardware:
 rabid.audio CLK ("The Count"), bare ATmega328P @ 16 MHz.

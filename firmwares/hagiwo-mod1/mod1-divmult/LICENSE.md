@@ -15,3 +15,5 @@ it, and modified files carry prominent notice of modification.
 The full text of the Apache License 2.0 is at
 <https://www.apache.org/licenses/LICENSE-2.0>; it is that text, not this
 summary, that governs this directory.
+
+A copy of the full text is at `LICENSES/Apache-2.0.txt` in the repo root.

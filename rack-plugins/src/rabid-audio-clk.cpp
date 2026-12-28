@@ -9,7 +9,7 @@
 	rabid.audio's `clock` module (github.com/rabidaudio/synthesizer), used under
 	the MIT License, Copyright 2015-2020 Julian Knight. The upstream notice ships
 	beside the firmware as firmwares/rabid-audio-clk/LICENSE.md and MIT requires
-	it to travel with every copy — unlike the CC0 HAGIWO modules in this plugin,
+	it to travel with every copy — unlike the CC0 modules in this plugin,
 	which carry no such condition.
 
 	The panel is theirs, mechanics AND artwork: every cutout comes out of their
@@ -61,7 +61,7 @@
 	sc::ClkCore are derived from rabid.audio's `clock`, and MIT permits
 	modification and redistribution (including commercially) only so long as the
 	copyright and permission notice ships with every copy or substantial portion
-	of the software. The full notice is kept verbatim at
+	of the software. The full notice is kept at
 	firmwares/rabid-audio-clk/LICENSE.md; keep it there and ship it.
 	The Rack-side work in this file — the panel widget, the latching encoder and
 	the seven-segment display — is MIT License, Copyright (c) 2026 Madelyn Yeary,

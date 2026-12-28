@@ -37,8 +37,8 @@
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
 // library. Derived from
-// firmwares/mod2-spectral-freeze/mod2-spectral-freeze.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// firmwares/hagiwo-mod2/mod2-spectral-freeze/mod2-spectral-freeze.ino, an
+// original maddie synths firmware by Madelyn Yeary, released under CC0 1.0.
 
 #include <math.h>
 #include <stdint.h>

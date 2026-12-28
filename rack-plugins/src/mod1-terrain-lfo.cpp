@@ -4,7 +4,8 @@
 /*
 	TerrainLFO — procedurally generated triple-wavetable chaotic LFO.
 
-	Port of firmwares/mod1-terrain-lfo/mod1-terrain-lfo.ino (Rob Heel, for Hagiwo Mod1).
+	Port of firmwares/hagiwo-mod1/mod1-terrain-lfo/mod1-terrain-lfo.ino (Robert Heel
+	(rob-scape), for HAGIWO MOD1).
 
 	On each GEN press three independent "terrain" wavetables are generated from a
 	handful of random knots (seamless loop, a guaranteed zero and peak, nonlinear
@@ -28,10 +29,12 @@
 	port can. dt is fixed at 1/LOOP_HZ for stability and sample-rate independence.
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod1-terrain-lfo/mod1-terrain-lfo.ino, Rob Heel's CC0 1.0 firmware for the
-	HAGIWO MOD1 (github.com/rob-scape/hgw-mod1-firmwares); CC0 places no
-	conditions on derivative works.
+	MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
+	Yeary — see rack-plugins/LICENSE.md. Port of
+	firmwares/hagiwo-mod1/mod1-terrain-lfo/mod1-terrain-lfo.ino, itself MIT-licensed and
+	forked from Robert Heel's (rob-scape)
+	https://github.com/rob-scape/hgw-mod1-firmwares/; MIT requires the
+	copyright and permission notice to travel with every copy.
 */
 
 // Emulated Arduino loop rate. The Nano loop (3 analogReads + pow + 3 table reads)

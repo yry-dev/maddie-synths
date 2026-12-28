@@ -5,8 +5,8 @@
 // Derived from rabid.audio's `clock` firmware (github.com/rabidaudio/synthesizer)
 // under the MIT License, Copyright 2015-2020 Julian Knight. The upstream
 // notice lives at firmwares/rabid-audio-clk/LICENSE.md and MIT requires it
-// to ship with any copy of this header — the CC0 cores next to it have no such
-// condition, so don't fold this one into them.
+// to ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 //
 // Used by:
 //   - firmwares/rabid-audio-clk/rabid-audio-clk.ino  (AVR Timer1 ISRs -> digitalWrite)
@@ -37,8 +37,8 @@
 // and the tempo math becomes platform-neutral.
 //
 // License:
-// MIT License, Copyright 2015-2020 Julian Knight (rabid.audio). Unlike the
-// CC0 cores beside it this one carries conditions: MIT requires the copyright
+// MIT License, Copyright 2015-2020 Julian Knight (rabid.audio),
+// Copyright (c) 2026 Madelyn Yeary. This one carries conditions: MIT requires the copyright
 // and permission notice to travel with every copy or substantial portion, so
 // the full text ships with this header at
 // firmwares/rabid-audio-clk/LICENSE.md. Keep it there.
