@@ -3,12 +3,16 @@
 // VCO voice — six-waveform oscillator with PolyBLEP anti-aliasing.
 //
 // Used by:
-//   - firmwares/mod2-vco/mod2-vco.ino  (ISR-driven, ~36.6 kHz, RP2350 FPU)
-//   - rack-plugins/src/VCO.cpp               (live synthesis at host sample rate)
+//   - firmwares/hagiwo-mod2/mod2-vco/mod2-vco.ino  (ISR-driven, ~36.6 kHz, RP2350 FPU)
+//   - rack-plugins/src/mod2-vco.cpp                 (live synthesis at host sample rate)
+//   - web/modules/mod2-vco.cpp                      (the web module, compiled to wasm)
 //
 // Waveforms: 0 Sine | 1 Triangle | 2 Square | 3 Saw | 4 FM-4x | 5 FM-2x.
 // PolyBLEP corrects the Square and Saw discontinuities. FM uses sinf for
 // both modulator and carrier (closed-form; no table required).
+//
+// vcoPot3() maps POT3 to a pitch offset or an FM depth, by wave; all three
+// targets call it.
 //
 // Caller sets `freq`, `waveIndex`, `fmAmount`, then calls process(dt) once
 // per sample where dt is 1/sampleRate. Phase is internally normalised to
@@ -34,6 +38,43 @@ inline uint8_t vcoWaveSelect(float pot01) {
     if (pot01 < 720.0f / 1023.0f) return 3;  // Saw
     if (pot01 < 926.0f / 1023.0f) return 4;  // FM 4×
     return 5;                                 // FM 2×
+}
+
+// POT3 (the bottom knob) has one of two roles. The wave decides which:
+//   - Waves 0..3 (sine, triangle, square, saw): pitch offset in octaves,
+//     -kVcoPot3SpanOct at pot 0 up to 0 (no offset) at pot 1. FM depth is 0
+//     (these waves do not use it).
+//   - Waves 4..5 (FM 4×, FM 2×): FM depth, 0 rad at pot 0 up to
+//     kVcoFmMaxRad at pot 1. The pitch offset is 0, the same pitch as POT3
+//     at its no-offset end in a plain wave.
+// Pass pot01 as 0..1 with clockwise = higher. The firmware must invert its
+// A2 reading first, because the hardware inverts that path. The helper keeps
+// no state, so a wave change with the pot at rest cannot leave a stale value.
+// A NaN pot value reads as 0, so it cannot reach the core's low-pass state.
+//
+// The span is the firmware's A2 scale, 8.3 × 33/55 = about 4.98 octaves
+// across the full ADC range. The firmware multiplies the pitch offset by its
+// own TUNE_CAL; Rack and the web module do not.
+constexpr float kVcoPot3SpanOct = 8.3f * (33.0f / 55.0f);
+constexpr float kVcoFmMaxRad    = 4.0f;
+
+struct VcoPot3 {
+    float pitchOct;  // pitch offset in octaves (0 or negative)
+    float fmRad;     // FM depth in radians (VcoCore::fmAmount)
+};
+
+inline VcoPot3 vcoPot3(uint8_t waveIndex, float pot01) {
+    // Comparisons, not clampf: clampf passes a NaN through.
+    const float p = (pot01 > 0.0f) ? (pot01 < 1.0f ? pot01 : 1.0f) : 0.0f;
+    VcoPot3 r;
+    if (waveIndex >= 4) {
+        r.pitchOct = 0.0f;
+        r.fmRad    = p * kVcoFmMaxRad;
+    } else {
+        r.pitchOct = (p - 1.0f) * kVcoPot3SpanOct;
+        r.fmRad    = 0.0f;
+    }
+    return r;
 }
 
 // PolyBLEP discontinuity residual. t and dt are both normalised (0..1 per

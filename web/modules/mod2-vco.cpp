@@ -14,7 +14,9 @@
 	gives the same list with names, defaults and panel positions:
 		control 0  WAVE_CONTROL     -> Waveform (6 zones)
 		control 1  TUNE_CONTROL     -> Coarse tune, 320..410 Hz
-		control 2  FM_CONTROL       -> FM depth, 0..4 rad
+		control 2  FM_CONTROL       -> POT3: pitch offset, -4.98..0 oct, in
+		                               the plain waves; FM depth, 0..4 rad,
+		                               in the FM waves (sc::vcoPot3)
 		control 3  OCT_CONTROL      -> Button: octave shift 0 -> +1 -> +2 -> +3
 		input 0    IN1_INPUT        -> unused, as in the Rack module; the JSON
 		                               leaves it out
@@ -31,8 +33,9 @@
 
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
-	here too (FM depth is a knob, CV is non-inverted 1 V/oct). The web module
-	adds these:
+	here too (CV is non-inverted 1 V/oct and is pitch in every wave, POT3's
+	pitch span leaves out the firmware's TUNE_CAL). The web module adds
+	these:
 
 	- The web module shows the labeled panel only.
 	- wm_reset() also clears the button state. Rack's onReset() resets the
@@ -70,8 +73,8 @@ wm::BooleanTrigger octButton;
 int octShift = 0;
 
 // Defaults match the Rack module's config*() defaults: sine, tune centered,
-// FM depth 2 rad.
-float controls[CONTROLS_LEN] = {0.f, 0.5f, 0.5f, 0.f};
+// POT3 fully clockwise (no pitch offset; 4 rad in the FM waves).
+float controls[CONTROLS_LEN] = {0.f, 0.5f, 1.f, 0.f};
 float dt = 1.f / 48000.f;
 
 float inputs[INPUTS_LEN][WM_BLOCK];
@@ -127,9 +130,10 @@ void wm_process(int n) {
 	// Wave select: the same 6 ADC thresholds as the firmware's A0 pot.
 	core.waveIndex = sc::vcoWaveSelect(controls[WAVE_CONTROL]);
 
-	// FM depth: knob 0..1 -> 0..4 rad; default 0.5 -> 2.0 rad (the firmware's
-	// fixed value).
-	core.fmAmount = controls[FM_CONTROL] * 4.0f;
+	// POT3: pitch offset in the plain waves, FM depth in the FM waves. The
+	// rule lives in the core, as in the Rack module and the firmware.
+	const sc::VcoPot3 pot3 = sc::vcoPot3(core.waveIndex, controls[FM_CONTROL]);
+	core.fmAmount = pot3.fmRad;
 
 	// Base frequency from the TUNE knob (the firmware's A1 range, 320..410 Hz).
 	const float baseFreq = TUNE_MIN_HZ + TUNE_RANGE_HZ * controls[TUNE_CONTROL];
@@ -141,7 +145,7 @@ void wm_process(int n) {
 		// Rack's clamp() is fmax(fmin(x, hi), lo), which turns a NaN into the
 		// top of the range; fmaxf(fminf()) does the same, so a NaN on CV does
 		// not stay in the core's phase.
-		core.freq = fmaxf(fminf(baseFreq * powf(2.0f, octShift + cv), 20000.0f), 1.0f);
+		core.freq = fmaxf(fminf(baseFreq * powf(2.0f, octShift + pot3.pitchOct + cv), 20000.0f), 1.0f);
 
 		// One sample from the shared core: audio in -1..+1 -> +/-5 V.
 		outputs[AUDIO_OUTPUT][s] = core.process(dt) * 5.0f;
