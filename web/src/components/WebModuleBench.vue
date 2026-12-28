@@ -181,6 +181,7 @@ onBeforeUnmount(stop)
         :desc="desc"
         :panel-src="urls.panel"
         :controls="state.controls"
+        :settings="state.settings"
         :lights="lights"
         :active-inputs="activeInputs"
         @control="setControl"

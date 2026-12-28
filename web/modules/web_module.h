@@ -16,7 +16,10 @@
 	  as the Rack module's param. A button is pressed above 0.5. A latch (a
 	  toggle param, such as Rack's VCVLatch) is on above 0.5. In the JSON, a
 	  latch may have "choices": the names of its off and on states, in the
-	  order of the Rack switch's labels. Only the page uses them.
+	  order of the Rack switch's labels. Only the page uses them. A control
+	  may also have a "page" (a setting index and a value): the page draws it
+	  only while that setting holds that value, and the wasm keeps its value
+	  either way (web/src/lib/pages.js).
 	- A setting is an integer choice that the Rack module keeps in its
 	  right-click menu. The glue can change a setting itself (a button or a
 	  trigger can step it), so the page reads settings back with wm_get_setting.
@@ -27,9 +30,10 @@
 	- A light is a brightness, 0..1.
 
 	Rack stand-ins: the namespace wm at the end of this file copies the Rack
-	SDK helpers that a Rack module's process() uses for I/O timing:
-	wm::SchmittTrigger, wm::BooleanTrigger and wm::PulseGenerator. Each one
-	behaves as its Rack 2.6.4 original. They are not part of any core.
+	SDK helpers that a Rack module's process() uses for I/O timing and
+	scaling: wm::clamp, wm::SchmittTrigger, wm::BooleanTrigger,
+	wm::PulseGenerator and wm::SmoothLight. Each one behaves as its Rack 2.6.4
+	original. They are not part of any core.
 
 	The buffers are static arrays of WM_BLOCK floats in the wasm memory. The
 	caller writes inputs through the pointer from wm_input, calls wm_process(n)
@@ -41,6 +45,7 @@
 	MIT License, Copyright (c) 2026 Madelyn Yeary. See rack-plugins/LICENSE.md.
 */
 
+#include <math.h>
 #include <stdint.h>
 
 // One Web Audio render quantum. The bench engine never asks for more.
@@ -63,6 +68,14 @@ WM_EXPORT(wm_process) void wm_process(int n);
 WM_EXPORT(wm_light) float wm_light(int i);
 
 namespace wm {
+
+// Same behavior as Rack 2.6.4's clamp(x, a, b) for floats
+// (rack-plugins/.Rack-SDK/include/math.hpp): fmax(fmin(x, b), a). Unlike
+// sc::clampf, it turns a NaN into the top of the range, so a NaN on a CV jack
+// gives the same value as in the Rack module and does not reach a core.
+inline float clamp(float x, float lo, float hi) {
+	return fmaxf(fminf(x, hi), lo);
+}
 
 // Same behavior as Rack 2.6.4's dsp::SchmittTrigger::process(in, low, high)
 // (rack-plugins/.Rack-SDK/include/dsp/digital.hpp). The state goes high when
@@ -128,6 +141,22 @@ struct PulseGenerator {
 
 	void trigger(float duration) {
 		if (duration > remaining) remaining = duration;
+	}
+};
+
+// Same behavior as Rack 2.6.4's engine::Light::setBrightnessSmooth(brightness,
+// deltaTime) with its default lambda of 30 (rack-plugins/.Rack-SDK/include/
+// engine/Light.hpp). A rise shows at once; a fall fades toward the new value
+// with a time constant of 1/30 s. Rack modules use it for an LED that follows
+// an envelope. It is LED display, not part of any module's algorithm.
+struct SmoothLight {
+	float value = 0.f;
+
+	void reset() { value = 0.f; }
+
+	void setBrightnessSmooth(float brightness, float deltaTime) {
+		if (brightness < value) value += (brightness - value) * 30.f * deltaTime;
+		else value = brightness;
 	}
 };
 

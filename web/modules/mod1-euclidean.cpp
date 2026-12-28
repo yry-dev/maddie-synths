@@ -100,12 +100,6 @@ float inputs[INPUTS_LEN][WM_BLOCK];
 float outputs[OUTPUTS_LEN][WM_BLOCK];
 float lights[LIGHTS_LEN];
 
-// Rack's clamp(): fmax(fmin(x, hi), lo). It turns a NaN into hi, as the Rack
-// module does with a NaN on F3.
-float rackClamp(float x, float lo, float hi) {
-	return fmaxf(fminf(x, hi), lo);
-}
-
 }  // namespace
 
 void wm_init(float sampleRate) {
@@ -165,7 +159,7 @@ void wm_process(int n) {
 
 		// Hits: pot + F3 CV (0..5 V adds to the 0..1 pot value), as in the
 		// Rack module (see the header comment on the connected state).
-		const float hits01 = rackClamp(controls[HITS_CONTROL] + inputs[F3_HITSCV_INPUT][s] / 5.f, 0.f, 1.f);
+		const float hits01 = wm::clamp(controls[HITS_CONTROL] + inputs[F3_HITSCV_INPUT][s] / 5.f, 0.f, 1.f);
 
 		// Map controls to sequencer parameters via the shared core.
 		const sc::EuclideanParams ep =

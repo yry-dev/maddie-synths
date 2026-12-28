@@ -1,0 +1,111 @@
+{
+  "slug": "mod2-fm-drum",
+  "name": "FM Drum",
+  "description": "Two-operator FM drum. The bench clock on IN1 strikes it. The button switches the top two knobs between pitch and ratio (Mode 0) and decay and ratio envelope (Mode 1); after a switch, a knob acts only once you turn it to or past its kept value. IN2 makes a strike 6 dB softer.",
+  "panel": {
+    "svg": "mod2-fm-drum.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Pitch (Mode 0) / Decay (Mode 1)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.15
+    },
+    {
+      "index": 1,
+      "name": "Operator ratio (Mode 0) / Ratio envelope (Mode 1)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.2
+    },
+    {
+      "index": 2,
+      "name": "Modulation index (1–10)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.3
+    },
+    {
+      "index": 3,
+      "name": "Mode (switch Mode 0 / Mode 1)",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Mode",
+      "default": 0,
+      "choices": ["0: Pitch / Ratio / Index", "1: Decay / RatioEnv / Index"]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Mode 1",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Accent (above 1 V = −6 dB)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Modulation index CV (1 V adds 1)",
+      "short": "CV",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "FM Drum by HAGIWO (the link goes to the author's blog)",
+    "url": "https://note.com/solder_state",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

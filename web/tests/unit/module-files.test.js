@@ -7,6 +7,7 @@ import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 import { validLatchChoices } from '../../src/lib/controls.js'
+import { controlPage, holeClashes } from '../../src/lib/pages.js'
 
 const DIR = join(import.meta.dirname, '../../modules')
 const FIRMWARES = join(import.meta.dirname, '../../../firmwares')
@@ -67,6 +68,32 @@ describe.each(names)('%s files', (name) => {
       .controls.filter((c) => c.type === 'latch' && 'choices' in c && !validLatchChoices(c.choices))
       .map((c) => `control ${c.index} (${c.name}): ${JSON.stringify(c.choices)}`)
     expect(bad, 'a latch has "choices": ["<name when off>", "<name when on>"]').toEqual([])
+  })
+
+  // Two controls on one hole would be drawn on top of each other. Only paged
+  // controls (a "page" on different values of one setting) may share a hole.
+  // This also catches a control moved to a hole another control already
+  // uses. It cannot check a control against the panel's printed legend.
+  it('put each control on its own hole, unless the controls are paged apart', () => {
+    const file = join(DIR, `${name}.json`)
+    if (!existsSync(file)) return
+    const desc = JSON.parse(readFileSync(file, 'utf8'))
+    expect(holeClashes(desc.controls), 'controls that share a hole and can show at once').toEqual([])
+  })
+
+  it('page each paged control on a setting that has a choice for its value', () => {
+    const file = join(DIR, `${name}.json`)
+    if (!existsSync(file)) return
+    const desc = JSON.parse(readFileSync(file, 'utf8'))
+    const bad = desc.controls
+      .filter((c) => 'page' in c)
+      .filter((c) => {
+        const p = controlPage(c)
+        const s = p && desc.settings.find((x) => x.index === p.setting)
+        return !s || !(p.value >= 0 && p.value < s.choices.length)
+      })
+      .map((c) => `control ${c.index} (${c.name}): ${JSON.stringify(c.page)}`)
+    expect(bad, 'a page is { "setting": <setting index>, "value": <choice index> }').toEqual([])
   })
 
   it("credits the licence that its firmware folder's LICENSE.md states", () => {

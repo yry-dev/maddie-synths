@@ -4,17 +4,30 @@
 // that the Rack module uses. The overlay SVG works in panel millimetres, so the
 // positions in the module's JSON file go in unchanged and the whole panel
 // scales with its CSS height.
-import { useId } from 'vue'
+import { computed, useId } from 'vue'
 import PanelKnob from './PanelKnob.vue'
 import { controlText, validLatchChoices } from '../lib/controls.js'
+import { controlLabel, controlVisible, holeKey } from '../lib/pages.js'
 
-defineProps({
+const props = defineProps({
   desc: { type: Object, required: true },
   panelSrc: { type: String, required: true },
   controls: { type: Object, required: true },
+  // Setting values by setting index. A paged control shows only while its
+  // setting holds its page value (src/lib/pages.js).
+  settings: { type: Object, required: true },
   lights: { type: Array, required: true },
   activeInputs: { type: Object, required: true },
 })
+
+// The controls shown now. Each one is keyed by its hole, so when a setting
+// changes the page, the element on that hole stays and keeps the focus; only
+// the control it shows changes. A paged control's name says its page.
+const shown = computed(() =>
+  props.desc.controls
+    .filter((c) => controlVisible(c, props.settings))
+    .map((c) => ({ ...c, name: controlLabel(c, props.desc.settings) })),
+)
 const emit = defineEmits(['control', 'panel-error'])
 
 // Gradient ids are global to the document, and the host page has ids of its
@@ -97,7 +110,7 @@ function onButtonKey(control, e, isDown) {
         </linearGradient>
       </defs>
 
-      <template v-for="c in desc.controls" :key="c.index">
+      <template v-for="c in shown" :key="holeKey(c)">
         <PanelKnob
           v-if="c.type === 'knob'"
           :control="c"

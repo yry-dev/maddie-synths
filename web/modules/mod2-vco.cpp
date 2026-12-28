@@ -142,10 +142,9 @@ void wm_process(int n) {
 		// 1 V/oct: standard non-inverted, as in the Rack module. The CV
 		// changes per sample, so the exponent runs per sample, as in Rack.
 		const float cv = inputs[CV_INPUT][s];
-		// Rack's clamp() is fmax(fmin(x, hi), lo), which turns a NaN into the
-		// top of the range; fmaxf(fminf()) does the same, so a NaN on CV does
-		// not stay in the core's phase.
-		core.freq = fmaxf(fminf(baseFreq * powf(2.0f, octShift + pot3.pitchOct + cv), 20000.0f), 1.0f);
+		// wm::clamp turns a NaN into the top of the range, as Rack's clamp()
+		// does, so a NaN on CV does not stay in the core's phase.
+		core.freq = wm::clamp(baseFreq * powf(2.0f, octShift + pot3.pitchOct + cv), 1.0f, 20000.0f);
 
 		// One sample from the shared core: audio in -1..+1 -> +/-5 V.
 		outputs[AUDIO_OUTPUT][s] = core.process(dt) * 5.0f;
