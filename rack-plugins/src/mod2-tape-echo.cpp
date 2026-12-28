@@ -175,13 +175,13 @@ struct TapeEchoWidget : ModuleWidget {
 		addChild(createWidget<ScrewSilver>(Vec(box.size.x / 2 - RACK_GRID_WIDTH / 2, 0)));
 		addChild(createWidget<ScrewSilver>(Vec(box.size.x / 2 - RACK_GRID_WIDTH / 2, RACK_GRID_HEIGHT - RACK_GRID_WIDTH)));
 
-		addParam(createParamCentered<Reversed<RoundBlackKnob>>(mm2px(Vec(10.03f, 21.7f)), module, TapeEcho::TIME_PARAM));
-		addParam(createParamCentered<Reversed<RoundBlackKnob>>(mm2px(Vec(10.04f, 40.06f)), module, TapeEcho::AGE_PARAM));
-		addParam(createParamCentered<Reversed<RoundBlackKnob>>(mm2px(Vec(10.04f, 58.42f)), module, TapeEcho::MIX_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(10.03f, 21.7f)), module, TapeEcho::TIME_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(10.04f, 40.06f)), module, TapeEcho::AGE_PARAM));
+		addParam(createParamCentered<RoundBlackKnob>(mm2px(Vec(10.04f, 58.42f)), module, TapeEcho::MIX_PARAM));
 		addParam(createParamCentered<VCVButton>(mm2px(Vec(5.19f, 78.57f)), module, TapeEcho::TAP_PARAM));
 		// Feedback trimmer sits beside the tap button (empty on the real panel,
 		// where feedback is BUTTON+POT2).
-		addParam(createParamCentered<Reversed<Trimpot>>(mm2px(Vec(14.71f, 78.57f)), module, TapeEcho::FEEDBACK_PARAM));
+		addParam(createParamCentered<Trimpot>(mm2px(Vec(14.71f, 78.57f)), module, TapeEcho::FEEDBACK_PARAM));
 		addChild(createLightCentered<MediumLight<GreenLight>>(mm2px(Vec(5.34f, 87.92f)), module, TapeEcho::TAPE_LIGHT));
 
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(5.31f, 99.32f)), module, TapeEcho::TAP_INPUT));

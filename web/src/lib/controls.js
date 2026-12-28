@@ -10,14 +10,13 @@ const SWEEP = 0.83 * Math.PI
 // range. Shift-drag is ten times finer.
 export const DRAG_PIXELS = 200
 
-// Knob angle in degrees, clockwise from straight up. Every MOD1 and MOD2 Rack
-// module wraps its knobs in Reversed<> (rack-plugins/src/plugin.hpp), because
-// the hardware pots are wired in reverse: the lowest value points to the
-// right and the highest to the left. Match that look.
+// Knob angle in degrees, clockwise from straight up. The lowest value points
+// to the left and the highest to the right, so the pointer turns clockwise as
+// the value rises. The hardware pots and Rack's knobs turn the same way.
 export function knobAngle(control, value) {
   const { min = 0, max = 1 } = control
   const t = max === min ? 0 : (value - min) / (max - min)
-  return ((SWEEP - 2 * SWEEP * t) * 180) / Math.PI
+  return ((2 * SWEEP * t - SWEEP) * 180) / Math.PI
 }
 
 export function clampControl(control, value) {
