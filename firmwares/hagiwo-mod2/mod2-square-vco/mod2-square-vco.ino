@@ -39,7 +39,8 @@ Key Variables:
       ╚═══════════╝
 
 Version History:
-  - 1.0 Square Wave VCO
+  - 1.0 Square Wave VCO firmware by Hagiwo
+        https://note.com/solder_state/n/nacfeb7b26e62
   - 1.1 Forked and refactored for maddie synths
   - 1.2 Refactored to use shared SquareVcoCore
 

@@ -27,9 +27,8 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-square-vco/mod2-square-vco.ino, a CC0 1.0 firmware for the HAGIWO Mod2
-	whose sketch names no upstream author; CC0 places no conditions on
-	derivative works.
+	Port of firmwares/mod2-square-vco/mod2-square-vco.ino, HAGIWO's CC0 1.0
+	firmware; CC0 places no conditions on derivative works.
 */
 
 struct SquareVCO : Mod2Module {

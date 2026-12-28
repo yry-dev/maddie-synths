@@ -36,9 +36,9 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-acid303/mod2-acid303.ino, a CC0 1.0 firmware whose
-// sketch names no upstream author; CC0 places no conditions on derivative
-// works.
+// library. Derived from firmwares/mod2-acid303/mod2-acid303.ino, which is
+// based on MOD303 "ACIDWALK303" from the modulove MOD2 firmware collection
+// (github.com/modulove/MOD2, Firmware/mod303). See that folder's LICENSE.md.
 
 #include "sc_math.h"
 #include "sc_dsp.h"
