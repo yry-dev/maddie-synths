@@ -155,6 +155,29 @@ module `.cpp`s the usual three-place way (`WIP_SOURCES` in
 `rack-plugins/Makefile`, the `modelTinyTides` / `modelTinyBraids` lines in
 `plugin.{hpp,cpp}`, and moving their `plugin.json` entries to `wipModules`).
 
+### Sample-based firmware (requires HAGIWO's Patreon content)
+
+Two firmwares need sample data that this repository does not include. Each
+reads it from a `sample.h` file beside the sketch, which is gitignored and must
+never be committed. The files are available from HAGIWO's Patreon:
+
+- **Sample player** ([`mod2-sample`](firmwares/hagiwo-mod2/mod2-sample/README.md))
+  supports 18 customizable sample slots.
+  [Download the Sample firmware from HAGIWO's Patreon](https://www.patreon.com/posts/code-for-mod2-131363551)
+- **Break Beats** ([`mod2-breakbeats`](firmwares/hagiwo-mod2/mod2-breakbeats/README.md))
+  features the "Amen Break" and "Think Break" samples.
+  [Download the Break Beats firmware from HAGIWO's Patreon](https://www.patreon.com/posts/code-for-mod2-133952127)
+
+Copy the `sample.h` from each download into that firmware's folder, then build
+it with `make mod2-sample` or `make mod2-breakbeats`. Without the file the
+build stops at `#include "sample.h"`; `make dist` and CI skip that firmware and
+go on.
+
+Please support the original creator!
+
+`mod2-radio` also reads a `sample.h`, but you make that one from your own
+audio: see its [QUICKSTART](firmwares/hagiwo-mod2/mod2-radio/QUICKSTART.md).
+
 ## Makefile firmware builds
 
 - Build every firmware into `dist/<firmware>/`:
