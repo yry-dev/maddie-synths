@@ -19,20 +19,30 @@
 		CV     -> mod index (shared with POT3 on hardware)
 		OUT    -> audio
 
-	The mode switch uses the firmware's "pickup" behaviour: when you toggle modes
-	the two multiplexed knobs do not jump — each grabs its stored value only once
-	you sweep the knob through it. Both modes' values persist (saved in the patch).
-	The active mode is also selectable in the right-click menu.
+	The mode switch uses a "pickup" like the firmware's: when you toggle modes
+	the two multiplexed knobs do not jump. Each takes over its stored value only
+	when the knob comes within 0.02 of it, or crosses it between two reads (so
+	a fast turn or a jump past the value still takes over). Both modes' values
+	persist (saved in the patch). The active mode is also selectable in the
+	right-click menu.
+
+	Pickup differences from the firmware (mod2::checkPickup in Mod2Common):
+	- The firmware's threshold is 0.05; here it is 0.02.
+	- The firmware also pages POT3, keeping one mod index per mode; this port
+	  keeps a single mod index knob for both modes.
+	- The firmware detects a crossing at the edges of its threshold band, not
+	  at the kept value, and tests "near" with < rather than <=.
+	- The firmware refreshes its last pot value only while a pickup waits;
+	  this port refreshes it on every update.
 
 	Deviation: knob directions are non-inverted (CW = more); the firmware inverts
-	some pots purely as a hardware-pickup choice. The FM synthesis is the shared
-	sc::FmDrumCore core, identical to the firmware.
+	some pots. The FM synthesis is the shared sc::FmDrumCore core, identical to
+	the firmware.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-fm-drum/mod2-fm-drum.ino, a CC0 1.0 firmware for the HAGIWO Mod2
-	whose sketch names no upstream author; CC0 places no conditions on
-	derivative works.
+	Port of firmwares/mod2-fm-drum/mod2-fm-drum.ino, HAGIWO's CC0 1.0 firmware;
+	CC0 places no conditions on derivative works.
 */
 
 // One physical knob that stores two values (Mode 0 = a, Mode 1 = b) and uses
@@ -41,6 +51,12 @@ struct DualKnob {
 	float a, b;          // stored value per mode
 	float target = 0.f;  // value to pick up after a mode change
 	bool picked = true;  // true once the knob has grabbed the active value
+	// Knob position at the previous update(). It starts as NaN, so the first
+	// update() after construction, a patch load or a reset cannot report a
+	// crossing: every comparison with NaN is false. Otherwise a Mode change
+	// from the menu before the first process() call (for example while the
+	// module is bypassed) would compare the knob with a value it never had.
+	float last = NAN;
 
 	DualKnob(float a0 = 0.5f, float b0 = 0.5f) : a(a0), b(b0) {}
 
@@ -48,9 +64,15 @@ struct DualKnob {
 	void arm(bool mode1) { picked = false; target = mode1 ? b : a; }
 
 	// Feed the live knob position; stores into the active mode once picked up.
+	// The knob picks up when it is within 0.02 of the target, or when it has
+	// crossed the target since the previous update (a jump past it).
 	void update(float knob, bool mode1) {
+		const float prev = last;
+		last = knob;
 		if (!picked) {
-			if (std::fabs(knob - target) <= 0.02f) picked = true;
+			const bool isNear = std::fabs(knob - target) <= 0.02f;
+			const bool hasCrossed = (prev <= target && knob > target) || (prev >= target && knob < target);
+			if (isNear || hasCrossed) picked = true;
 			else return; // hold stored values until the knob reaches them
 		}
 		if (mode1) b = knob; else a = knob;

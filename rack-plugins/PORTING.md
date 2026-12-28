@@ -67,7 +67,12 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
   the core rewrite or the glue. The scaffold fills it in from that file. A control is a `knob`, a `button` (momentary, like `VCVButton`) or a
   `latch` (a toggle param, like `VCVLatch`). A latch may have `choices`: the
   names of its off and on states, in the order of the Rack switch's labels.
-  The page shows the current name. Each output has a `kind` (`audio`,
+  The page shows the current name. A control may have a `page`:
+  `{ "setting": <setting index>, "value": <choice index> }`. The panel draws
+  it only while that setting holds that value, so two controls can share
+  one hole, as Kick's three knobs page between two banks. A hidden control
+  keeps its value. Two controls may share a hole only on different values
+  of one setting; a test checks this. Each output has a `kind` (`audio`,
   `cv` or `gate`) and a `range` in volts, the clamp in the Rack module's
   `setVoltage()`. The page draws one scope trace per output over that range.
   The reader hears every audio output. A CV or gate output is heard only
@@ -99,6 +104,11 @@ script cannot read `process()`, so you write these by hand:
    do, `pnpm test` fails.
 5. Add tests for the module's own behavior to `web/tests/unit/wasm.test.js`.
 
+The script cannot write a paged control. For a Rack module that rebinds its
+knobs (as `mod2-kick` does), make the bank a setting that the glue changes,
+and add each knob to the JSON by hand with its hole and a `page` on that
+setting (see `web/modules/mod2-kick.json`).
+
 `scripts/check-vcv.fish` lists the MOD1 and MOD2 Rack modules that have no
 web module yet.
 
@@ -109,9 +119,11 @@ Share nothing else between `rack-plugins/` and `web/`.
 | Concern            | Web module glue                                   |
 |--------------------|---------------------------------------------------|
 | Read a pot         | `wm_set_control(i, v01)`, once per block          |
+| Clamp (`clamp()`)  | `wm::clamp` (copies Rack 2.6.4's; a NaN gives the top) |
 | Trigger edge       | `wm::SchmittTrigger` (copies Rack 2.6.4's), per sample |
 | Button edge        | `wm::BooleanTrigger` (copies Rack 2.6.4's), per block |
 | Fixed-length pulse | `wm::PulseGenerator` (copies Rack 2.6.4's)        |
+| Smoothed LED       | `wm::SmoothLight` (copies Rack 2.6.4's `setBrightnessSmooth`), per sample |
 | Audio / CV out     | `wm_output(i)` buffer, in volts                   |
 | LED                | `wm_light(i)`                                     |
 | Latch param        | `wm_set_control(i, 0 or 1)`; JSON type `latch`    |

@@ -29,9 +29,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-kick/mod2-kick.ino, a CC0 1.0 firmware
-// whose sketch names no upstream author; CC0 places no conditions on
-// derivative works.
+// library. Derived from firmwares/mod2-kick/mod2-kick.ino, HAGIWO's CC0 1.0
+// firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 #include "sc_dsp.h"

@@ -1,0 +1,104 @@
+{
+  "slug": "mod2-clap",
+  "name": "Clap",
+  "description": "TR-808-style hand clap: bursts of band-pass filtered noise and a decaying tail. The bench clock on IN1 claps it, the button claps it by hand, and IN2 makes a clap 6 dB softer.",
+  "panel": {
+    "svg": "mod2-clap.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 1,
+      "name": "Width: band-pass Q (0.5 wide to 4 narrow)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 0,
+      "name": "Decay (20–200 ms)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Center Freq (50 Hz–8 kHz, linear in Hz)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.18
+    },
+    {
+      "index": 3,
+      "name": "Manual trigger",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Envelope",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Accent (above 1 V = −6 dB)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Band-pass frequency CV (0–5 V)",
+      "short": "CV",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Clap by HAGIWO (the link goes to the author's blog)",
+    "url": "https://note.com/solder_state",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

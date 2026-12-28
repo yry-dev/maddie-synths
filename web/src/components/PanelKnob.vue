@@ -1,7 +1,7 @@
 <script setup>
 // One knob, drawn in panel millimetres inside ModulePanel's SVG. The size and
 // colors follow Rack's RoundBlackKnob (28.35 px, so 9.6 mm across).
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 import { clampControl, controlText, dragValue, keyStep, knobAngle, sentValue } from '../lib/controls.js'
 
 const props = defineProps({
@@ -14,6 +14,14 @@ const emit = defineEmits(['update:modelValue'])
 
 const RADIUS = 4.8
 const drag = ref(null)
+
+// The panel keys a knob by its hole, so when a setting changes the page, this
+// element shows another control. A drag in progress belongs to the old one,
+// so drop it.
+watch(
+  () => props.control.index,
+  () => (drag.value = null),
+)
 
 function set(value) {
   emit('update:modelValue', clampControl(props.control, value))
