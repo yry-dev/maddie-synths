@@ -1,0 +1,160 @@
+{
+  "slug": "mod2-kick",
+  "name": "Kick",
+  "description": "Sine kick drum with a falling pitch sweep, a decay and a soft clip. The bench clock on IN1 strikes it. The button, or the Knob bank setting, switches the three knobs between pitch, clip and decay (bank 1) and the sweep's start, end and curve (bank 2). IN2 makes a strike softer.",
+  "panel": {
+    "svg": "mod2-kick.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Pitch mult",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0.5,
+      "max": 2,
+      "default": 1,
+      "unit": "x",
+      "page": {
+        "setting": 0,
+        "value": 0
+      }
+    },
+    {
+      "index": 1,
+      "name": "Soft clip",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0.5,
+      "max": 10,
+      "default": 2,
+      "page": {
+        "setting": 0,
+        "value": 0
+      }
+    },
+    {
+      "index": 2,
+      "name": "Decay",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 1,
+      "max": 10,
+      "default": 5,
+      "page": {
+        "setting": 0,
+        "value": 0
+      }
+    },
+    {
+      "index": 3,
+      "name": "Start freq",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 3,
+      "max": 1026,
+      "default": 250,
+      "unit": "Hz",
+      "page": {
+        "setting": 0,
+        "value": 1
+      }
+    },
+    {
+      "index": 4,
+      "name": "End freq",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 2,
+      "max": 512,
+      "default": 50,
+      "unit": "Hz",
+      "page": {
+        "setting": 0,
+        "value": 1
+      }
+    },
+    {
+      "index": 5,
+      "name": "Pitch curve",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0.1,
+      "max": 2,
+      "default": 0.6,
+      "page": {
+        "setting": 0,
+        "value": 1
+      }
+    },
+    {
+      "index": 6,
+      "name": "Bank (switch the knob bank)",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Knob bank",
+      "default": 0,
+      "choices": ["Bank 1: Pitch, Clip, Decay", "Bank 2: Start, End, Curve"]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Envelope (fully on in bank 2)",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Accent (above 1 V = half level into the clip)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Kick by HAGIWO (the link goes to the author's blog)",
+    "url": "https://note.com/solder_state",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

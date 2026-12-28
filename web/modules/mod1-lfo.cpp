@@ -67,12 +67,6 @@ float inputs[INPUTS_LEN][WM_BLOCK];
 float outputs[OUTPUTS_LEN][WM_BLOCK];
 float lights[LIGHTS_LEN];
 
-// Rack's clamp(): fmax(fmin(x, hi), lo). It turns a NaN into hi, where
-// sc::clampf would pass the NaN on into the core's phase for good.
-float rackClamp(float x, float lo, float hi) {
-	return fmaxf(fminf(x, hi), lo);
-}
-
 }  // namespace
 
 void wm_init(float sampleRate) {
@@ -119,9 +113,9 @@ void wm_process(int n) {
 	for (int s = 0; s < n; s++) {
 		// Sum pot (0..1) + CV (0..5 V scaled to 0..1), clamped to 0..1, as in
 		// the Rack module (the firmware's addClamp1023(pot_adc, cv_adc) / 1023).
-		const float rate01 = rackClamp(controls[RATE_CONTROL] + inputs[F1_INPUT][s] / 5.f, 0.f, 1.f);
-		const float waveNorm = rackClamp(controls[WAVE_CONTROL] + inputs[F2_INPUT][s] / 5.f, 0.f, 1.f);
-		const float levelNorm = rackClamp(controls[LEVEL_CONTROL] + inputs[F3_INPUT][s] / 5.f, 0.f, 1.f);
+		const float rate01 = wm::clamp(controls[RATE_CONTROL] + inputs[F1_INPUT][s] / 5.f, 0.f, 1.f);
+		const float waveNorm = wm::clamp(controls[WAVE_CONTROL] + inputs[F2_INPUT][s] / 5.f, 0.f, 1.f);
+		const float levelNorm = wm::clamp(controls[LEVEL_CONTROL] + inputs[F3_INPUT][s] / 5.f, 0.f, 1.f);
 
 		const uint8_t wave = sc::lfoSelectWave(waveNorm);
 		const float freq = sc::lfoMapFreq(rate01, freqRange);

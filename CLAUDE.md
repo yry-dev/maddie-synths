@@ -153,24 +153,25 @@ with a package manager (pnpm) and a test framework (Vitest).
   setting becomes a setting in that interface. `web/modules/<name>.json` lists
   the controls, settings, jacks and LEDs with the Rack widget's `mm2px` hole
   centers, each output's kind (`audio`, `cv`, `gate`) and volt range, and the
-  upstream credit and license. The credit names the firmware's license, as
-  the firmware folder's `LICENSE.md` states it, not the MIT license of the
-  core rewrite or the glue. A latch control may name its off and on
-  states in `choices`. An input may set `defaultSource`, the bench source it
-  starts with (for example `"clock"` on a sequencer's clock jack); an input
-  without one starts Off. The glue copies Rack's I/O helpers from the
-  `wm::` stand-ins in `web_module.h` (`SchmittTrigger`, `BooleanTrigger`,
-  `PulseGenerator`). The page reads only the JSON, so it has no
-  module-specific code. Every output gets a scope trace; the reader hears
-  audio outputs, and hears a CV or gate output through the bench's monitor
-  tone (`web/src/lib/monitor.js`). See `docs/adr/0001-*.md` and
-  the web section of `rack-plugins/PORTING.md`. `WebModuleBench.vue` is one
-  web module on its bench, and `WebModulePicker.vue` puts a module picker
-  around it (the `?module=` query string selects the module). The development
-  page (`App.vue`) and the embed build (`vite.embed.config.js`) both show the
-  picker; the embed is the madelyn.sh page `/tools/web-modules/`. Every rule
-  in the embed stylesheet must stay under `.maddie-web-module`;
-  `make web-embed` checks this.
+  upstream credit and license. The credit names the firmware's license, as the
+  firmware folder's `LICENSE.md` states it, not the MIT license of the core
+  rewrite or the glue. A latch control may name its off and on states in
+  `choices`. A control may carry a `page` (a setting index and value) so that
+  paged knobs share one hole (`web/src/lib/pages.js`). An input may set
+  `defaultSource`, the bench source it starts with (for example `"clock"` on a
+  sequencer's clock jack); an input without one starts Off. The glue copies
+  Rack's I/O helpers from the `wm::` stand-ins in `web_module.h` (`clamp`,
+  `SchmittTrigger`, `BooleanTrigger`, `PulseGenerator`, `SmoothLight`). The
+  page reads only the JSON, so it has no module-specific code. Every output
+  gets a scope trace; the reader hears audio outputs, and hears a CV or gate
+  output through the bench's monitor tone (`web/src/lib/monitor.js`). See
+  `docs/adr/0001-*.md` and the web section of `rack-plugins/PORTING.md`.
+  `WebModuleBench.vue` is one web module on its bench, and
+  `WebModulePicker.vue` puts a module picker around it (the `?module=` query
+  string selects the module). The development page (`App.vue`) and the embed
+  build (`vite.embed.config.js`) both show the picker; the embed is the
+  madelyn.sh page `/tools/web-modules/`. Every rule in the embed stylesheet
+  must stay under `.maddie-web-module`; `make web-embed` checks this.
 - `dist/` — gitignored build output (`dist/<firmware>/`).
 - `.github/workflows/` — `ci.yml` (change detection → builds only what
   changed), `_rack.yml` / `_firmware.yml` / `_web.yml` (reusable builders),
