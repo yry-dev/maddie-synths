@@ -3,21 +3,24 @@
 // Tap-tempo master clock — the shared timing engine of the TapTempo module.
 //
 // Used by:
-//   - firmwares/mod1-tap-tempo/mod1-tap-tempo.ino  (millis() taps -> digitalWrite outs)
-//   - rack-plugins/src/TapTempo.cpp                      (button/clock taps -> PulseGenerators)
+//   - firmwares/hagiwo-mod1/mod1-tap-tempo/mod1-tap-tempo.ino  (millis() taps -> digitalWrite outs)
+//   - rack-plugins/src/mod1-tap-tempo.cpp  (button/clock taps -> PulseGenerators)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK. float only,
 // header-only, no heap, AVR-friendly (~tiny RAM footprint).
 //
 // UNITS: everything is in SECONDS and Hz. The engine is dt-driven: process(dt)
-// advances an internal clock and one phase per output (phase is in *cycles*,
+// advances the time since the last tap and one phase per output (phase is in *cycles*,
 // wrapping at 1.0) and reports a rising trigger edge whenever an output should
 // fire. Identical tempo behaviour at any sample / loop rate.
 //
 // The original Mod1 firmware measured tap spacing with millis() and scheduled
 // each output by comparing absolute millisecond timestamps. Here that becomes:
-//   - taps stamp an internal seconds clock (advanced by dt), so consistent
-//     loop/sample latency cancels out of the interval differences,
+//   - the core counts the seconds since the last tap (advanced by dt) and
+//     keeps the last three tap intervals, so consistent loop/sample latency
+//     cancels out. No time value grows without limit: a float sum of dt that
+//     runs for minutes loses precision (at 48 kHz it ran 46% fast after
+//     256 s and stopped after 512 s), so the core never keeps one,
 //   - the tempo is the average of the last three tap intervals (as the firmware
 //     averaged its last three press intervals),
 //   - the 4x and multiply outputs are locked sub-divisions of the master phase
@@ -27,8 +30,9 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod1-tap-tempo/mod1-tap-tempo.ino, HAGIWO's
-// CC0 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from
+// firmwares/hagiwo-mod1/mod1-tap-tempo/mod1-tap-tempo.ino, HAGIWO's CC0 1.0
+// firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 
@@ -89,11 +93,14 @@ struct TapTempoCore {
   static constexpr float kLedOnSec = 0.010f;
   // Number of fixed sub-pulses on F1 per master period (firmware fires 4).
   static constexpr uint8_t kMainPulsesPerBeat = 4;
+  // The count of seconds since the last tap stops here, so it stays a small
+  // float. A gap this long is not a tempo anyone taps.
+  static constexpr float kMaxTapGapSec = 60.0f;
 
   // --- Tap capture ---
-  float tapTimes[4] = {0.0f, 0.0f, 0.0f, 0.0f};  // last 4 tap stamps (sec)
-  uint8_t tapCount = 0;                            // saturating 0..4
-  float nowSec = 0.0f;                             // internal clock (sec)
+  float tapIntervals[3] = {0.0f, 0.0f, 0.0f};  // last 3 tap intervals (sec)
+  uint8_t tapCount = 0;                        // saturating 0..4
+  float sinceTapSec = 0.0f;                    // seconds since the last tap
 
   // --- Tempo ---
   float periodSec = kDefaultPeriodSec;  // master 1x period (sec)
@@ -105,33 +112,30 @@ struct TapTempoCore {
 
   // Restore the firmware's power-on state.
   void reset() {
-    for (int i = 0; i < 4; i++) tapTimes[i] = 0.0f;
+    for (int i = 0; i < 3; i++) tapIntervals[i] = 0.0f;
     tapCount = 0;
-    nowSec = 0.0f;
+    sinceTapSec = 0.0f;
     periodSec = kDefaultPeriodSec;
     masterPhase = 0.0f;
     divPhaseF3 = 0.0f;
     divPhaseF4 = 0.0f;
   }
 
-  // Register a tap (button press / external clock rising edge) at the current
-  // internal time. Shifts a 4-deep tap-time history and, once four taps are in,
-  // sets the period to the average of the last three intervals (guarded to a
-  // sane minimum), then re-syncs the master + expansion phases so the next
-  // downbeat starts fresh -- exactly the firmware's recordPressTime +
-  // calculateClockInterval.
+  // Register a tap (button press / external clock rising edge). Shifts the
+  // interval since the previous tap into a 3-deep history and, once four taps
+  // are in, sets the period to the average of the last three intervals
+  // (guarded to a sane minimum), then re-syncs the master + expansion phases
+  // so the next downbeat starts fresh -- exactly the firmware's
+  // recordPressTime + calculateClockInterval.
   void tap() {
-    tapTimes[0] = tapTimes[1];
-    tapTimes[1] = tapTimes[2];
-    tapTimes[2] = tapTimes[3];
-    tapTimes[3] = nowSec;
+    tapIntervals[0] = tapIntervals[1];
+    tapIntervals[1] = tapIntervals[2];
+    tapIntervals[2] = sinceTapSec;
+    sinceTapSec = 0.0f;
     if (tapCount < 4) tapCount++;
     if (tapCount < 4) return;
 
-    const float i1 = tapTimes[1] - tapTimes[0];
-    const float i2 = tapTimes[2] - tapTimes[1];
-    const float i3 = tapTimes[3] - tapTimes[2];
-    float avg = (i1 + i2 + i3) / 3.0f;
+    float avg = (tapIntervals[0] + tapIntervals[1] + tapIntervals[2]) / 3.0f;
     if (avg < (kLedOnSec + 0.001f)) avg = kLedOnSec + 0.010f;  // firmware guard
 
     periodSec = avg;
@@ -146,7 +150,8 @@ struct TapTempoCore {
   // potF2/potF3/potF4 are the three division pots (0..1): F2 multiplies the
   // tempo (faster), F3 and F4 divide it (slower / period expansion).
   TapTempoEdges process(float dt, bool tapEdge, float potF2, float potF3, float potF4) {
-    nowSec += dt;
+    sinceTapSec += dt;
+    if (sinceTapSec > kMaxTapGapSec) sinceTapSec = kMaxTapGapSec;
     if (tapEdge) tap();
 
     TapTempoEdges e = {false, false, false, false, false};
