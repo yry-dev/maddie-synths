@@ -154,7 +154,11 @@ with a package manager (pnpm) and a test framework (Vitest).
   the controls, settings, jacks and LEDs with the Rack widget's `mm2px` hole
   centers, each output's kind (`audio`, `cv`, `gate`) and volt range, and the
   upstream credit and license. A latch control may name its off and on
-  states in `choices`. The page reads only the JSON, so it has no
+  states in `choices`. An input may set `defaultSource`, the bench source it
+  starts with (for example `"clock"` on a sequencer's clock jack); an input
+  without one starts Off. The glue copies Rack's I/O helpers from the
+  `wm::` stand-ins in `web_module.h` (`SchmittTrigger`, `BooleanTrigger`,
+  `PulseGenerator`). The page reads only the JSON, so it has no
   module-specific code. Every output gets a scope trace; the reader hears
   audio outputs, and hears a CV or gate output through the bench's monitor
   tone (`web/src/lib/monitor.js`). See `docs/adr/0001-*.md` and

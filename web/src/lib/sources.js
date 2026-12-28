@@ -60,6 +60,14 @@ export function sourceKindsFor(jackKind) {
   return Object.keys(SOURCE_KINDS).filter((k) => !SOURCE_KINDS[k].voctOnly || jackKind === 'voct')
 }
 
+// The source kind that an input jack starts with on a new bench: the jack's
+// `defaultSource` from the module's JSON file, if the bench offers that kind
+// for the jack's kind; else 'off'.
+export function initialSourceKind(jack) {
+  const kind = jack?.defaultSource
+  return typeof kind === 'string' && sourceKindsFor(jack.kind).includes(kind) ? kind : 'off'
+}
+
 export function defaultParams(kind) {
   const params = {}
   for (const p of SOURCE_KINDS[kind].params) params[p.key] = p.default

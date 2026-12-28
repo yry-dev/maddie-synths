@@ -13,7 +13,7 @@ import { benchUnsupported, startBench } from '../bench-node.js'
 import { controlText, sentValue, validLatchChoices } from '../lib/controls.js'
 import { defaultMonitor, monitorChoices } from '../lib/monitor.js'
 import { traceRange } from '../lib/scope.js'
-import { createSource } from '../lib/sources.js'
+import { defaultParams, initialSourceKind } from '../lib/sources.js'
 
 const props = defineProps({
   desc: { type: Object, required: true },
@@ -22,11 +22,17 @@ const props = defineProps({
 })
 
 function defaultState(d) {
-  const off = createSource('off')
   return {
     controls: Object.fromEntries(d.controls.map((c) => [c.index, c.type === 'button' ? 0 : c.default])),
     settings: Object.fromEntries(d.settings.map((s) => [s.index, s.default])),
-    sources: Object.fromEntries(d.inputs.map((j) => [j.index, { kind: off.kind, params: off.params }])),
+    // Each input starts on its JSON `defaultSource`, with that source's
+    // default parameters, or Off.
+    sources: Object.fromEntries(
+      d.inputs.map((j) => {
+        const kind = initialSourceKind(j)
+        return [j.index, { kind, params: defaultParams(kind) }]
+      }),
+    ),
     bpm: 120,
     volume: 0.3,
     // The output jack index that the monitor tone plays, or null for off.
