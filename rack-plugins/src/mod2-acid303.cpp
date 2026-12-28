@@ -65,12 +65,8 @@ struct Acid303 : Mod2Module {
 	sc::Acid303Core voice;
 	dsp::SchmittTrigger clockTrigger;
 
-	// Single-button gesture decoder (mirrors the firmware's handleButton timing).
-	float tSec = 0.f;          // monotonic seconds for button timing
-	bool btnWasDown = false;
-	float btnDownT = 0.f;
-	float lastClickT = -1.f;
-	int clickCount = 0;
+	// Single-button gesture decoder, shared with the firmware.
+	sc::Acid303Button button;
 
 	Acid303() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -104,41 +100,10 @@ struct Acid303 : Mod2Module {
 		voice.reset();
 	}
 
-	// Decode the single push button into the firmware's three gestures:
-	// short press = next scale, double-click = next waveform, long hold = regen.
-	void handleButton(float dt) {
-		tSec += dt;
-		bool down = params[BUTTON_PARAM].getValue() > 0.5f;
-
-		if (down && !btnWasDown) {
-			btnDownT = tSec;
-			btnWasDown = true;
-		} else if (!down && btnWasDown) {
-			float held = tSec - btnDownT;
-			btnWasDown = false;
-			if (held > 0.520f) {
-				voice.regen();
-				clickCount = 0;
-				return;
-			}
-			if (lastClickT >= 0.f && (tSec - lastClickT) < 0.350f) clickCount++;
-			else clickCount = 1;
-			lastClickT = tSec;
-			if (clickCount == 2) {
-				voice.cycleWave();
-				clickCount = 0;
-			}
-		}
-
-		// A lone click that never became a double-click selects the next scale.
-		if (clickCount == 1 && lastClickT >= 0.f && (tSec - lastClickT) > 0.380f) {
-			voice.cycleScale();
-			clickCount = 0;
-		}
-	}
-
 	void process(const ProcessArgs& args) override {
-		handleButton(args.sampleTime);
+		// Short press = next scale, double click = next waveform, long hold =
+		// regenerate (sc::Acid303Button, the firmware's handleButton).
+		button.update(args.sampleTime, params[BUTTON_PARAM].getValue() > 0.5f, voice);
 
 		// Controls
 		voice.setTuring(params[TURING_PARAM].getValue());

@@ -62,9 +62,10 @@ jobs:
           echo "--- changed files ---"; echo "$changed"; echo "---------------------"
 
           # Rack plugin: rack sources, the manifest, the shared class folder the
-          # plugin includes, or the rack build workflows.
+          # plugin includes, the rack build workflows, the licence files and
+          # helpers that make the package's LICENSES/ folder, or the timer test.
           rack=false
-          if echo "$changed" | grep -qE '^(rack-plugins/|plugin\.json$|firmwares/shared/SynthCore/|\.github/(workflows/(_rack|ci)\.yml|mi-libs\.env)$)'; then
+          if echo "$changed" | grep -qE '^(rack-plugins/|plugin\.json$|firmwares/shared/SynthCore/|LICENSES/|firmwares/.*/LICENSE\.md$|scripts/(_rack_notices\.py|check-rack-dist\.sh|_check_timers\.cpp)$|\.github/(workflows/(_rack|ci)\.yml|mi-libs\.env)$)'; then
             rack=true
           fi
           echo "rack=$rack" >> "$GITHUB_OUTPUT"

@@ -10,6 +10,7 @@
 //     TURING length/probability mapping, scales and waveforms), and
 //   - the monophonic voice (band-limited-ish oscillator bank, decay + bite
 //     envelopes, gate envelope, portamento/slide and an output one-pole).
+// A second struct, Acid303Button, decodes the push-button gestures.
 //
 // The firmware runs its audio ISR at a fixed 31250 Hz and its sequencer off
 // millis()/micros(). Here everything is driven by a caller-supplied `dt`
@@ -430,6 +431,77 @@ struct Acid303Core {
 
     float amp = ampVal * 0.65f * gateVal;
     return clampf(y * amp, -1.0f, 1.0f);
+  }
+};
+
+// ── Push-button gestures ──────────────────────────────────────────────────────
+// The firmware's handleButton: a short press selects the next scale, a double
+// click selects the next waveform, and a hold longer than 520 ms regenerates
+// the pattern. The firmware timed these with millis(); here two counters hold
+// the seconds since the press and since the last click. Each counter resets on
+// its event and stops at kMaxSec, so it stays a small float. A float that adds
+// dt each sample without limit loses precision after some minutes (at 48 kHz
+// it runs 46% fast after 256 s and stops after 512 s).
+enum Acid303Gesture : uint8_t {
+  kAcid303None = 0,
+  kAcid303Scale,
+  kAcid303Wave,
+  kAcid303Regen,
+};
+
+struct Acid303Button {
+  // The firmware compared whole milliseconds: held > 520, gap < 350, gap > 380.
+  // The firmware sketch adds dt in whole milliseconds, and a float sum of them
+  // lands a little above or below the whole value (350 steps of 0.001f sum to
+  // 0.349999). Each limit therefore sits half a millisecond past the
+  // firmware's value, so an exact 520, 350 or 380 ms falls on the same side
+  // as in the old integer code.
+  static constexpr float kHoldSec = 0.5205f;    // release after this = regenerate
+  static constexpr float kDoubleSec = 0.3495f;  // second click inside this = wave
+  static constexpr float kLoneSec = 0.3805f;    // lone click after this = scale
+  // Both counters stop here. It is longer than every limit above.
+  static constexpr float kMaxSec = 1.0f;
+
+  bool wasDown = false;
+  uint8_t clickCount = 0;
+  float heldSec = 0.0f;           // seconds since the button went down
+  float sinceClickSec = kMaxSec;  // seconds since the last click ended
+
+  // Advance by `dt` seconds with the current button level. Apply the gesture to
+  // `voice` and return it (kAcid303None when there is no gesture this step).
+  uint8_t update(float dt, bool down, Acid303Core& voice) {
+    heldSec += dt;
+    if (heldSec > kMaxSec) heldSec = kMaxSec;
+    sinceClickSec += dt;
+    if (sinceClickSec > kMaxSec) sinceClickSec = kMaxSec;
+
+    if (down && !wasDown) {
+      heldSec = 0.0f;
+      wasDown = true;
+    } else if (!down && wasDown) {
+      wasDown = false;
+      if (heldSec > kHoldSec) {
+        voice.regen();
+        clickCount = 0;
+        return kAcid303Regen;
+      }
+      if (sinceClickSec < kDoubleSec) clickCount++;
+      else clickCount = 1;
+      sinceClickSec = 0.0f;
+      if (clickCount == 2) {
+        voice.cycleWave();
+        clickCount = 0;
+        return kAcid303Wave;
+      }
+    }
+
+    // A lone click that never became a double click selects the next scale.
+    if (clickCount == 1 && sinceClickSec > kLoneSec) {
+      voice.cycleScale();
+      clickCount = 0;
+      return kAcid303Scale;
+    }
+    return kAcid303None;
   }
 };
 

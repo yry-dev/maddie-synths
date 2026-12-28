@@ -22,7 +22,7 @@ FIRMWARES := $(filter-out shared,$(notdir $(FIRMWARE_DIRS)))
 fwdir = $(filter %/$1,$(FIRMWARE_DIRS))
 
 .PHONY: all everything dist clean clean-all list board-list upload upload-help \
-        isp-help rack rack-dist rack-install rack-clean $(FIRMWARES)
+        isp-help rack rack-dist rack-dist-check rack-install rack-clean $(FIRMWARES)
 
 all: dist
 
@@ -182,6 +182,12 @@ rack:
 
 rack-dist:
 	$(MAKE) -C $(RACK_PLUGIN_DIR) dist $(if $(RACK_DIR),RACK_DIR=$(RACK_DIR))
+
+# Check that the built package carries LICENSE.md and LICENSES/ (the Apache
+# 2.0 text and the upstream notices). Add MI=1 when the build compiled the
+# Mutable Instruments libraries.
+rack-dist-check:
+	sh scripts/check-rack-dist.sh $(if $(MI),--mi)
 
 rack-install:
 	$(MAKE) -C $(RACK_PLUGIN_DIR) install $(if $(RACK_DIR),RACK_DIR=$(RACK_DIR))

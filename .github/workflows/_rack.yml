@@ -108,6 +108,15 @@ jobs:
         if: runner.os == 'Linux'
         run: sudo apt-get update && sudo apt-get install -y build-essential libgl-dev libglu1-mesa-dev zstd jq unzip curl
 
+      # The core timer test (issue #51). CI does not run scripts/check-vcv.fish,
+      # so this step runs its section 8 with the same compile command.
+      - name: Core timer test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          set -euo pipefail
+          c++ -std=c++11 -O2 -Wall -I firmwares/shared/SynthCore/src scripts/_check_timers.cpp -o "$RUNNER_TEMP/check_timers"
+          "$RUNNER_TEMP/check_timers"
+
       - name: Install build tools (macOS)
         if: runner.os == 'macOS'
         run: brew install zstd jq || true
@@ -149,6 +158,12 @@ jobs:
       - name: Build plugin
         run: make rack-dist RACK_DIR="$PWD/Rack-SDK" MI_LIB_DIR="$PWD/mi-libs"
 
+      # Fail if the package lacks LICENSE.md, the Apache 2.0 text, or an
+      # upstream notice. This build compiles the Mutable Instruments code, so
+      # its notice must be there too.
+      - name: Check package licences
+        run: sh scripts/check-rack-dist.sh --mi
+
       - name: Upload plugin artifact
         uses: actions/upload-artifact@v4
         with:
@@ -169,6 +184,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
+      # `make dist` runs `python3 scripts/_rack_notices.py`. The msys package
+      # "python" installs /usr/bin/python3.exe, and /usr/bin is on the PATH of
+      # the MINGW64 shell.
       - name: Install build tools (MSYS2)
         uses: msys2/setup-msys2@v2
         with:
@@ -182,6 +200,7 @@ jobs:
             tar
             zstd
             jq
+            python
             mingw-w64-x86_64-gcc
 
       - name: Stamp plugin version
@@ -216,6 +235,12 @@ jobs:
 
       - name: Build plugin
         run: make rack-dist RACK_DIR="$PWD/Rack-SDK" MI_LIB_DIR="$PWD/mi-libs"
+
+      # Fail if the package lacks LICENSE.md, the Apache 2.0 text, or an
+      # upstream notice. This build compiles the Mutable Instruments code, so
+      # its notice must be there too.
+      - name: Check package licences
+        run: sh scripts/check-rack-dist.sh --mi
 
       - name: Upload plugin artifact
         uses: actions/upload-artifact@v4

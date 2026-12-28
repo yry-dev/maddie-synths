@@ -41,7 +41,7 @@ endif
 # the user's environment and library search path. Static libraries are fine.
 LDFLAGS +=
 
-# WIP: Claude-generated maddie synths originals (no upstream Hagiwo/Rob Scape
+# WIP: original maddie synths firmwares (no upstream Hagiwo/Rob Scape
 # firmware) are excluded from the build until they've been reviewed/verified.
 # To re-enable one, remove its .cpp from WIP_SOURCES and uncomment it in
 # plugin.cpp/plugin.hpp + move its entry back to "modules" in ../plugin.json.
@@ -85,8 +85,24 @@ SOURCES += $(filter-out $(WIP_SOURCES),$(wildcard src/*.cpp))
 # Add files to the ZIP package when running `make dist`
 # The compiled plugin and "plugin.json" are automatically added.
 DISTRIBUTABLES += res
-DISTRIBUTABLES += $(wildcard LICENSE*)
+DISTRIBUTABLES += LICENSE.md
 DISTRIBUTABLES += $(wildcard presets)
+
+# The package also carries LICENSES/: the Apache 2.0 text and
+# UPSTREAM-NOTICES.md, the notices of the upstream code in this build (the
+# GRAINS, Robert Heel and rabid.audio firmwares, and the Mutable Instruments
+# libraries when this build compiles them). scripts/_rack_notices.py writes the
+# folder from SOURCES and each firmware's LICENSE.md before every `make dist`.
+# The folder is a build output (gitignored). scripts/check-rack-dist.sh checks
+# the built package.
+DISTRIBUTABLES += LICENSES
+NOTICES_MI_FLAG := $(if $(and $(filter src/mi-libs.cpp,$(SOURCES)),$(wildcard $(MI_LIB_DIR)/TIDES/src)),--mi-lib-dir $(MI_LIB_DIR))
+
+.PHONY: licenses
+licenses:
+	python3 ../scripts/_rack_notices.py .. LICENSES $(NOTICES_MI_FLAG) $(SOURCES)
+
+dist: licenses
 
 # Include the Rack plugin Makefile framework
 include $(RACK_DIR)/plugin.mk

@@ -56,6 +56,8 @@ rack-plugins/plugin.dll
 # plugin.json is canonical at the repo root; rack-plugins/plugin.json is a
 # build-time copy synced in by rack-plugins/Makefile.
 rack-plugins/plugin.json
+# rack-plugins/LICENSES/ is written by scripts/_rack_notices.py at `make dist`.
+rack-plugins/LICENSES/
 
 # Web modules: dependencies, the built page, the embed build, and the wasm
 # files and panel SVGs that `make web-wasm` generates into web/public/.
