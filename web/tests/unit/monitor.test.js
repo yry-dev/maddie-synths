@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  GATE_HOLD_SECONDS,
   MONITOR_BASE_HZ,
   MONITOR_LEVEL,
   MONITOR_MAX_HZ,
@@ -38,6 +39,12 @@ function risingZeroCrossings(samples) {
   let n = 0
   for (let i = 1; i < samples.length; i++) if (samples[i - 1] < 0 && samples[i] >= 0) n++
   return n
+}
+
+function worstDiff(a, b) {
+  let worst = 0
+  for (let i = 0; i < a.length; i++) worst = Math.max(worst, Math.abs(a[i] - b[i]))
+  return worst
 }
 
 const peak = (xs) => xs.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
@@ -164,6 +171,74 @@ describe('MonitorTone', () => {
     const out = run(tone, 0.5, other, SR / 10)
     expect(tone.gateOpen).toBe(false)
     expect(peak(out.subarray(out.length - BLOCK))).toBeLessThan(0.01)
+  })
+
+  // A train of `ms`-long 10 V triggers, one every `every` samples from sample
+  // 0, as a function of the sample number.
+  const triggers = (ms, every) => (i) => (i % every < (ms * SR) / 1000 ? 10 : 0)
+
+  it('holds the tone after a short trigger, so 1, 2 and 5 ms triggers sound', () => {
+    for (const ms of [1, 2, 5]) {
+      const out = run(new MonitorTone(SR), triggers(ms, SR), GATE, SR / 10)
+      const hold = Math.round(GATE_HOLD_SECONDS * SR)
+      // Near full level by the end of the hold, then a fade with no click.
+      expect(peak(out.subarray(0, hold)), `${ms} ms`).toBeGreaterThan(0.8 * MONITOR_LEVEL)
+      expect(peak(out.subarray(hold + SR / 40, hold + SR / 20)), `${ms} ms`).toBeLessThan(0.01)
+      expect(largestStep(out), `${ms} ms`).toBeLessThan(0.02)
+    }
+  })
+
+  it('plays a gate longer than the hold exactly as before', () => {
+    // A tone with no hold is the tone before this change.
+    for (const ms of [12, 30, 100]) {
+      const gate = triggers(ms, SR / 5)
+      const plain = new MonitorTone(SR)
+      plain.holdMax = 0
+      const want = run(plain, gate, GATE, SR / 2)
+      expect(worstDiff(run(new MonitorTone(SR), gate, GATE, SR / 2), want), `${ms} ms`).toBe(0)
+    }
+  })
+
+  it('keeps a fast trigger train as separate notes: the hold is at most half the time between rises', () => {
+    // Tap Tempo x16 at 120 BPM: a 1 ms trigger every 31.25 ms.
+    const every = Math.round(0.03125 * SR)
+    const out = run(new MonitorTone(SR), triggers(1, every), GATE, SR / 2)
+    for (let k = 2; k < 14; k++) {
+      const note = out.subarray(k * every, (k + 1) * every)
+      expect(peak(note), `note ${k}`).toBeGreaterThan(0.8 * MONITOR_LEVEL)
+      expect(peak(note.subarray(every - BLOCK / 4)), `end of note ${k}`).toBeLessThan(0.15 * MONITOR_LEVEL)
+    }
+    // Rises 10 ms apart get a hold of 5 ms.
+    const tone = new MonitorTone(SR)
+    run(tone, triggers(1, SR / 100), GATE, SR / 100 + 1)
+    expect(tone.holdLeft).toBe(SR / 200)
+  })
+
+  it('keeps the 1 V and 0.1 V gate thresholds', () => {
+    const below = run(new MonitorTone(SR), (i) => (i < SR / 1000 ? 0.99 : 0), GATE, SR / 20)
+    expect(peak(below)).toBe(0)
+    const at = run(new MonitorTone(SR), (i) => (i < SR / 1000 ? 1 : 0), GATE, SR / 20)
+    expect(peak(at)).toBeGreaterThan(0.8 * MONITOR_LEVEL)
+  })
+
+  it('clears the hold when the monitor moves to another jack', () => {
+    const tone = new MonitorTone(SR)
+    run(tone, triggers(1, SR), GATE, BLOCK)
+    expect(tone.holdLeft).toBeGreaterThan(0)
+    // One block on the new jack: the old hold would still have 448 samples.
+    const first = run(tone, 0.5, { ...GATE, index: 4 }, BLOCK)
+    expect(tone.holdLeft).toBe(0)
+    expect(tone.gateOpen).toBe(false)
+    // The tone fades from the first sample on the new jack.
+    expect(Math.abs(first[BLOCK - 1])).toBeLessThan(0.6 * MONITOR_LEVEL)
+    const out = run(tone, 0.5, { ...GATE, index: 4 }, SR / 10)
+    expect(peak(out.subarray(out.length - BLOCK))).toBeLessThan(0.01)
+  })
+
+  it('never holds on a CV jack', () => {
+    const tone = new MonitorTone(SR)
+    run(tone, triggers(1, SR / 10), UNIPOLAR, SR / 5)
+    expect(tone.holdLeft).toBe(0)
   })
 
   it('makes no NaN from a NaN on its input', () => {

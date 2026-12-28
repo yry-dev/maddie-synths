@@ -101,6 +101,10 @@ struct SchmittTrigger {
 		else if (s == UNINITIALIZED && in <= low) s = LOW;
 		return false;
 	}
+
+	// True while the state is high. Like Rack's, an uninitialized trigger is
+	// not high.
+	bool isHigh() const { return s == HIGH; }
 };
 
 // Same behavior as Rack 2.6.4's dsp::BooleanTrigger: true once on each

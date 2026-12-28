@@ -1,0 +1,106 @@
+{
+  "slug": "mod1-random-lag",
+  "name": "Rnd + Lag",
+  "description": "A slow random walk on F4, and on F2 a lagged copy that trails behind it. It runs on its own: listen to the monitor tone drift, and turn up Rate and Chaos to make it wander faster.",
+  "panel": {
+    "svg": "mod1-random-lag.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Rate (step speed)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.3
+    },
+    {
+      "index": 1,
+      "name": "Bias (output offset)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Chaos (step size)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 3,
+      "name": "Gravity mode",
+      "type": "latch",
+      "x": 5.19,
+      "y": 78.57,
+      "default": 0,
+      "choices": ["Random walk", "Gravity"]
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Main walk",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Lag-amount CV",
+      "short": "F1",
+      "kind": "cv",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Chaos depth CV",
+      "short": "F3",
+      "kind": "cv",
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 1,
+      "name": "Main walk",
+      "short": "F4",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    },
+    {
+      "index": 0,
+      "name": "Lagged walk",
+      "short": "F2",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "credit": {
+    "text": "Random Walk + Lag by Robert Heel (rob-scape), from hgw-mod1-firmwares (mod1_randomwalk)",
+    "url": "https://github.com/rob-scape/hgw-mod1-firmwares",
+    "license": "MIT License",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  "glueLicense": "MIT"
+}

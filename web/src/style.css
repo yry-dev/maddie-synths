@@ -3,9 +3,14 @@
  * Tailwind, preflight included. The theme and the web module classes are in
  * app.css, where every class rule sits under the .maddie-web-module root
  * class, so a later embed build can use them on a page it does not own.
+ *
+ * source(none) turns off automatic source detection, which would scan the
+ * whole web/ folder (tests, tools, modules). The @source line names the page's
+ * own files as the only sources.
  */
 
-@import "tailwindcss";
+@import "tailwindcss" source(none);
+@source "./**/*.{vue,js}";
 @import "./app.css";
 
 @layer base {

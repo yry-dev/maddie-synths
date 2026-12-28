@@ -1,0 +1,99 @@
+{
+  "slug": "mod1-logic-pair",
+  "name": "Logic Pair",
+  "description": "Two gate inputs through one of six logic modes: AND, OR, XOR, compare, max/min or flip-flop. The bench clock feeds both inputs, so AND and OR follow it and XOR stays low. For two different signals, put a 5 V LFO on F2 and turn the B knob a third of the way up; then turn Mode.",
+  "panel": {
+    "svg": "mod1-logic-pair.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Logic mode (AND/NAND, OR/NOR, XOR/XNOR, compare, max/min, flip-flop)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 1,
+      "name": "Input A offset (summed with F1)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 2,
+      "name": "Input B offset (summed with F2)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Output A",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Gate/CV A",
+      "short": "F1",
+      "kind": "gate",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Gate/CV B",
+      "short": "F2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3,
+      "defaultSource": "clock"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Output A",
+      "short": "F3",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Output B",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Logic by HAGIWO, from the modulove MOD1 firmware collection",
+    "url": "https://github.com/modulove/MOD1/tree/main/Firmware",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}
