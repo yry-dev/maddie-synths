@@ -1,5 +1,13 @@
 import { describe, expect, it } from 'vitest'
-import { BLOCK, GATE_VOLTS, createSource, createTransport, parseNotes, sourceKindsFor } from '../../src/lib/sources.js'
+import {
+  BLOCK,
+  GATE_VOLTS,
+  createSource,
+  createTransport,
+  initialSourceKind,
+  parseNotes,
+  sourceKindsFor,
+} from '../../src/lib/sources.js'
 
 const SR = 48000
 
@@ -26,6 +34,24 @@ describe('sourceKindsFor', () => {
     expect(sourceKindsFor('voct')).toContain('sequence')
     expect(sourceKindsFor('trigger')).not.toContain('sequence')
     expect(sourceKindsFor('trigger')).toContain('clock')
+  })
+})
+
+describe('initialSourceKind', () => {
+  it('starts a jack on its defaultSource', () => {
+    expect(initialSourceKind({ kind: 'trigger', defaultSource: 'clock' })).toBe('clock')
+    expect(initialSourceKind({ kind: 'voct', defaultSource: 'sequence' })).toBe('sequence')
+  })
+
+  it('starts a jack with no defaultSource on Off', () => {
+    expect(initialSourceKind({ kind: 'trigger' })).toBe('off')
+  })
+
+  it('starts on Off when the bench does not offer that kind for the jack', () => {
+    // A note sequence makes sense only on a 1 V/oct jack.
+    expect(initialSourceKind({ kind: 'cv', defaultSource: 'sequence' })).toBe('off')
+    expect(initialSourceKind({ kind: 'trigger', defaultSource: 'drum machine' })).toBe('off')
+    expect(initialSourceKind({ kind: 'trigger', defaultSource: 3 })).toBe('off')
   })
 })
 

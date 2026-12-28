@@ -153,8 +153,14 @@ with a package manager (pnpm) and a test framework (Vitest).
   setting becomes a setting in that interface. `web/modules/<name>.json` lists
   the controls, settings, jacks and LEDs with the Rack widget's `mm2px` hole
   centers, each output's kind (`audio`, `cv`, `gate`) and volt range, and the
-  upstream credit and license. A latch control may name its off and on
-  states in `choices`. The page reads only the JSON, so it has no
+  upstream credit and license. The credit names the firmware's license, as
+  the firmware folder's `LICENSE.md` states it, not the MIT license of the
+  core rewrite or the glue. A latch control may name its off and on
+  states in `choices`. An input may set `defaultSource`, the bench source it
+  starts with (for example `"clock"` on a sequencer's clock jack); an input
+  without one starts Off. The glue copies Rack's I/O helpers from the
+  `wm::` stand-ins in `web_module.h` (`SchmittTrigger`, `BooleanTrigger`,
+  `PulseGenerator`). The page reads only the JSON, so it has no
   module-specific code. Every output gets a scope trace; the reader hears
   audio outputs, and hears a CV or gate output through the bench's monitor
   tone (`web/src/lib/monitor.js`). See `docs/adr/0001-*.md` and
@@ -193,8 +199,9 @@ When adding or changing a module, find the closest existing sibling and match it
    `rack-plugins/src/mod2-vco.cpp`); firmwares open with an ASCII panel diagram
    (see `firmwares/hagiwo-mod2/mod2-vco/mod2-vco.ino`). Keep this.
 4. Mod2 Rack modules extend `Mod2Module` (panel-style persistence) and use
-   `setMod2Panel`/`appendMod2PanelMenu`; knobs that mirror the hardware's
-   reverse-wired pots use `Reversed<>` (`rack-plugins/src/plugin.hpp`).
+   `setMod2Panel`/`appendMod2PanelMenu`. Knobs use the plain Rack widgets
+   (`RoundBlackKnob`): on the hardware, a pot turned clockwise raises its
+   value, as a Rack knob does.
 5. Comment density is deliberately high and explains *why* (hardware quirks,
    licensing, build constraints) — match it. Tabs in Rack C++ sources.
 

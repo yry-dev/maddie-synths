@@ -146,7 +146,7 @@ struct KickWidget : ModuleWidget {
 
 		const Vec pot[3] = {mm2px(Vec(10.03f, 21.70f)), mm2px(Vec(10.04f, 40.06f)), mm2px(Vec(10.04f, 58.42f))};
 		for (int i = 0; i < 3; i++) {
-			knobs[i] = createParamCentered<Reversed<RoundBlackKnob>>(pot[i], module, bank0[i]);
+			knobs[i] = createParamCentered<RoundBlackKnob>(pot[i], module, bank0[i]);
 			addParam(knobs[i]);
 		}
 		addParam(createParamCentered<VCVButton>(mm2px(Vec(5.19f, 78.57f)), module, Kick::MODE_PARAM));

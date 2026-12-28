@@ -62,7 +62,9 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
   and the bench treat all web modules alike.
 - `web/modules/<name>.json` describes the controls and jacks with the Rack
   widget's `mm2px(Vec(...))` hole centers, and carries the upstream credit and
-  license. A control is a `knob`, a `button` (momentary, like `VCVButton`) or a
+  license. The credit names the license of the firmware, as the firmware
+  folder's `LICENSE.md` and the sketch header state it, not the MIT license of
+  the core rewrite or the glue. The scaffold fills it in from that file. A control is a `knob`, a `button` (momentary, like `VCVButton`) or a
   `latch` (a toggle param, like `VCVLatch`). A latch may have `choices`: the
   names of its off and on states, in the order of the Rack switch's labels.
   The page shows the current name. Each output has a `kind` (`audio`,
@@ -70,7 +72,11 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
   `setVoltage()`. The page draws one scope trace per output over that range.
   The reader hears every audio output. A CV or gate output is heard only
   through the bench's monitor tone, which also takes its pitch span from the
-  output's `range`.
+  output's `range`. An input may have a `defaultSource`: the kind of bench
+  source it starts with, such as `"clock"`. It must be a kind that the bench
+  offers for the input's `kind`. Use it when the module is silent until a
+  reader patches that input, as Euclidean is without a clock. An input
+  without one starts Off.
 - MOD1 and MOD2 share one 4 HP panel with the same hole centers and the same
   widget sizes, so a new MOD1 or MOD2 web module needs only its JSON file and
   its glue file. The page has no code for one module or one platform.
@@ -104,6 +110,8 @@ Share nothing else between `rack-plugins/` and `web/`.
 |--------------------|---------------------------------------------------|
 | Read a pot         | `wm_set_control(i, v01)`, once per block          |
 | Trigger edge       | `wm::SchmittTrigger` (copies Rack 2.6.4's), per sample |
+| Button edge        | `wm::BooleanTrigger` (copies Rack 2.6.4's), per block |
+| Fixed-length pulse | `wm::PulseGenerator` (copies Rack 2.6.4's)        |
 | Audio / CV out     | `wm_output(i)` buffer, in volts                   |
 | LED                | `wm_light(i)`                                     |
 | Latch param        | `wm_set_control(i, 0 or 1)`; JSON type `latch`    |
