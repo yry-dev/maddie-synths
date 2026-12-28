@@ -121,6 +121,7 @@ Share nothing else between `rack-plugins/` and `web/`.
 | Read a pot         | `wm_set_control(i, v01)`, once per block          |
 | Clamp (`clamp()`)  | `wm::clamp` (copies Rack 2.6.4's; a NaN gives the top) |
 | Trigger edge       | `wm::SchmittTrigger` (copies Rack 2.6.4's), per sample |
+| Held gate level    | `wm::SchmittTrigger::isHigh()`, as Rack's          |
 | Button edge        | `wm::BooleanTrigger` (copies Rack 2.6.4's), per block |
 | Fixed-length pulse | `wm::PulseGenerator` (copies Rack 2.6.4's)        |
 | Smoothed LED       | `wm::SmoothLight` (copies Rack 2.6.4's `setBrightnessSmooth`), per sample |

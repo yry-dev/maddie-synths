@@ -1,0 +1,104 @@
+{
+  "slug": "mod1-trigger-burst",
+  "name": "Trig Burst",
+  "description": "Each trigger fires a burst of 1 to 16 triggers, spaced by a division of the internal clock or of a clock on F1. The bench clock on F2 starts a burst on each beat, and the button starts one by hand.",
+  "panel": {
+    "svg": "mod1-trigger-burst.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Burst count",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Clock division",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Internal BPM / ext clock select",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 3,
+      "name": "Manual burst",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Output",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "External clock",
+      "short": "F1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Trigger",
+      "short": "F2",
+      "kind": "trigger",
+      "defaultSource": "clock",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Burst-count CV",
+      "short": "F3",
+      "kind": "cv",
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Trigger/gate",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Trigger Burst by HAGIWO (the link goes to the author's blog)",
+    "url": "https://note.com/solder_state",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

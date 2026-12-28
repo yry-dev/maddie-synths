@@ -132,9 +132,24 @@ function risingZeroCrossings(samples) {
   return n
 }
 
+// Run `seconds` of silent blocks straight through wm_process, as fast as the
+// wasm can go: no sources and no copies. The engine's input buffers hold
+// whatever its last block left, so run one engine.process() with every
+// source off first.
+function runSilent(engine, seconds) {
+  const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+  for (let b = 0; b < blocks; b++) engine.wm.wm_process(BLOCK)
+}
+
 it('finds at least one web module description', () => {
   expect(modules.length).toBeGreaterThan(0)
 })
+
+// How long the free-run check below runs a module with no trigger or gate
+// input: 0.25 s, or longer for a module that moves slowly on purpose. Tap
+// Tempo's divide outputs first fire at 0.5 s, and Rnd + Lag's lagged output
+// trails a slow walk.
+const FREE_RUN_SECONDS = { 'mod1-tap-tempo': 2, 'mod1-random-lag': 2 }
 
 describe.each(modules)('$slug wasm', (desc) => {
   let wm
@@ -200,7 +215,7 @@ describe.each(modules)('$slug wasm', (desc) => {
   if (!hasTriggerInput) {
     it('moves every output with every source off', async () => {
       const { engine } = await load(desc)
-      const { outs } = renderAll(engine, 0.25)
+      const { outs } = renderAll(engine, FREE_RUN_SECONDS[desc.slug] ?? 0.25)
       expectInRange(outs)
       desc.outputs.forEach((jack, j) => expect(span(outs[j]), jack.short).toBeGreaterThan(0.1))
     })
@@ -553,6 +568,21 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-butterfly'))('mod1-butterfly
 // each result with f(), so they follow the wasm closely.
 const f = Math.fround
 const TWO_PI = f(6.28318530717958647692)
+
+// envPotDivisor (sc_math.h): the 33-point table and its log interpolation,
+// shared by the EG and Dual AD cores.
+const ENV_DIV = [
+  1024, 875, 748, 639, 545, 466, 397, 339, 289, 246, 210, 179, 152, 129, 110, 93, 79, 67, 56, 47, 40, 33, 27, 23, 18,
+  15, 12, 9, 7, 5, 4, 2, 1,
+]
+function envPotDivisor(pot) {
+  const x = f(Math.min(1, Math.max(0, f(pot))) * 32)
+  const j = Math.min(31, Math.trunc(x))
+  const fr = f(x - j)
+  const lo = f(Math.log(ENV_DIV[j]))
+  const hi = f(Math.log(ENV_DIV[j + 1]))
+  return f(Math.exp(f(lo + f(f(hi - lo) * fr))))
+}
 
 describe.runIf(modules.some((m) => m.slug === 'mod1-lfo'))('mod1-lfo behavior', () => {
   const desc = modules.find((m) => m.slug === 'mod1-lfo')
@@ -979,19 +1009,6 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-eg'))('mod1-eg behavior', ()
     return renderJacks(engine, seconds).outs
   }
 
-  // envPotDivisor (sc_math.h): the 33-point table and its log interpolation.
-  const ENV_DIV = [
-    1024, 875, 748, 639, 545, 466, 397, 339, 289, 246, 210, 179, 152, 129, 110, 93, 79, 67, 56, 47, 40, 33, 27, 23, 18,
-    15, 12, 9, 7, 5, 4, 2, 1,
-  ]
-  function envPotDivisor(pot) {
-    const x = f(Math.min(1, Math.max(0, f(pot))) * 32)
-    const j = Math.min(31, Math.trunc(x))
-    const fr = f(x - j)
-    const lo = f(Math.log(ENV_DIV[j]))
-    const hi = f(Math.log(ENV_DIV[j + 1]))
-    return f(Math.exp(f(lo + f(f(hi - lo) * fr))))
-  }
   // Attack or release time in seconds for a time knob: 1 / rate.
   const segmentSeconds = (pot) => 1024 / (25 * envPotDivisor(pot))
 
@@ -3103,4 +3120,2014 @@ describe('MOD2 drums with a NaN on a knob', () => {
       expect(worstDiff(await run(c.index), base), c.name).toBe(0)
     }
   })
+})
+
+// xorshift32 from a seed, as the glue files' stand-ins for Rack's
+// random::uniform() and random::u32() step it. Each call returns the next
+// 32-bit state.
+function xorshift32(seed) {
+  let s = seed >>> 0
+  return () => {
+    s = (s ^ (s << 13)) >>> 0
+    s = (s ^ (s >>> 17)) >>> 0
+    s = (s ^ (s << 5)) >>> 0
+    return s
+  }
+}
+
+// The seed of the glue files' xorshift stand-ins (mod1-euclidean,
+// mod1-dual-ad-env, mod1-terrain-lfo).
+const GLUE_SEED = 0x2545f491
+
+// Runs of samples above 0 V in a signal, as [start, end) pairs.
+function activeRuns(xs) {
+  const runs = []
+  let start = -1
+  for (let i = 0; i < xs.length; i++) {
+    if (xs[i] > 0 && start < 0) start = i
+    if (xs[i] <= 0 && start >= 0) {
+      runs.push([start, i])
+      start = -1
+    }
+  }
+  if (start >= 0) runs.push([start, xs.length])
+  return runs
+}
+
+// Press a panel button: the bench holds a press for one block.
+function press(engine, index) {
+  engine.setControl(index, 1)
+  engine.setControl(index, 0)
+}
+
+describe.runIf(modules.some((m) => m.slug === 'mod1-dual-ad-env'))('mod1-dual-ad-env behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod1-dual-ad-env')
+  const [ATTACK, RELEASE, VARY, TRIG1] = [0, 1, 2, 3]
+  const [F1, F3] = [0, 1]
+  // Output positions in the JSON list. Envelope 2 comes first: the bench
+  // clock on F3 drives it, so the bench monitors it by default.
+  const [ENV2, ENV1] = [0, 1]
+
+  async function dual({ attack = 0.1, release = 0.3, vary = 0, sources = [], seconds = 1, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(ATTACK, attack)
+    engine.setControl(RELEASE, release)
+    engine.setControl(VARY, vary)
+    sources.forEach((s, i) => s && engine.setSource(i, s[0], s[1]))
+    return { engine, ...renderJacks(engine, seconds) }
+  }
+
+  // Segment time in seconds for a time knob: sc::adEnvMapTime, 40.96 / D.
+  const segmentSeconds = (pot) => f(f(40.96) / envPotDivisor(pot))
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod1-dual-ad-env.cpp) with the core's adEnvMapTime, adEnvVarScale,
+  // adEnvApplyVariation and DualADEnvCore (DualADEnvCore.h). Rack draws the
+  // variation from random::uniform(); the copy draws from the web module's
+  // documented stand-in (xorshift32 with the glue's fixed seed, 24 bits), so
+  // it can follow the variation too. `presses` holds the samples where the
+  // Trigger Env 1 button acts. It returns the F4 and F2 volts per sample, in
+  // the JSON order.
+  function rackReference({ attack, release, vary, ins, presses = [], sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const next = xorshift32(GLUE_SEED)
+    const uniform = () => f((next() >>> 8) * (1 / 16777216))
+    const core = () => ({ state: 0, phase: 0, start: 0, out: 0, atk: f(0.1), rel: f(0.5) })
+    const trigger = (e, atk, rel) => {
+      e.atk = atk > 0 ? atk : f(0.001)
+      e.rel = rel > 0 ? rel : f(0.001)
+      e.start = e.state === 2 ? e.out : 0
+      e.state = 1
+      e.phase = 0
+    }
+    const advance = (e) => {
+      if (e.state === 1) {
+        const t = f(1 - f(Math.exp(f(f(-4.16) * e.phase))))
+        e.out = f(e.start + f(f(1 - e.start) * t))
+        e.phase = f(e.phase + f(dt / e.atk))
+        if (e.phase >= 1) {
+          e.out = 1
+          e.phase = 0
+          e.state = 2
+        }
+      } else if (e.state === 2) {
+        e.out = f(Math.exp(f(f(-4.16) * e.phase)))
+        e.phase = f(e.phase + f(dt / e.rel))
+        if (e.phase >= 1) {
+          e.out = 0
+          e.phase = 0
+          e.state = 0
+        }
+      }
+      return e.out
+    }
+    const varScale = (pot) => f(f(f(1 - Math.min(1, Math.max(0, pot))) * f(0.6)) + f(0.2))
+    const applyVariation = (base, dev, amount) => f(base * f(1 + f(dev * amount)))
+    const baseAtk = segmentSeconds(attack)
+    const baseRel = segmentSeconds(release)
+    const atkVar = f(f(vary) * varScale(f(attack)))
+    const relVar = f(f(vary) * varScale(f(release)))
+    const fire = (e) => {
+      const devAtk = f(f(uniform() * 2) - 1)
+      const devRel = f(f(uniform() * 2) - 1)
+      trigger(e, applyVariation(baseAtk, devAtk, atkVar), applyVariation(baseRel, devRel, relVar))
+    }
+    const env1 = core()
+    const env2 = core()
+    const trig1 = rackSchmitt()
+    const trig2 = rackSchmitt()
+    const n = ins[F1].length
+    const outs = [new Float64Array(n), new Float64Array(n)]
+    for (let s = 0; s < n; s++) {
+      if (trig1(ins[F1][s]) || presses.includes(s)) fire(env1)
+      if (trig2(ins[F3][s])) fire(env2)
+      outs[ENV1][s] = f(advance(env1) * 10)
+      outs[ENV2][s] = f(advance(env2) * 10)
+    }
+    return outs
+  }
+
+  it('describes two 0..10 V envelopes and two trigger inputs, with the clock on F3', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([
+      ['F4', 'cv', [0, 10]],
+      ['F2', 'cv', [0, 10]],
+    ])
+    expect(desc.inputs.map((j) => [j.short, j.kind])).toEqual([
+      ['F1', 'trigger'],
+      ['F3', 'trigger'],
+    ])
+    // Envelope 1 has the panel button, so F1 starts Off. Envelope 2 has only
+    // its jack, so a new bench starts F3 on the clock.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'clock'])
+    expect(desc.controls[TRIG1].type).toBe('button')
+    expect(defaultMonitor(desc.outputs)).toBe(desc.outputs[ENV2].index)
+  })
+
+  it('rests at 0 V until a trigger comes', async () => {
+    const { outs } = await dual({ seconds: 1 })
+    for (const out of outs) expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      // Clocks on both inputs retrigger in the middle of the release.
+      { attack: 0.3, release: 0.4, vary: 0, sources: [['clock'], ['clock', { width: 20 }]] },
+      // Full variation, and a square LFO on F3 at its own rate.
+      { attack: 0.1, release: 0.3, vary: 1, sources: [['clock'], ['lfo', { rate: 3, level: 5, shape: 3 }]] },
+      // Both knobs at 0: about 40 ms segments.
+      {
+        attack: 0,
+        release: 0,
+        vary: 0.5,
+        sources: [
+          ['clock', { width: 1 }],
+          ['clock', { width: 1 }],
+        ],
+      },
+      // Knob values between table points.
+      { attack: 0.53, release: 0.61, vary: 0.5, sources: [null, ['clock']] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { outs, ins } = await dual({ ...c, sampleRate, seconds: 4 })
+        const ref = rackReference({ ...c, ins, sampleRate })
+        for (const j of [ENV1, ENV2]) {
+          expect(worstDiff(outs[j], ref[j]), `${sampleRate} Hz, output ${j}, ${JSON.stringify(c)}`).toBeLessThan(1e-3)
+        }
+        expect(span(outs[ENV2])).toBeGreaterThan(4)
+      }
+    }
+  })
+
+  it('follows a JS copy of the Rack module through button presses', async () => {
+    const { engine } = await load(desc)
+    engine.setControl(VARY, 1)
+    const presses = []
+    const outs = [[], []]
+    const ins = [[], []]
+    for (let b = 0; b < 1000; b++) {
+      if (b % 200 === 5) {
+        press(engine, TRIG1)
+        presses.push(b * BLOCK)
+      }
+      const jacks = engine.process()
+      jacks.forEach(({ buf }, j) => outs[j].push(...buf))
+      engine.inputs.forEach(({ buf }, j) => ins[j].push(...buf))
+    }
+    const ref = rackReference({ attack: 0.1, release: 0.3, vary: 1, ins, presses, sampleRate: SR })
+    expect(worstDiff(outs[ENV1], ref[ENV1])).toBeLessThan(1e-3)
+    expect(activeRuns(outs[ENV1]).length).toBe(presses.length)
+  })
+
+  it('starts envelope 1 on the button or F1, and envelope 2 only on F3', async () => {
+    const byButton = await dual({ seconds: 0.01 })
+    press(byButton.engine, TRIG1)
+    let outs = renderJacks(byButton.engine, 0.3).outs
+    expect(Math.max(...outs[ENV1])).toBe(10)
+    expect(Math.max(...outs[ENV2])).toBe(0)
+
+    const byF1 = await dual({ sources: [['trigger']], seconds: 0.01 })
+    byF1.engine.fire(F1)
+    outs = renderJacks(byF1.engine, 0.3).outs
+    expect(Math.max(...outs[ENV1])).toBe(10)
+    expect(Math.max(...outs[ENV2])).toBe(0)
+
+    const byF3 = await dual({ sources: [null, ['trigger']], seconds: 0.01 })
+    byF3.engine.fire(F3)
+    outs = renderJacks(byF3.engine, 0.3).outs
+    expect(Math.max(...outs[ENV1])).toBe(0)
+    expect(Math.max(...outs[ENV2])).toBe(10)
+  })
+
+  it('takes the attack and release times from the knobs, at 48000 and 44100 Hz', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      for (const [attack, release] of [
+        [0.25, 0.5],
+        [0.5, 0.25],
+        [0, 0],
+      ]) {
+        const { engine } = await dual({ attack, release, sampleRate, seconds: 0.01 })
+        press(engine, TRIG1)
+        const out = renderJacks(engine, 2.5).outs[ENV1]
+        const [[start, end]] = activeRuns(out)
+        const peak = out.indexOf(10)
+        const label = `${sampleRate} Hz, attack ${attack} release ${release}`
+        // The attack ends on the peak; the release ends at 0 V. The phase
+        // sums dt / time in floats, so allow 0.1% of rounding and 3 samples
+        // for the edges of each run.
+        const near = (got, want) => expect(Math.abs(got - want), label).toBeLessThan(0.001 * want + 3 / sampleRate)
+        near((peak - start) / sampleRate, segmentSeconds(attack))
+        near((end - peak) / sampleRate, segmentSeconds(release))
+      }
+    }
+    // The firmware's range: about 40 ms at the left of the knob.
+    expect(segmentSeconds(0)).toBeCloseTo(0.04, 3)
+  })
+
+  it('varies each envelope length by up to the Variation amount, and the two envelopes apart', async () => {
+    // A 60 BPM clock on both inputs: one trigger a second.
+    const lengths = async (vary) => {
+      const { engine } = await load(desc)
+      engine.setControl(ATTACK, 0.3)
+      engine.setControl(RELEASE, 0.3)
+      engine.setControl(VARY, vary)
+      engine.setBpm(60)
+      engine.setSource(F1, 'clock')
+      engine.setSource(F3, 'clock')
+      const { outs } = renderJacks(engine, 9)
+      return [ENV1, ENV2].map((j) => activeRuns(outs[j]).map(([a, b]) => (b - a) / SR))
+    }
+    const base = 2 * segmentSeconds(0.3)
+    // Variation scale at knob 0.3: (1 - 0.3) * 0.6 + 0.2.
+    const amount = 0.62
+    const still = await lengths(0)
+    for (const runs of still) for (const len of runs) expect(Math.abs(len - base)).toBeLessThan(3 / SR)
+    const varied = await lengths(1)
+    for (const runs of varied) {
+      expect(runs.length).toBe(8)
+      for (const len of runs) {
+        expect(len).toBeGreaterThan(base * (1 - amount))
+        expect(len).toBeLessThan(base * (1 + amount))
+      }
+      expect(span(runs)).toBeGreaterThan(0.2 * base)
+    }
+    // Each envelope draws its own variation.
+    expect(worstDiff(varied[0], varied[1])).toBeGreaterThan(0.05 * base)
+  })
+
+  it('restarts from the present level on a trigger in the release, not from 0 V', async () => {
+    const { engine } = await dual({ attack: 0.2, release: 0.7, sources: [['trigger']], seconds: 0.01 })
+    engine.fire(F1)
+    const first = renderJacks(engine, 0.5).outs[ENV1]
+    engine.fire(F1)
+    const second = renderJacks(engine, 0.2).outs[ENV1]
+    const before = first[first.length - 1]
+    expect(before).toBeGreaterThan(1)
+    expect(before).toBeLessThan(9)
+    // One block of 128 samples passes before the trigger reaches the wasm.
+    expect(Math.min(...second)).toBeGreaterThan(before - 0.2)
+    expect(Math.max(...second)).toBe(10)
+  })
+
+  it('lights the LED with envelope 1', async () => {
+    const { engine } = await dual({ sources: [null, ['clock']], seconds: 0.01 })
+    press(engine, TRIG1)
+    let brightest = 0
+    for (let b = 0; b < 400; b++) {
+      const v = engine.process()[ENV1].buf[BLOCK - 1]
+      expect(engine.lights()[0]).toBeCloseTo(v / 10, 6)
+      brightest = Math.max(brightest, engine.lights()[0])
+    }
+    expect(brightest).toBeGreaterThan(0.9)
+  })
+
+  it('stays inside 0..10 V with no NaN at every knob extreme', async () => {
+    for (const attack of [0, 1]) {
+      for (const release of [0, 1]) {
+        for (const vary of [0, 1]) {
+          const sources = [
+            ['clock', { width: 1 }],
+            ['lfo', { rate: 7, level: 5, shape: 3 }],
+          ]
+          const { outs } = await dual({ attack, release, vary, sources, seconds: 2 })
+          outs.forEach((out, j) =>
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= 0 && v <= 10),
+              `attack ${attack} release ${release} vary ${vary}, output ${j}`,
+            ).toBe(true),
+          )
+        }
+      }
+    }
+  })
+
+  it('ignores a NaN on F1 and F3, and recovers', async () => {
+    const nan = ['voltage', { volts: NaN }]
+    const { engine, outs } = await dual({ sources: [nan, nan], seconds: 0.2 })
+    for (const out of outs) expect(out.every((v) => v === 0)).toBe(true)
+    engine.setSource(F1, 'clock')
+    engine.setSource(F3, 'clock')
+    const after = renderJacks(engine, 1.2).outs
+    for (const out of after) {
+      expect(out.every((v) => Number.isFinite(v))).toBe(true)
+      expect(Math.max(...out)).toBe(10)
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pair behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod1-logic-pair')
+  const [MODE, OFFSET_A, OFFSET_B] = [0, 1, 2]
+  const [F1, F2] = [0, 1]
+  const [OUT_A, OUT_B] = [0, 1]
+  // A knob position in the middle of each of the six modes (sc::select6).
+  const MODES = { and: 0.05, or: 0.2, xor: 0.4, compare: 0.6, maxMin: 0.8, flipFlop: 0.95 }
+
+  async function logic({ mode = 0, offsetA = 0, offsetB = 0, sources = [], seconds = 1, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(MODE, mode)
+    engine.setControl(OFFSET_A, offsetA)
+    engine.setControl(OFFSET_B, offsetB)
+    sources.forEach((s, i) => s && engine.setSource(i, s[0], s[1]))
+    return { engine, ...renderJacks(engine, seconds) }
+  }
+
+  // Fixed volts on both inputs; returns the last sample of each output.
+  async function levels(mode, a, b) {
+    const { outs } = await logic({
+      mode,
+      sources: [
+        ['voltage', { volts: a }],
+        ['voltage', { volts: b }],
+      ],
+      seconds: 0.02,
+    })
+    return outs.map((out) => out[out.length - 1])
+  }
+
+  // sc::select6: the firmware's thresholds 102, 308, 514, 720, 926 of 1023.
+  const select6 = (v) => [102, 308, 514, 720, 926].filter((t) => v > f(t / 1023)).length
+
+  // A JS Schmitt trigger at the Rack module's 4 V and 6 V thresholds, read
+  // with isHigh().
+  function levelSchmitt() {
+    let state = 'unset'
+    return (x) => {
+      if (state === 'low' && x >= 6) state = 'high'
+      else if (state === 'high' && x <= 4) state = 'low'
+      else if (state === 'unset' && x >= 6) state = 'high'
+      else if (state === 'unset' && x <= 4) state = 'low'
+      return state === 'high'
+    }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod1-logic-pair.cpp) with the core's select6 and LogicPairCore::step
+  // (LogicPairCore.h). It returns the F3 and F4 volts per sample.
+  function rackReference({ mode, offsetA, offsetB, ins }) {
+    const m = select6(f(mode))
+    const schmittA = levelSchmitt()
+    const schmittB = levelSchmitt()
+    let flipA = false
+    let flipB = false
+    let lastA = false
+    let lastB = false
+    const n = ins[F1].length
+    const outs = [new Float64Array(n), new Float64Array(n)]
+    for (let s = 0; s < n; s++) {
+      const combinedA = f(f(f(offsetA) * 10) + ins[F1][s])
+      const combinedB = f(f(f(offsetB) * 10) + ins[F2][s])
+      const a = schmittA(combinedA)
+      const b = schmittB(combinedB)
+      const valA = rackClamp(f(combinedA / 10), 0, 1)
+      const valB = rackClamp(f(combinedB / 10), 0, 1)
+      let outA = 0
+      let outB = 0
+      if (m === 0) [outA, outB] = [a && b, !(a && b)]
+      else if (m === 1) [outA, outB] = [a || b, !(a || b)]
+      else if (m === 2) [outA, outB] = [a !== b, a === b]
+      else if (m === 3) [outA, outB] = [valA > valB, valB > valA]
+      else if (m === 4) [outA, outB] = valA >= valB ? [valA, valB] : [valB, valA]
+      else {
+        if (a && !lastA) flipA = !flipA
+        if (b && !lastB) flipB = !flipB
+        lastA = a
+        lastB = b
+        ;[outA, outB] = [flipA, flipB]
+      }
+      outs[OUT_A][s] = f(Number(outA) * 10)
+      outs[OUT_B][s] = f(Number(outB) * 10)
+    }
+    return outs
+  }
+
+  it('describes two 0..10 V gate outputs and two gate inputs, both on the clock', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([
+      ['F3', 'gate', [0, 10]],
+      ['F4', 'gate', [0, 10]],
+    ])
+    expect(desc.inputs.map((j) => [j.short, j.kind])).toEqual([
+      ['F1', 'gate'],
+      ['F2', 'gate'],
+    ])
+    // A new bench starts both inputs on the clock, so AND and NAND move at
+    // once.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['clock', 'clock'])
+    expect(defaultMonitor(desc.outputs)).toBe(desc.outputs[OUT_A].index)
+  })
+
+  it('maps the Mode knob to the six modes at the firmware thresholds', () => {
+    expect(Object.values(MODES).map(select6)).toEqual([0, 1, 2, 3, 4, 5])
+  })
+
+  it('matches a JS copy of the Rack module in every mode, at 48000 and 44100 Hz', async () => {
+    const clock = ['clock', { width: 30 }]
+    const lfo = ['lfo', { rate: 1.3, level: 5, shape: 0 }]
+    for (const sampleRate of [48000, 44100]) {
+      for (const mode of [...Object.values(MODES), 0, 1, f(102 / 1023), f(926 / 1023)]) {
+        for (const [offsetA, offsetB, sources] of [
+          [0, 0.4, [clock, lfo]],
+          [0.3, 0.55, [clock, lfo]],
+          [0.45, 0, [lfo, clock]],
+        ]) {
+          const c = { mode, offsetA, offsetB, sources }
+          const { outs, ins } = await logic({ ...c, sampleRate, seconds: 2 })
+          const ref = rackReference({ ...c, ins })
+          for (const j of [OUT_A, OUT_B]) {
+            expect(worstDiff(outs[j], ref[j]), `${sampleRate} Hz, output ${j}, ${JSON.stringify(c)}`).toBeLessThan(1e-6)
+          }
+        }
+      }
+    }
+  })
+
+  it('gives each gate mode its truth table', async () => {
+    const table = {
+      and: [
+        [0, 10],
+        [0, 10],
+        [0, 10],
+        [10, 0],
+      ],
+      or: [
+        [0, 10],
+        [10, 0],
+        [10, 0],
+        [10, 0],
+      ],
+      xor: [
+        [0, 10],
+        [10, 0],
+        [10, 0],
+        [0, 10],
+      ],
+    }
+    for (const [name, rows] of Object.entries(table)) {
+      const got = []
+      for (const [a, b] of [
+        [0, 0],
+        [0, 10],
+        [10, 0],
+        [10, 10],
+      ])
+        got.push(await levels(MODES[name], a, b))
+      expect(got, name).toEqual(rows)
+    }
+  })
+
+  it('compares the two levels, and passes the larger and smaller in max/min', async () => {
+    expect(await levels(MODES.compare, 3, 7)).toEqual([0, 10])
+    expect(await levels(MODES.compare, 7, 3)).toEqual([10, 0])
+    expect(await levels(MODES.compare, 5, 5)).toEqual([0, 0])
+    const [max, min] = await levels(MODES.maxMin, 3, 7.5)
+    expect(max).toBeCloseTo(7.5, 5)
+    expect(min).toBeCloseTo(3, 5)
+    // Each level clamps to 0..10 V.
+    expect(await levels(MODES.maxMin, 12, -2)).toEqual([10, 0])
+  })
+
+  it('toggles each flip-flop output on each rising edge of its input', async () => {
+    // A 120 BPM clock on F1: gates start at 0, 0.5, 1 and 1.5 s. The core
+    // finds edges in the held gate level and starts from "low", so the gate
+    // at 0 s toggles too, as in the Rack module.
+    const { outs } = await logic({ mode: MODES.flipFlop, sources: [['clock']], seconds: 1.75 })
+    // Times rounded to 10 ms: the bench clock's edges can land one sample
+    // late.
+    const at = (edges) => edges.map((i) => Math.round((i / SR) * 100) / 100)
+    expect(outs[OUT_A][0]).toBe(10)
+    expect(at(risingEdges(outs[OUT_A]))).toEqual([1])
+    expect(at(risingEdges(outs[OUT_A].map((v) => 10 - v)))).toEqual([0.5, 1.5])
+    expect(outs[OUT_B].every((v) => v === 0)).toBe(true)
+  })
+
+  it('turns a gate on at 6 V and off at 4 V', async () => {
+    // OR mode with B at 0 V: output A shows the state of input A.
+    const { engine } = await logic({ mode: MODES.or, sources: [['voltage', { volts: 0 }]], seconds: 0.01 })
+    const stateAt = (volts) => {
+      engine.setSource(F1, 'voltage', { volts })
+      const out = renderJacks(engine, 0.01).outs[OUT_A]
+      return out[out.length - 1]
+    }
+    expect([5.9, 6, 4.1, 4, 5.9].map(stateAt)).toEqual([0, 10, 10, 0, 0])
+  })
+
+  it('adds 0..10 V from each offset knob to its input', async () => {
+    // AND mode with both inputs Off: only the knobs make the gates.
+    const and = async (offsetA, offsetB) => (await logic({ mode: MODES.and, offsetA, offsetB, seconds: 0.02 })).outs
+    expect((await and(0.7, 0.7))[OUT_A].every((v) => v === 10)).toBe(true)
+    expect((await and(0.7, 0.3))[OUT_A].every((v) => v === 0)).toBe(true)
+    // In max/min the offset is a level: 0.35 is 3.5 V, plus 1 V on F1.
+    const { outs } = await logic({ mode: MODES.maxMin, offsetA: 0.35, sources: [['voltage', { volts: 1 }]] })
+    expect(outs[OUT_A][100]).toBeCloseTo(4.5, 5)
+  })
+
+  it('lights the LED with output A', async () => {
+    const { engine } = await logic({ mode: MODES.maxMin, sources: [['lfo', { level: 5 }]], seconds: 0.01 })
+    let brightest = 0
+    for (let b = 0; b < 400; b++) {
+      const v = engine.process()[OUT_A].buf[BLOCK - 1]
+      expect(engine.lights()[0]).toBeCloseTo(v / 10, 6)
+      brightest = Math.max(brightest, engine.lights()[0])
+    }
+    expect(brightest).toBeGreaterThan(0.4)
+  })
+
+  it('stays inside 0..10 V with no NaN in every mode at every knob and CV extreme', async () => {
+    for (const mode of Object.values(MODES)) {
+      for (const offset of [0, 1]) {
+        for (const volts of [-5, 10]) {
+          const sources = [
+            ['voltage', { volts }],
+            ['lfo', { rate: 20, level: 5, shape: 3 }],
+          ]
+          const { outs } = await logic({ mode, offsetA: offset, offsetB: 1 - offset, sources, seconds: 0.5 })
+          outs.forEach((out, j) =>
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= 0 && v <= 10),
+              `mode ${mode} offset ${offset} volts ${volts}, output ${j}`,
+            ).toBe(true),
+          )
+        }
+      }
+    }
+  })
+
+  it('reads a NaN on F1 as the top of the range, as Rack clamp() does, and recovers', async () => {
+    const nan = ['voltage', { volts: NaN }]
+    // max/min: a NaN level clamps to 1, so output A is 10 V.
+    expect(await levels(MODES.maxMin, NaN, 3)).toEqual([10, expect.closeTo(3, 5)])
+    // A NaN never changes a gate state, so AND stays low.
+    const { engine, outs } = await logic({ mode: MODES.and, sources: [nan, ['clock']], seconds: 0.5 })
+    expect(outs[OUT_A].every((v) => v === 0)).toBe(true)
+    engine.setSource(F1, 'clock')
+    const after = renderJacks(engine, 1).outs[OUT_A]
+    expect(span(after)).toBe(10)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod1-random-cv'))('mod1-random-cv behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod1-random-cv')
+  const [STEPS, LEVEL, PROB, RESEED] = [0, 1, 2, 3]
+  const [CLOCK, RESEED_IN] = [0, 1]
+  const [CV, GATE] = [0, 1]
+  // A knob position in the middle of each step count (sc::select6).
+  const STEP_KNOB = { 3: 0.05, 4: 0.2, 5: 0.4, 8: 0.6, 16: 0.8, 32: 0.95 }
+  // 600 BPM: one counted clock edge every 0.1 s, the first at 0.1 s.
+  const BPM = 600
+
+  async function randomCv({
+    steps = 0.5,
+    level = 1,
+    prob = 0.5,
+    sources = [['clock']],
+    bpm = BPM,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    engine.setControl(STEPS, steps)
+    engine.setControl(LEVEL, level)
+    engine.setControl(PROB, prob)
+    sources.forEach((s, i) => s && engine.setSource(i, s[0], s[1]))
+    return { engine, ...renderJacks(engine, seconds) }
+  }
+
+  const select6 = (v) => [102, 308, 514, 720, 926].filter((t) => v > f(t / 1023)).length
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod1-random-cv.cpp) with the core's randomCvMapParams and RandomCvCore
+  // (RandomCvCore.h), its xorshift32 generator included: the Rack module
+  // seeds it with 0xDEADBEEF, so the copy follows the random pattern too.
+  // `presses` holds the samples where the Reseed button acts. It returns the
+  // F3 and F4 volts per sample.
+  function rackReference({ steps, level, prob, ins, presses = [], sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const next = xorshift32(0xdeadbeef)
+    const cvValues = new Array(32)
+    const trigValues = new Array(32)
+    const fill = () => {
+      for (let i = 0; i < 32; i++) {
+        cvValues[i] = next() & 0xff
+        trigValues[i] = next() & 0xff
+      }
+    }
+    fill()
+    let step = 0
+    let total = 8
+    let currentCv = 0
+    let currentGate = false
+    const randomize = () => {
+      fill()
+      step = 0
+      currentCv = 0
+      currentGate = false
+    }
+    const totalSteps = [3, 4, 5, 8, 16, 32][select6(f(steps))]
+    const clockTrig = rackSchmitt()
+    const reseedTrig = rackSchmitt()
+    let remaining = 0
+    const n = ins[CLOCK].length
+    const outs = [new Float64Array(n), new Float64Array(n)]
+    for (let s = 0; s < n; s++) {
+      if (reseedTrig(ins[RESEED_IN][s])) randomize()
+      if (presses.includes(s)) randomize()
+      const clockRose = clockTrig(ins[CLOCK][s])
+      if (clockRose) {
+        if (totalSteps !== total) {
+          if (step >= totalSteps) step %= totalSteps
+          total = totalSteps
+        }
+        step = (step + 1) % total
+        currentCv = f(cvValues[step] / 255)
+        currentGate = f(trigValues[step] / 255) < f(prob)
+      }
+      const cv = f(currentCv * f(level))
+      if (clockRose && currentGate && f(0.002) > remaining) remaining = f(0.002)
+      let high = false
+      if (remaining > 0) {
+        remaining = f(remaining - dt)
+        high = true
+      }
+      outs[CV][s] = f(cv * 10)
+      outs[GATE][s] = high ? 10 : 0
+    }
+    return outs
+  }
+
+  // The CV of each step: the output just before each counted clock edge.
+  const stepValues = (out, sampleRate = SR, bpm = BPM) => {
+    const period = Math.round((60 / bpm) * sampleRate)
+    const values = []
+    for (let i = 2 * period - 1; i < out.length; i += period) values.push(out[i])
+    return values
+  }
+
+  it('describes a 0..10 V CV and a 0..10 V gate, with the clock on F1', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([
+      ['F3', 'cv', [0, 10]],
+      ['F4', 'gate', [0, 10]],
+    ])
+    expect(desc.inputs.map((j) => [j.short, j.kind])).toEqual([
+      ['F1', 'trigger'],
+      ['F2', 'trigger'],
+    ])
+    // The clock steps the loop at once; the Reseed button serves F2's job.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['clock', 'off'])
+    expect(desc.controls[RESEED].type).toBe('button')
+    expect(defaultMonitor(desc.outputs)).toBe(desc.outputs[CV].index)
+  })
+
+  it('holds 0 V with every source off', async () => {
+    const { outs } = await randomCv({ sources: [] })
+    for (const out of outs) expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      { steps: 0.5, level: 1, prob: 0.5 },
+      { steps: STEP_KNOB[3], level: 0.37, prob: 1 },
+      { steps: STEP_KNOB[32], level: 0.8, prob: 0.2 },
+      // A square LFO on F2 reseeds the pattern every 0.7 s.
+      { steps: STEP_KNOB[5], level: 1, prob: 0.7, sources: [['clock'], ['lfo', { rate: 1.4, level: 5, shape: 3 }]] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { outs, ins } = await randomCv({ ...c, sampleRate, seconds: 4 })
+        const ref = rackReference({ ...c, ins, sampleRate })
+        for (const j of [CV, GATE]) {
+          expect(worstDiff(outs[j], ref[j]), `${sampleRate} Hz, output ${j}, ${JSON.stringify(c)}`).toBe(0)
+        }
+        expect(span(outs[CV])).toBeGreaterThan(1)
+      }
+    }
+  })
+
+  it('follows a JS copy of the Rack module through Reseed button presses', async () => {
+    const { engine } = await load(desc)
+    engine.setBpm(BPM)
+    engine.setSource(CLOCK, 'clock')
+    const presses = []
+    const outs = [[], []]
+    const ins = [[], []]
+    for (let b = 0; b < 1200; b++) {
+      if (b % 300 === 150) {
+        press(engine, RESEED)
+        presses.push(b * BLOCK)
+      }
+      engine.process().forEach(({ buf }, j) => outs[j].push(...buf))
+      engine.inputs.forEach(({ buf }, j) => ins[j].push(...buf))
+    }
+    const ref = rackReference({ steps: 0.5, level: 1, prob: 0.5, ins, presses, sampleRate: SR })
+    expect(worstDiff(outs[CV], ref[CV])).toBe(0)
+    expect(worstDiff(outs[GATE], ref[GATE])).toBe(0)
+  })
+
+  it('repeats its loop after the number of steps the Steps knob picks', async () => {
+    for (const [steps, knob] of Object.entries(STEP_KNOB)) {
+      const values = stepValues((await randomCv({ steps: knob, seconds: 0.1 * (2 * steps + 2) })).outs[CV])
+      const n = Number(steps)
+      expect(values.slice(n, 2 * n), `${steps} steps`).toEqual(values.slice(0, n))
+      // The loop is not shorter: some step differs from the step after it.
+      expect(new Set(values.slice(0, n)).size, `${steps} steps`).toBeGreaterThan(1)
+    }
+  })
+
+  it('scales the CV with the Level knob', async () => {
+    const full = (await randomCv({ level: 1, seconds: 2 })).outs[CV]
+    const part = (await randomCv({ level: 0.25, seconds: 2 })).outs[CV]
+    for (let i = 0; i < full.length; i += 997) expect(part[i]).toBeCloseTo(full[i] / 4, 5)
+    expect(Math.max(...full)).toBeGreaterThan(8)
+    expect((await randomCv({ level: 0, seconds: 2 })).outs[CV].every((v) => v === 0)).toBe(true)
+  })
+
+  it('fires the gate on more steps as Gate probability rises', async () => {
+    const gates = async (prob) =>
+      risingEdges((await randomCv({ steps: STEP_KNOB[32], prob, seconds: 6.45 })).outs[GATE]).length
+    expect(await gates(0)).toBe(0)
+    const half = await gates(0.5)
+    expect(half).toBeGreaterThan(15)
+    expect(half).toBeLessThan(49)
+    // At 1 a step fires unless its stored value is 255 (the firmware's < test).
+    expect(await gates(1)).toBeGreaterThan(60)
+    expect(await gates(1)).toBeLessThanOrEqual(64)
+  })
+
+  it('fires each gate as 10 V for 2 ms on the clock edge, at 48000 and 44100 Hz', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      // 0.95 s: the last gate ends inside the render.
+      const { outs, ins } = await randomCv({ prob: 1, sampleRate, seconds: 0.95 })
+      expect(outs[GATE].every((v) => v === 0 || v === 10)).toBe(true)
+      const edges = risingEdges(outs[GATE])
+      expect(edges.length).toBeGreaterThan(5)
+      const clockEdges = risingEdges(ins[CLOCK])
+      for (const e of edges) {
+        expect(clockEdges, `${sampleRate} Hz`).toContain(e)
+        let len = 0
+        while (outs[GATE][e + len] === 10) len++
+        expect(len, `${sampleRate} Hz`).toBeGreaterThanOrEqual(Math.floor(0.002 * sampleRate))
+        expect(len, `${sampleRate} Hz`).toBeLessThanOrEqual(Math.ceil(0.002 * sampleRate) + 1)
+      }
+    }
+  })
+
+  it('makes a new loop and starts it again on the button or a trigger at F2', async () => {
+    const loopAfter = async (reseed) => {
+      const { engine } = await randomCv({ steps: STEP_KNOB[8], seconds: 0.05, sources: [['clock'], ['trigger']] })
+      reseed(engine)
+      return stepValues(renderJacks(engine, 1).outs[CV]).slice(0, 8)
+    }
+    const plain = await loopAfter(() => {})
+    const byButton = await loopAfter((engine) => press(engine, RESEED))
+    const byJack = await loopAfter((engine) => engine.fire(RESEED_IN))
+    expect(byButton).not.toEqual(plain)
+    // Both reseeds draw the same next pattern from the core's generator.
+    expect(byJack).toEqual(byButton)
+  })
+
+  it('lights the LED with the CV', async () => {
+    const { engine } = await randomCv({ seconds: 0.01 })
+    let brightest = 0
+    for (let b = 0; b < 400; b++) {
+      const v = engine.process()[CV].buf[BLOCK - 1]
+      expect(engine.lights()[0]).toBeCloseTo(v / 10, 6)
+      brightest = Math.max(brightest, engine.lights()[0])
+    }
+    expect(brightest).toBeGreaterThan(0.5)
+  })
+
+  it('stays inside 0..10 V with no NaN at every knob extreme', async () => {
+    for (const steps of [0, 1]) {
+      for (const level of [0, 1]) {
+        for (const prob of [0, 1]) {
+          const sources = [
+            ['clock', { width: 1 }],
+            ['lfo', { rate: 3, level: 5, shape: 3 }],
+          ]
+          const { outs } = await randomCv({ steps, level, prob, sources, bpm: 2400, seconds: 2 })
+          outs.forEach((out, j) =>
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= 0 && v <= 10),
+              `steps ${steps} level ${level} prob ${prob}, output ${j}`,
+            ).toBe(true),
+          )
+        }
+      }
+    }
+  })
+
+  it('ignores a NaN on F1 and F2, and recovers', async () => {
+    const nan = ['voltage', { volts: NaN }]
+    const { engine, outs } = await randomCv({ sources: [nan, nan], seconds: 0.3 })
+    for (const out of outs) expect(out.every((v) => v === 0)).toBe(true)
+    engine.setSource(CLOCK, 'clock')
+    engine.setSource(RESEED_IN, 'off')
+    const after = renderJacks(engine, 1).outs
+    expect(after.every((out) => out.every((v) => Number.isFinite(v)))).toBe(true)
+    expect(span(after[CV])).toBeGreaterThan(3)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod1-random-lag'))('mod1-random-lag behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod1-random-lag')
+  const [RATE, BIAS, CHAOS, GRAVITY] = [0, 1, 2, 3]
+  const [F1, F3] = [0, 1]
+  // Output positions in the JSON list. The main walk comes first, so the
+  // bench monitors it by default.
+  const [MAIN, LAGGED] = [0, 1]
+
+  async function lag({
+    rate = 0.3,
+    bias = 0.5,
+    chaos = 0.5,
+    gravity = 0,
+    sources = [],
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(RATE, rate)
+    engine.setControl(BIAS, bias)
+    engine.setControl(CHAOS, chaos)
+    engine.setControl(GRAVITY, gravity)
+    sources.forEach((s, i) => s && engine.setSource(i, s[0], s[1]))
+    return { engine, ...renderJacks(engine, seconds) }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod1-random-lag.cpp) with the core's randomLagMapParams and
+  // RandomLagCore (RandomLagCore.h), its xorshift32 generator included: the
+  // core seeds it with 0xdeadbeef, so the copy follows the random walk too.
+  // It returns the F4 and F2 volts per sample, in the JSON order.
+  function rackReference({ rate, bias, chaos, gravity, ins, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const next = xorshift32(0xdeadbeef)
+    const randF11 = () => {
+      const top = next() >>> 16
+      return f((top >= 32768 ? top - 65536 : top) / 32768)
+    }
+    const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x)
+    const rateStep = f(f(0.001) * f(Math.pow(f(f(0.1) / f(0.001)), clamp01(f(rate)))))
+    const biasV = f(f(clamp01(f(bias)) * f(0.8)) - f(0.4))
+    const loopFactor = f(2000 * dt)
+    const gravityPull = f(Math.pow(f(0.99), loopFactor))
+    const stepScale = f(Math.sqrt(loopFactor))
+    let walk = f(0.5)
+    let lagged = f(0.5)
+    const n = ins[F1].length
+    const outs = [new Float64Array(n), new Float64Array(n)]
+    for (let s = 0; s < n; s++) {
+      const lagCV = rackClamp(f(ins[F1][s] / 10), 0, 1)
+      const cv3 = rackClamp(f(ins[F3][s] / 5), 0, 1)
+      const depth = clamp01(f(clamp01(f(chaos)) + clamp01(cv3)))
+      const lagAmount = Math.min(f(0.9995), Math.max(f(0.98), f(f(0.9995) - f(clamp01(lagCV) * f(0.015)))))
+      walk = f(walk + f(f(f(randF11() * depth) * rateStep) * stepScale))
+      if (gravity) walk = f(walk * gravityPull)
+      walk = clamp01(walk)
+      const effLag = f(Math.pow(lagAmount, loopFactor))
+      lagged = f(f(lagged * effLag) + f(walk * f(1 - effLag)))
+      outs[MAIN][s] = f(clamp01(f(walk + biasV)) * 10)
+      outs[LAGGED][s] = f(clamp01(f(lagged + biasV)) * 10)
+    }
+    return outs
+  }
+
+  const meanGap = (a, b) => mean(a.map((v, i) => Math.abs(v - b[i])))
+
+  it('describes the main walk and the lagged walk, both 0..10 V, and two CV inputs', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([
+      ['F4', 'cv', [0, 10]],
+      ['F2', 'cv', [0, 10]],
+    ])
+    expect(desc.inputs.map((j) => [j.short, j.kind])).toEqual([
+      ['F1', 'cv'],
+      ['F3', 'cv'],
+    ])
+    // The walk runs on its own, so both inputs start Off.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off'])
+    expect(defaultMonitor(desc.outputs)).toBe(desc.outputs[MAIN].index)
+    const latch = desc.controls[GRAVITY]
+    expect(latch.type).toBe('latch')
+    expect(controlText(latch, 0)).toBe('Random walk')
+    expect(controlText(latch, 1)).toBe('Gravity')
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      { rate: 0.3, bias: 0.5, chaos: 0.5, gravity: 0 },
+      { rate: 1, bias: 0.7, chaos: 1, gravity: 0 },
+      { rate: 0.8, bias: 0.2, chaos: 0.6, gravity: 1 },
+      // LFOs on both CV inputs.
+      {
+        rate: 0.6,
+        bias: 0.5,
+        chaos: 0.1,
+        gravity: 0,
+        sources: [
+          ['lfo', { rate: 0.5, level: 5 }],
+          ['lfo', { rate: 0.3, level: 5, shape: 1 }],
+        ],
+      },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { outs, ins } = await lag({ ...c, sampleRate, seconds: 3 })
+        const ref = rackReference({ ...c, ins, sampleRate })
+        for (const j of [MAIN, LAGGED]) {
+          expect(worstDiff(outs[j], ref[j]), `${sampleRate} Hz, output ${j}, ${JSON.stringify(c)}`).toBeLessThan(1e-3)
+        }
+        expect(span(outs[MAIN])).toBeGreaterThan(0.3)
+      }
+    }
+  })
+
+  it('walks faster with Rate and with Chaos, and stands still at Chaos 0', async () => {
+    const main = async (opts) => (await lag({ ...opts, seconds: 3 })).outs[MAIN]
+    expect(travel(await main({ rate: 0.6 }))).toBeGreaterThan(2.5 * travel(await main({ rate: 0.3 })))
+    expect(travel(await main({ chaos: 1 }))).toBeGreaterThan(2.5 * travel(await main({ chaos: 0.25 })))
+    expect((await main({ chaos: 0 })).every((v) => v === 5)).toBe(true)
+  })
+
+  it('adds the F3 CV to Chaos, 5 V for the whole range', async () => {
+    const byKnob = (await lag({ chaos: 1, seconds: 2 })).outs
+    const byCv = (await lag({ chaos: 0, sources: [null, ['voltage', { volts: 5 }]], seconds: 2 })).outs
+    expect(worstDiff(byCv[MAIN], byKnob[MAIN])).toBe(0)
+    expect(worstDiff(byCv[LAGGED], byKnob[LAGGED])).toBe(0)
+  })
+
+  it('shifts both outputs with Bias, 8 V over the knob', async () => {
+    const mid = (await lag({ rate: 0.6, seconds: 2 })).outs
+    const high = (await lag({ rate: 0.6, bias: 0.75, seconds: 2 })).outs
+    for (const j of [MAIN, LAGGED]) {
+      const shifted = mid[j].map((v) => Math.min(10, v + 2))
+      expect(worstDiff(high[j], shifted), `output ${j}`).toBeLessThan(1e-4)
+    }
+  })
+
+  it('makes F2 follow F4 closely with 10 V on F1, and loosely with 0 V', async () => {
+    const gap = async (volts) => {
+      const { outs } = await lag({ rate: 0.7, sources: [['voltage', { volts }]], seconds: 4 })
+      return meanGap(outs[MAIN], outs[LAGGED])
+    }
+    const tight = await gap(10)
+    const loose = await gap(0)
+    // 0 V on F1 is a lag of about 1 s; 10 V is about 32 ms.
+    expect(loose).toBeGreaterThan(0.5)
+    expect(tight).toBeLessThan(loose / 2.5)
+  })
+
+  it('pulls the walk back to 0 in Gravity mode', async () => {
+    // Bias 0.5 adds nothing, so a walk at 0 is 0 V.
+    const tail = async (gravity) => mean((await lag({ rate: 0.6, gravity, seconds: 3 })).outs[MAIN].subarray(SR))
+    expect(await tail(1)).toBeLessThan(0.3)
+    expect(await tail(0)).toBeGreaterThan(2)
+  })
+
+  it('lights the LED with the main walk', async () => {
+    const { engine } = await lag({ rate: 0.8, seconds: 0.01 })
+    for (let b = 0; b < 400; b++) {
+      const v = engine.process()[MAIN].buf[BLOCK - 1]
+      expect(engine.lights()[0]).toBeCloseTo(v / 10, 6)
+    }
+  })
+
+  it('stays inside 0..10 V with no NaN at every knob and CV extreme', async () => {
+    for (const rate of [0, 1]) {
+      for (const bias of [0, 1]) {
+        for (const chaos of [0, 1]) {
+          for (const gravity of [0, 1]) {
+            const sources = [
+              ['lfo', { rate: 2, level: 5, shape: 3 }],
+              ['lfo', { rate: 5, level: 5, shape: 3 }],
+            ]
+            const { outs } = await lag({ rate, bias, chaos, gravity, sources, seconds: 1 })
+            outs.forEach((out, j) =>
+              expect(
+                out.every((v) => Number.isFinite(v) && v >= 0 && v <= 10),
+                `rate ${rate} bias ${bias} chaos ${chaos} gravity ${gravity}, output ${j}`,
+              ).toBe(true),
+            )
+          }
+        }
+      }
+    }
+  })
+
+  it('reads a NaN on F1 or F3 as the top of its range, as Rack clamp() does', async () => {
+    const nan = ['voltage', { volts: NaN }]
+    const run = async (sources) => (await lag({ rate: 0.7, chaos: 0.2, sources, seconds: 1 })).outs
+    const top = await run([
+      ['voltage', { volts: 10 }],
+      ['voltage', { volts: 5 }],
+    ])
+    const withNan = await run([nan, nan])
+    for (const j of [MAIN, LAGGED]) expect(worstDiff(withNan[j], top[j])).toBe(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod1-tap-tempo'))('mod1-tap-tempo behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod1-tap-tempo')
+  const [MULT, DIV1, DIV2, TAP] = [0, 1, 2, 3]
+  const [F1, F2, F3, F4] = [0, 1, 2, 3]
+  // A knob position in the middle of each rate factor
+  // (sc::tapTempoFactorFromPot).
+  const FACTOR_KNOB = { 1: 0.05, 2: 0.25, 3: 0.4, 4: 0.6, 8: 0.75, 16: 0.95 }
+
+  // Run `blocks` blocks and tap the button before each block in `tapBlocks`.
+  // Returns every output and the samples where each tap acts.
+  function runTaps(engine, blocks, tapBlocks = []) {
+    const outs = engine.outputs.map(() => new Float32Array(blocks * BLOCK))
+    const taps = []
+    for (let b = 0; b < blocks; b++) {
+      if (tapBlocks.includes(b)) {
+        press(engine, TAP)
+        taps.push(b * BLOCK)
+      }
+      engine.process().forEach(({ buf }, j) => outs[j].set(buf, b * BLOCK))
+    }
+    return { outs, taps }
+  }
+
+  async function tap({ mult = 0, div1 = 0, div2 = 0, seconds = 1, tapBlocks = [], sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(MULT, mult)
+    engine.setControl(DIV1, div1)
+    engine.setControl(DIV2, div2)
+    return { engine, ...runTaps(engine, Math.ceil((seconds * sampleRate) / BLOCK), tapBlocks) }
+  }
+
+  // sc::tapTempoFactorFromPot: the firmware's thresholds 170, 340, 510, 680,
+  // 850 of 1023.
+  const factor = (pot) => [1, 2, 3, 4, 8, 16][[170, 340, 510, 680, 850].filter((t) => pot >= f(t / 1023)).length]
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod1-tap-tempo.cpp) with the core's TapTempoCore (TapTempoCore.h). `taps`
+  // holds the samples where the Tap tempo button acts. It returns the four
+  // output volts per sample and the LED per sample.
+  function rackReference({ mult, div1, div2, taps = [], n, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const tapIntervals = [0, 0, 0]
+    let tapCount = 0
+    let sinceTap = 0
+    let period = f(0.5)
+    let master = 0
+    const divPhase = [0, 0]
+    const subEdge = (prev, cur, k, wrapped) => wrapped || Math.trunc(f(cur * k)) !== Math.trunc(f(prev * k))
+    const divEdge = (i, len) => {
+      if (len <= f(1e-6)) return false
+      divPhase[i] = f(divPhase[i] + f(dt / len))
+      if (divPhase[i] < 1) return false
+      while (divPhase[i] >= 1) divPhase[i] = f(divPhase[i] - 1)
+      return true
+    }
+    const remaining = [0, 0, 0, 0]
+    let beatRemaining = 0
+    const pulse = (i, on, length) => {
+      if (on && length > remaining[i]) remaining[i] = length
+      if (remaining[i] > 0) {
+        remaining[i] = f(remaining[i] - dt)
+        return true
+      }
+      return false
+    }
+    const outs = [0, 1, 2, 3].map(() => new Float64Array(n))
+    const led = new Float64Array(n)
+    for (let s = 0; s < n; s++) {
+      sinceTap = Math.min(60, f(sinceTap + dt))
+      if (taps.includes(s)) {
+        tapIntervals.shift()
+        tapIntervals.push(sinceTap)
+        sinceTap = 0
+        tapCount = Math.min(4, tapCount + 1)
+        if (tapCount === 4) {
+          let avg = f(f(f(tapIntervals[0] + tapIntervals[1]) + tapIntervals[2]) / 3)
+          if (avg < f(f(0.01) + f(0.001))) avg = f(f(0.01) + f(0.01))
+          period = avg
+          master = 0
+          divPhase[0] = 0
+          divPhase[1] = 0
+        }
+      }
+      const inv = period > f(1e-6) ? f(1 / period) : 0
+      const old = master
+      master = f(master + f(dt * inv))
+      let wrapped = false
+      while (master >= 1) {
+        master = f(master - 1)
+        wrapped = true
+      }
+      const edges = [
+        subEdge(old, master, 4, wrapped),
+        subEdge(old, master, factor(f(mult)), wrapped),
+        divEdge(0, f(period * factor(f(div1)))),
+        divEdge(1, f(period * factor(f(div2)))),
+      ]
+      edges.forEach((e, i) => (outs[i][s] = pulse(i, e, f(0.001)) ? 10 : 0))
+      if (wrapped && f(0.04) > beatRemaining) beatRemaining = f(0.04)
+      if (beatRemaining > 0) {
+        beatRemaining = f(beatRemaining - dt)
+        led[s] = 1
+      }
+    }
+    return { outs, led }
+  }
+
+  // The core sums dt / period in floats. With a long period each step is
+  // small next to the phase, so the rounding adds up: the /16 clock runs
+  // about 0.3% long, in the Rack module too. Allow 0.5%.
+  const expectTime = (got, want, label) => expect(Math.abs(got - want), label).toBeLessThan(0.005 * want + 2 / SR)
+
+  const spacings = (out, sampleRate = SR) => {
+    const edges = risingEdges(out)
+    return edges.slice(1).map((e, i) => (e - edges[i]) / sampleRate)
+  }
+
+  it('describes four 0..10 V gate outputs, no inputs and a Tap tempo button', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([
+      ['F1', 'gate', [0, 10]],
+      ['F2', 'gate', [0, 10]],
+      ['F3', 'gate', [0, 10]],
+      ['F4', 'gate', [0, 10]],
+    ])
+    expect(desc.inputs).toEqual([])
+    expect(desc.controls[TAP].type).toBe('button')
+    // The bench monitors the 4x clock, the fastest output at the defaults.
+    expect(defaultMonitor(desc.outputs)).toBe(desc.outputs[F1].index)
+  })
+
+  it('runs at 120 BPM from the start: 4x on F1, the beat on F2, F3 and F4', async () => {
+    const { outs } = await tap({ seconds: 2.1 })
+    expect(risingEdges(outs[F1]).length).toBe(16)
+    for (const s of spacings(outs[F1])) expect(s).toBeCloseTo(0.125, 4)
+    for (const j of [F2, F3, F4]) {
+      expect(risingEdges(outs[j]).length, `output ${j}`).toBe(4)
+      for (const s of spacings(outs[j])) expect(s, `output ${j}`).toBeCloseTo(0.5, 4)
+    }
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, taps included, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      { mult: 0, div1: 0, div2: 0 },
+      // Taps 150 blocks apart, then knobs between factors.
+      { mult: 0.4, div1: 0.6, div2: 0.25, tapBlocks: [100, 250, 400, 550] },
+      // Taps that change speed, and taps two blocks apart (the core's
+      // shortest period).
+      { mult: 0.95, div1: 0.75, div2: 0.05, tapBlocks: [50, 120, 260, 300, 302, 304, 306] },
+      // Knobs on the thresholds.
+      { mult: f(170 / 1023), div1: f(850 / 1023), div2: f(510 / 1023), tapBlocks: [10, 70, 130, 190] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { engine } = await load(desc, sampleRate)
+        engine.setControl(MULT, c.mult)
+        engine.setControl(DIV1, c.div1)
+        engine.setControl(DIV2, c.div2)
+        const blocks = Math.ceil((4 * sampleRate) / BLOCK)
+        const outs = engine.outputs.map(() => new Float32Array(blocks * BLOCK))
+        const lights = []
+        const taps = []
+        for (let b = 0; b < blocks; b++) {
+          if ((c.tapBlocks ?? []).includes(b)) {
+            press(engine, TAP)
+            taps.push(b * BLOCK)
+          }
+          engine.process().forEach(({ buf }, j) => outs[j].set(buf, b * BLOCK))
+          lights.push(engine.lights()[0])
+        }
+        const ref = rackReference({ ...c, taps, n: blocks * BLOCK, sampleRate })
+        for (const j of [F1, F2, F3, F4]) {
+          expect(worstDiff(outs[j], ref.outs[j]), `${sampleRate} Hz, output ${j}, ${JSON.stringify(c)}`).toBe(0)
+        }
+        // The LED shows the last sample of each block.
+        expect(lights).toEqual(lights.map((_, b) => ref.led[b * BLOCK + BLOCK - 1]))
+        expect(risingEdges(outs[F1]).length).toBeGreaterThan(10)
+      }
+    }
+  })
+
+  it('takes the tempo from four taps: the mean of the last three intervals', async () => {
+    // Taps 150 blocks apart: 0.4 s.
+    const { outs, taps } = await tap({ seconds: 3, tapBlocks: [30, 180, 330, 480] })
+    const after = (out) => risingEdges(out).filter((e) => e > taps[3])
+    const beats = after(outs[F2])
+    expect(beats.length).toBeGreaterThanOrEqual(4)
+    for (let i = 1; i < beats.length; i++) expectTime((beats[i] - beats[i - 1]) / SR, 0.4)
+    // The fourth tap starts a new period: the next beat comes 0.4 s later.
+    expectTime((beats[0] - taps[3]) / SR, 0.4)
+    const quarters = after(outs[F1])
+    for (let i = 1; i < quarters.length; i++) expectTime((quarters[i] - quarters[i - 1]) / SR, 0.1)
+  })
+
+  // A float total of seconds loses precision in minutes: at 48 kHz it runs
+  // 46% fast after 256 s and stops after 512 s, and then four taps gave the
+  // 20 ms minimum period. The core keeps only the time since the last tap.
+  it('takes the tempo from four taps after 10 minutes of running', async () => {
+    const { engine } = await load(desc)
+    engine.process()
+    runSilent(engine, 600)
+    const { outs, taps } = runTaps(engine, Math.ceil((3 * SR) / BLOCK), [30, 180, 330, 480])
+    const beats = risingEdges(outs[F2]).filter((e) => e > taps[3])
+    expect(beats.length).toBeGreaterThanOrEqual(4)
+    for (let i = 1; i < beats.length; i++) expectTime((beats[i] - beats[i - 1]) / SR, 0.4)
+  })
+
+  it('keeps 120 BPM after only three taps', async () => {
+    const { outs } = await tap({ seconds: 3, tapBlocks: [30, 180, 330] })
+    for (const s of spacings(outs[F2])) expect(s).toBeCloseTo(0.5, 4)
+  })
+
+  it('holds the period at 20 ms or more for taps closer than 11 ms', async () => {
+    const { outs, taps } = await tap({ seconds: 1, tapBlocks: [10, 12, 14, 16] })
+    const beats = risingEdges(outs[F2]).filter((e) => e > taps[3])
+    for (let i = 1; i < beats.length; i++) expectTime((beats[i] - beats[i - 1]) / SR, 0.02)
+  })
+
+  it('multiplies the beat on F2 by 1, 2, 3, 4, 8 or 16', async () => {
+    for (const [k, knob] of Object.entries(FACTOR_KNOB)) {
+      const { outs } = await tap({ mult: knob, seconds: 1.6 })
+      const gaps = spacings(outs[F2])
+      expect(gaps.length, `x${k}`).toBe(3 * Number(k) - 1 + Math.floor(0.1 / (0.5 / k)))
+      for (const s of gaps) expect(s, `x${k}`).toBeCloseTo(0.5 / k, 3)
+    }
+  })
+
+  it('divides the beat on F3 and F4 by 1, 2, 3, 4, 8 or 16', async () => {
+    for (const [k, knob] of Object.entries(FACTOR_KNOB)) {
+      const { outs } = await tap({ div1: knob, div2: FACTOR_KNOB[1], seconds: 2 * 0.5 * k + 0.1 })
+      const edges = risingEdges(outs[F3]).map((e) => e / SR)
+      expect(edges.length, `/${k}`).toBe(2)
+      expectTime(edges[0], 0.5 * k, `/${k}`)
+      expectTime(edges[1] - edges[0], 0.5 * k, `/${k}`)
+    }
+    const { outs } = await tap({ div2: FACTOR_KNOB[3], seconds: 3.1 })
+    expect(risingEdges(outs[F4]).map((e) => Math.round((e / SR) * 100) / 100)).toEqual([1.5, 3])
+  })
+
+  it('fires each output as 10 V for 1 ms, at 48000 and 44100 Hz', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      const { outs } = await tap({ mult: FACTOR_KNOB[16], sampleRate, seconds: 1.9 })
+      for (const j of [F1, F2, F3, F4]) {
+        expect(outs[j].every((v) => v === 0 || v === 10)).toBe(true)
+        for (const e of risingEdges(outs[j])) {
+          let len = 0
+          while (outs[j][e + len] === 10) len++
+          expect(len, `${sampleRate} Hz, output ${j}`).toBeGreaterThanOrEqual(Math.floor(0.001 * sampleRate))
+          expect(len, `${sampleRate} Hz, output ${j}`).toBeLessThanOrEqual(Math.ceil(0.001 * sampleRate) + 1)
+        }
+      }
+    }
+  })
+
+  it('blinks the LED for 40 ms on each beat', async () => {
+    const { engine } = await load(desc)
+    const lit = []
+    for (let b = 0; b < Math.ceil((2.1 * SR) / BLOCK); b++) {
+      engine.process()
+      lit.push(engine.lights()[0])
+    }
+    expect(lit.every((v) => v === 0 || v === 1)).toBe(true)
+    // 40 ms is 15 blocks of 128 samples; the last sample of 15 or 16 blocks
+    // falls inside the blink.
+    const runs = activeRuns(lit)
+    expect(runs.length).toBe(4)
+    for (const [a, b] of runs) {
+      expect(b - a).toBeGreaterThanOrEqual(14)
+      expect(b - a).toBeLessThanOrEqual(16)
+    }
+  })
+
+  it('stays inside 0..10 V with no NaN at every knob extreme', async () => {
+    for (const k of [0, 1]) {
+      const { outs } = await tap({ mult: k, div1: k, div2: 1 - k, seconds: 2, tapBlocks: [10, 12, 14, 16, 300] })
+      outs.forEach((out, j) =>
+        expect(
+          out.every((v) => Number.isFinite(v) && v >= 0 && v <= 10),
+          `knobs ${k}, output ${j}`,
+        ).toBe(true),
+      )
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod1-terrain-lfo'))('mod1-terrain-lfo behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod1-terrain-lfo')
+  const [SPEED, SLOMO, KNOTS, GEN] = [0, 1, 2, 3]
+  const F1 = 0
+  const [T1, T2, T3] = [0, 1, 2]
+  const DETUNE = [f(0.9), 1, f(1.1)]
+
+  // Run `seconds` and press the Generate button before each block in
+  // `genBlocks`. Returns every output, input F1, the LED after each block and
+  // the samples where each press acts.
+  async function terrain({
+    speed = 0.5,
+    slomo = 0,
+    knots = 0.5,
+    sources = [],
+    genBlocks = [],
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(SPEED, speed)
+    engine.setControl(SLOMO, slomo)
+    engine.setControl(KNOTS, knots)
+    sources.forEach((s, i) => s && engine.setSource(i, s[0], s[1]))
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const outs = engine.outputs.map(() => new Float32Array(blocks * BLOCK))
+    const f1 = new Float32Array(blocks * BLOCK)
+    const lights = []
+    const presses = []
+    for (let b = 0; b < blocks; b++) {
+      if (genBlocks.includes(b)) {
+        press(engine, GEN)
+        presses.push(b * BLOCK)
+      }
+      engine.process().forEach(({ buf }, j) => outs[j].set(buf, b * BLOCK))
+      f1.set(engine.inputs[F1].buf, b * BLOCK)
+      lights.push(engine.lights()[0])
+    }
+    return { engine, outs, f1, lights, presses }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod1-terrain-lfo.cpp) with the core's terrainMapParams and
+  // TerrainLfoCore (TerrainLfoCore.h), its TerrainRng included. Rack seeds
+  // each new set of terrains with random::u32(); the copy takes the seeds
+  // from the web module's documented stand-in (xorshift32 with the glue's
+  // fixed seed), so it can follow the terrains too. The first seed makes the
+  // terrains at the start with the default 7 knots, as the Rack module's
+  // constructor does. `presses` holds the samples where the Generate button
+  // acts. It returns the F2, F3 and F4 volts per sample.
+  function rackReference({ speed, slomo, knots, f1, presses = [], sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const seeds = xorshift32(GLUE_SEED)
+    const clamp01 = (x) => (x < 0 ? 0 : x > 1 ? 1 : x)
+    let rngState = 0
+    const nextU32 = () => {
+      rngState = (rngState ^ (rngState << 13)) >>> 0
+      rngState = (rngState ^ (rngState >>> 17)) >>> 0
+      rngState = (rngState ^ (rngState << 5)) >>> 0
+      return rngState
+    }
+    const nextFloat = () => f((nextU32() >>> 8) * (1 / 16777216))
+    const range = (lo, hi) => (hi <= lo ? lo : lo + Math.trunc(f(nextFloat() * (hi - lo))))
+    const table = [0, 1, 2].map(() => new Uint16Array(256))
+    const phase = [0, 0, 0]
+    const out = [f(0.5), f(0.5), f(0.5)]
+    const slow = [0, 1, 2].map(() => ({ active: false, factor: 1, duration: 0, elapsed: 0 }))
+    const generate = (ch, n) => {
+      const vals = []
+      for (let k = 0; k < n; k++) vals.push(f(range(0, 1000) / 1000))
+      vals[range(0, n)] = 0
+      vals[range(0, n)] = 1
+      const pos = []
+      let total = 0
+      for (let k = 0; k < n; k++) {
+        total = f(total + f(range(50, 200) / 1000))
+        pos.push(total)
+      }
+      if (total <= 0) total = 1
+      for (let k = 0; k < n; k++) pos[k] = f(pos[k] / total)
+      vals[n - 1] = vals[0]
+      pos[n - 1] = 1
+      const curved = range(0, n - 1)
+      const curvature = f(range(-80, 80) / 100)
+      for (let i = 0; i < 256; i++) {
+        const t = f(i / 255)
+        let k0 = 0
+        while (k0 < n - 1 && t > pos[k0 + 1]) k0++
+        const k1 = Math.min(k0 + 1, n - 1)
+        const width = f(pos[k1] - pos[k0])
+        const frac = width !== 0 ? f(f(t - pos[k0]) / width) : 0
+        let v
+        if (k0 === curved) {
+          const [v0, v1] = [vals[k0], vals[k1]]
+          const vMid = clamp01(f(f(f(v0 + v1) * 0.5) + curvature))
+          const omt = f(1 - frac)
+          v = f(f(f(f(omt * omt) * v0) + f(f(f(2 * omt) * frac) * vMid)) + f(f(frac * frac) * v1))
+        } else {
+          v = f(vals[k0] + f(f(vals[k1] - vals[k0]) * frac))
+        }
+        table[ch][i] = Math.trunc(f(clamp01(v) * 65535))
+      }
+    }
+    const regenerate = (n, seed) => {
+      rngState = seed || 0xc0ffee
+      for (let c = 0; c < 3; c++) generate(c, n)
+      for (let c = 0; c < 3; c++) {
+        phase[c] = 0
+        slow[c] = { active: false, factor: 1, duration: 0, elapsed: 0 }
+      }
+    }
+    const read = (c) => {
+      const i0 = Math.min(255, Math.max(0, Math.trunc(phase[c])))
+      const i1 = i0 + 1 >= 256 ? 0 : i0 + 1
+      const frac = f(phase[c] - i0)
+      const v0 = f(table[c][i0] * f(1 / 65535))
+      const v1 = f(table[c][i1] * f(1 / 65535))
+      return f(v0 + f(f(v1 - v0) * frac))
+    }
+    const step = (stepDt, baseHz, cvHz, intensity) => {
+      const tableHz = Math.min(10, Math.max(0, f(baseHz + cvHz)))
+      for (let c = 0; c < 3; c++) {
+        const s = slow[c]
+        if (!s.active && range(0, 10000) < f(intensity * 5)) {
+          s.active = true
+          s.factor = f(range(10, 50) / 100)
+          const durBaseMs = f(800 + range(200, 3000))
+          s.duration = f(f(durBaseMs / f(tableHz + f(0.1))) * f(0.001))
+          s.elapsed = 0
+        }
+        if (s.active) {
+          s.elapsed = f(s.elapsed + stepDt)
+          if (s.elapsed > s.duration) s.active = false
+        }
+        let speedHz = f(tableHz * DETUNE[c])
+        if (s.active) speedHz = f(speedHz * s.factor)
+        phase[c] = f(phase[c] + f(f(speedHz * 256) * stepDt))
+        while (phase[c] >= 256) phase[c] = f(phase[c] - 256)
+        while (phase[c] < 0) phase[c] = f(phase[c] + 256)
+        out[c] = f(f(out[c] * f(0.9)) + f(read(c) * f(0.1)))
+      }
+    }
+    const baseHz = f(f(0.01) * f(Math.pow(300, clamp01(f(speed)))))
+    const intensity = clamp01(f(slomo))
+    const knotCount = Math.trunc(f(3 + f(f(clamp01(f(knots)) * 9) / 1)))
+    regenerate(7, seeds())
+    let loopAccum = 0
+    const n = f1.length
+    const outs = [0, 1, 2].map(() => new Float64Array(n))
+    for (let s = 0; s < n; s++) {
+      if (presses.includes(s)) regenerate(knotCount, seeds())
+      const cvHz = f(rackClamp(f1[s], 0, 5) / 5)
+      loopAccum = f(loopAccum + f(1000 * dt))
+      let iters = Math.trunc(loopAccum)
+      loopAccum = f(loopAccum - iters)
+      iters = Math.min(64, Math.max(0, iters))
+      for (let i = 0; i < iters; i++) step(f(1 / 1000), baseHz, cvHz, intensity)
+      for (let c = 0; c < 3; c++) outs[c][s] = rackClamp(f(out[c] * 10), 0, 10)
+    }
+    return outs
+  }
+
+  // Mean gap between a signal and itself `period` seconds later, after the
+  // first second.
+  const repeatGap = (out, period, sampleRate = SR) => {
+    const lag = Math.round(period * sampleRate)
+    let sum = 0
+    let count = 0
+    for (let i = sampleRate; i + lag < out.length; i++) {
+      sum += Math.abs(out[i + lag] - out[i])
+      count++
+    }
+    return sum / count
+  }
+
+  // Changes of direction in a signal.
+  const turns = (xs) => {
+    let n = 0
+    let last = 0
+    for (let i = 1; i < xs.length; i++) {
+      const d = Math.sign(xs[i] - xs[i - 1])
+      if (d !== 0 && last !== 0 && d !== last) n++
+      if (d !== 0) last = d
+    }
+    return n
+  }
+
+  it('describes three 0..10 V CV outputs and a CV input for speed', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([
+      ['F2', 'cv', [0, 10]],
+      ['F3', 'cv', [0, 10]],
+      ['F4', 'cv', [0, 10]],
+    ])
+    expect(desc.inputs.map((j) => [j.short, j.kind])).toEqual([['F1', 'cv']])
+    // The LFOs run on their own, so F1 starts Off.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off'])
+    expect(desc.controls[GEN].type).toBe('button')
+    expect(defaultMonitor(desc.outputs)).toBe(desc.outputs[T1].index)
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      { speed: 0.5, slomo: 0, knots: 0.5 },
+      // Fast, full SloMo, and an LFO on F1.
+      { speed: 0.9, slomo: 1, knots: 0, sources: [['lfo', { rate: 0.7, level: 5 }]] },
+      // Two Generate presses, the second with 12 knots.
+      { speed: 0.7, slomo: 0.5, knots: 1, genBlocks: [200, 700] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { outs, f1, presses } = await terrain({ ...c, sampleRate, seconds: 3 })
+        const ref = rackReference({ ...c, f1, presses, sampleRate })
+        for (const j of [T1, T2, T3]) {
+          expect(worstDiff(outs[j], ref[j]), `${sampleRate} Hz, output ${j}, ${JSON.stringify(c)}`).toBeLessThan(1e-3)
+          expect(span(outs[j])).toBeGreaterThan(1)
+        }
+      }
+    }
+  })
+
+  it('reads the three terrains at 0.9, 1 and 1.1 times the speed', async () => {
+    // Speed 1 is 3 Hz; with no SloMo each output repeats once a cycle.
+    const { outs } = await terrain({ speed: 1, seconds: 4 })
+    const baseHz = 0.01 * 300
+    for (const j of [T1, T2, T3]) {
+      const own = repeatGap(outs[j], 1 / (baseHz * DETUNE[j]))
+      expect(own, `output ${j}`).toBeLessThan(0.05)
+      for (const k of [T1, T2, T3].filter((x) => x !== j)) {
+        expect(repeatGap(outs[j], 1 / (baseHz * DETUNE[k])), `output ${j} at the period of ${k}`).toBeGreaterThan(
+          5 * own,
+        )
+      }
+    }
+  })
+
+  it('adds 1 Hz to the speed for 5 V on F1', async () => {
+    // Speed 0 is 0.01 Hz, so 5 V on F1 makes 1.01 Hz on F3.
+    const { outs } = await terrain({ speed: 0, sources: [['voltage', { volts: 5 }]], seconds: 4 })
+    expect(repeatGap(outs[T2], 1 / 1.01)).toBeLessThan(0.05)
+    expect(repeatGap(outs[T2], 1 / 1.2)).toBeGreaterThan(0.2)
+  })
+
+  it('makes new terrains on Generate, with the Knots count it reads then', async () => {
+    const plain = await terrain({ speed: 1, seconds: 3 })
+    // Knots alone changes nothing until the next Generate.
+    const turned = await terrain({ speed: 1, knots: 1, seconds: 3 })
+    for (const j of [T1, T2, T3]) expect(worstDiff(turned.outs[j], plain.outs[j])).toBe(0)
+    // A press makes new terrains.
+    const pressed = await terrain({ speed: 1, genBlocks: [10], seconds: 3 })
+    expect(worstDiff(pressed.outs[T1].subarray(SR), plain.outs[T1].subarray(SR))).toBeGreaterThan(1)
+    // More knots make more hills and valleys in each cycle.
+    const few = await terrain({ speed: 1, knots: 0, genBlocks: [10], seconds: 3 })
+    const many = await terrain({ speed: 1, knots: 1, genBlocks: [10], seconds: 3 })
+    const sumTurns = (r) => [T1, T2, T3].reduce((a, j) => a + turns(r.outs[j].subarray(SR)), 0)
+    expect(sumTurns(many)).toBeGreaterThan(1.5 * sumTurns(few))
+  })
+
+  it('lights the LED for 200 ms after Generate', async () => {
+    const { lights } = await terrain({ genBlocks: [100], seconds: 1 })
+    const lit = activeRuns(lights)
+    expect(lit.length).toBe(1)
+    expect(lit[0][0]).toBe(100)
+    // 200 ms is 75 blocks of 128 samples.
+    expect(lit[0][1] - lit[0][0]).toBeGreaterThanOrEqual(74)
+    expect(lit[0][1] - lit[0][0]).toBeLessThanOrEqual(76)
+  })
+
+  it('slows the terrains at random as SloMo probability rises', async () => {
+    const moved = async (slomo) => {
+      const { outs } = await terrain({ speed: 0.8, slomo, seconds: 10 })
+      return [T1, T2, T3].reduce((a, j) => a + travel(outs[j]), 0)
+    }
+    const none = await moved(0)
+    const full = await moved(1)
+    expect(full).toBeLessThan(0.8 * none)
+    expect(full).toBeGreaterThan(0.05 * none)
+  })
+
+  it('plays the same curves at 44100 Hz as at 48000 Hz', async () => {
+    // The core runs 1000 loop steps a second at any sample rate, so the
+    // curves agree in time. The outputs move in 1 ms steps, and a step can
+    // land up to one sample apart at the two rates, so a steep slope gives a
+    // short gap of a few tenths of a volt.
+    const at48 = (await terrain({ speed: 0.8, slomo: 0.5, seconds: 3 })).outs
+    const at44 = (await terrain({ speed: 0.8, slomo: 0.5, seconds: 3, sampleRate: 44100 })).outs
+    for (const j of [T1, T2, T3]) {
+      const gaps = []
+      for (let i = 0; i < 3 * 44100; i += 7) gaps.push(Math.abs(at44[j][i] - at48[j][Math.round((i * 48000) / 44100)]))
+      expect(Math.max(...gaps), `output ${j}`).toBeLessThan(0.3)
+      expect(mean(gaps), `output ${j}`).toBeLessThan(0.02)
+    }
+  })
+
+  it('stays inside 0..10 V with no NaN at every knob and CV extreme', async () => {
+    for (const speed of [0, 1]) {
+      for (const slomo of [0, 1]) {
+        for (const knots of [0, 1]) {
+          for (const volts of [-5, 10]) {
+            const { outs } = await terrain({
+              speed,
+              slomo,
+              knots,
+              sources: [['voltage', { volts }]],
+              genBlocks: [20],
+              seconds: 1,
+            })
+            outs.forEach((out, j) =>
+              expect(
+                out.every((v) => Number.isFinite(v) && v >= 0 && v <= 10),
+                `speed ${speed} slomo ${slomo} knots ${knots} F1 ${volts} V, output ${j}`,
+              ).toBe(true),
+            )
+          }
+        }
+      }
+    }
+  })
+
+  it('reads a NaN on F1 as 5 V, the top of its range, as Rack clamp() does', async () => {
+    const top = await terrain({ speed: 0.2, sources: [['voltage', { volts: 5 }]], seconds: 1 })
+    const nan = await terrain({ speed: 0.2, sources: [['voltage', { volts: NaN }]], seconds: 1 })
+    for (const j of [T1, T2, T3]) expect(worstDiff(nan.outs[j], top.outs[j])).toBe(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigger-burst behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod1-trigger-burst')
+  const [NUM, DIV, CLOCK, MANUAL] = [0, 1, 2, 3]
+  const [F1, F2, F3] = [0, 1, 2]
+  // A knob position in the middle of each of the six choices (sc::select6),
+  // and the choices.
+  const SIX = [0.05, 0.2, 0.4, 0.6, 0.8, 0.95]
+  const COUNTS = [1, 3, 4, 6, 8, 16]
+  const RATIOS = [0.5, 0.3333, 0.25, 0.1667, 0.125, 0.0625].map(f)
+
+  const select6 = (v) => [102, 308, 514, 720, 926].filter((t) => v > f(t / 1023)).length
+  // sc::mapClampf onto 80..280 BPM.
+  const bpmOf = (knob) => f(f(f(Math.min(1, Math.max(0, f(knob))) * 200) / 1) + 80)
+
+  // Run `seconds` and press the Manual burst button before each block in
+  // `pressBlocks`. Returns every output, every input and the samples where
+  // each press acts.
+  async function burst({
+    num = 0.5,
+    div = 0.5,
+    clock = 0.5,
+    sources = [],
+    pressBlocks = [],
+    bpm = 120,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    engine.setControl(NUM, num)
+    engine.setControl(DIV, div)
+    engine.setControl(CLOCK, clock)
+    sources.forEach((s, i) => s && engine.setSource(i, s[0], s[1]))
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const lights = []
+    const presses = []
+    for (let b = 0; b < blocks; b++) {
+      if (pressBlocks.includes(b)) {
+        press(engine, MANUAL)
+        presses.push(b * BLOCK)
+      }
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights()[0])
+    }
+    return { engine, out, ins, lights, presses }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod1-trigger-burst.cpp), its clock measurement included, with the core's
+  // triggerBurstMapParams and TriggerBurstCore (TriggerBurstCore.h).
+  // `presses` holds the samples where the Manual burst button acts. It
+  // returns the F4 volts per sample.
+  function rackReference({ num, div, clock, ins, presses = [], sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const extIn = rackSchmitt()
+    const trigIn = rackSchmitt()
+    const periods = [0, 0, 0]
+    let idx = 0
+    let sinceEdge = 0
+    let extPeriod = 0
+    let active = false
+    let remaining = 0
+    let timer = 0
+    let gateOn = false
+    const useExternal = f(clock) < f(50 / 1023)
+    const ratio = RATIOS[select6(f(div))]
+    const bpm = bpmOf(clock)
+    const out = new Float64Array(ins[F1].length)
+    for (let s = 0; s < out.length; s++) {
+      sinceEdge = Math.min(60, f(sinceEdge + dt))
+      if (extIn(ins[F1][s])) {
+        const period = sinceEdge
+        sinceEdge = 0
+        if (period > 0) {
+          periods[idx] = period
+          idx = (idx + 1) % 3
+          extPeriod = f(f(f(periods[0] + periods[1]) + periods[2]) / 3)
+        }
+      }
+      const numNorm = rackClamp(f(f(num) + f(ins[F3][s] / 5)), 0, 1)
+      const count = COUNTS[select6(numNorm)]
+      const clockPeriod = useExternal && extPeriod > 0 ? extPeriod : f(60 / bpm)
+      const start = trigIn(ins[F2][s]) || presses.includes(s)
+      if (start && !active) {
+        active = true
+        remaining = count
+        gateOn = true
+        timer = f(0.005)
+      }
+      if (active) {
+        timer = f(timer - dt)
+        if (timer <= 0) {
+          if (gateOn) {
+            gateOn = false
+            remaining--
+            if (remaining > 0) {
+              const off = f(f(clockPeriod * ratio) - f(0.005))
+              timer = off < 0 ? 0 : off
+            } else {
+              active = false
+            }
+          } else {
+            gateOn = true
+            timer = f(0.005)
+          }
+        }
+      }
+      out[s] = gateOn ? 10 : 0
+    }
+    return out
+  }
+
+  const spacings = (out, sampleRate = SR) => {
+    const edges = risingEdges(out)
+    return edges.slice(1).map((e, i) => (e - edges[i]) / sampleRate)
+  }
+
+  it('describes a 0..10 V trigger output, clock and trigger inputs and a CV input', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['F4', 'gate', [0, 10]]])
+    expect(desc.inputs.map((j) => [j.short, j.kind])).toEqual([
+      ['F1', 'trigger'],
+      ['F2', 'trigger'],
+      ['F3', 'cv'],
+    ])
+    // A new bench starts F2 on the clock, so a burst plays on each beat. The
+    // internal clock serves until the Clock knob is fully left, so F1 starts
+    // Off.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'clock', 'off'])
+    expect(desc.controls[MANUAL].type).toBe('button')
+    expect(defaultMonitor(desc.outputs)).toBe(desc.outputs[0].index)
+  })
+
+  it('stays silent with every source off', async () => {
+    expect((await burst({ seconds: 1 })).out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      // The bench clock on F2 starts a burst on each beat.
+      { num: 0.5, div: 0.5, clock: 0.5, sources: [null, ['clock']] },
+      // Long bursts: the next trigger comes while one runs and is ignored.
+      { num: 0.95, div: 0.05, clock: 1, sources: [null, ['clock', { width: 1 }]] },
+      // The external clock on F1 sets the spacing; a square LFO on F2
+      // starts the bursts, and an LFO on F3 moves the count.
+      {
+        num: 0.3,
+        div: 0.6,
+        clock: 0,
+        sources: [['clock'], ['lfo', { rate: 0.6, level: 5, shape: 3 }], ['lfo', { rate: 0.25, level: 5 }]],
+      },
+      // Button presses, and knobs on the thresholds.
+      { num: f(514 / 1023), div: f(102 / 1023), clock: f(50 / 1023), pressBlocks: [10, 300, 700] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { out, ins, presses } = await burst({ ...c, sampleRate, seconds: 4 })
+        const ref = rackReference({ ...c, ins, presses, sampleRate })
+        expect(worstDiff(out, ref), `${sampleRate} Hz, ${JSON.stringify(c)}`).toBe(0)
+        expect(risingEdges(out).length).toBeGreaterThan(5)
+      }
+    }
+  })
+
+  it('fires 1, 3, 4, 6, 8 or 16 triggers on each press, by the Burst knob', async () => {
+    for (let i = 0; i < 6; i++) {
+      const { out } = await burst({ num: SIX[i], div: SIX[5], pressBlocks: [5], seconds: 1 })
+      expect(risingEdges(out).length, `knob ${SIX[i]}`).toBe(COUNTS[i])
+    }
+  })
+
+  it('spaces the triggers by the clock period times the division', async () => {
+    for (let i = 0; i < 6; i++) {
+      for (const clock of [0.25, 0.75]) {
+        const { out } = await burst({ num: SIX[5], div: SIX[i], clock, pressBlocks: [5], seconds: 8 })
+        const want = f(60 / bpmOf(clock)) * RATIOS[i]
+        const gaps = spacings(out)
+        expect(gaps.length).toBe(15)
+        // The core counts each gap down in float steps of dt: allow 3 samples.
+        for (const g of gaps) expect(Math.abs(g - want), `div ${i} clock ${clock}`).toBeLessThan(3 / SR)
+      }
+    }
+  })
+
+  it('takes the period from the F1 clock with the Clock knob fully left', async () => {
+    // 80 BPM (the knob's left end) until a clock edge comes: 0.75 s x 1/2.
+    const early = await burst({ num: SIX[1], div: SIX[0], clock: 0, pressBlocks: [5], seconds: 1.2 })
+    for (const g of spacings(early.out)) expect(g).toBeCloseTo(0.375, 3)
+    // The 120 BPM clock on F1 gives edges at 0.5, 1 and 1.5 s; after three
+    // the mean is 0.5 s, so the spacing is 0.25 s.
+    const late = await burst({
+      num: SIX[1],
+      div: SIX[0],
+      clock: 0,
+      sources: [['clock']],
+      pressBlocks: [Math.ceil((1.6 * SR) / BLOCK)],
+      seconds: 2.5,
+    })
+    for (const g of spacings(late.out)) expect(g).toBeCloseTo(0.25, 3)
+    // Just right of the threshold, the internal clock runs at about 80 BPM.
+    const internal = await burst({
+      num: SIX[1],
+      div: SIX[0],
+      clock: 0.05,
+      sources: [['clock']],
+      pressBlocks: [Math.ceil((1.6 * SR) / BLOCK)],
+      seconds: 2.5,
+    })
+    for (const g of spacings(internal.out)) expect(g).toBeCloseTo(f(60 / bpmOf(0.05)) * 0.5, 3)
+  })
+
+  // A float total of seconds loses precision in minutes: at 48 kHz it stops
+  // after 512 s, every measured period was then 0, and the module fell back
+  // to the internal clock. The module keeps only the time since the last edge.
+  it('measures the F1 clock right after 10 minutes of running', async () => {
+    const { engine } = await load(desc)
+    engine.setControl(NUM, SIX[1])
+    engine.setControl(DIV, SIX[0])
+    engine.setControl(CLOCK, 0)
+    engine.process()
+    runSilent(engine, 600)
+    engine.setSource(F1, 'clock')
+    // Edges at 0, 0.5, 1 and 1.5 s from here; the first only sets the
+    // trigger's state, and the next three fill the mean with 0.5 s.
+    render(engine, 1.6)
+    press(engine, MANUAL)
+    // The press acts on the first sample, so count from a 0 V sample.
+    const gaps = spacings([0, ...render(engine, 1)])
+    expect(gaps.length).toBe(2)
+    for (const g of gaps) expect(g).toBeCloseTo(0.25, 3)
+  })
+
+  it('starts a burst on a trigger at F2 and ignores triggers while one runs', async () => {
+    const { engine } = await load(desc)
+    engine.setControl(NUM, SIX[3])
+    engine.setControl(DIV, SIX[2])
+    engine.setSource(F2, 'trigger')
+    engine.process()
+    engine.fire(F2)
+    const first = render(engine, 0.2)
+    engine.fire(F2)
+    press(engine, MANUAL)
+    const rest = render(engine, 1)
+    // Six triggers, 1/4 of a 180 BPM beat apart: 0.42 s in all. The first
+    // starts on the first sample of `first`, so count from a 0 V sample.
+    expect(risingEdges([0, ...first, ...rest]).length).toBe(6)
+  })
+
+  it('fires each trigger as 10 V for 5 ms, at 48000 and 44100 Hz', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      const { out } = await burst({ num: SIX[3], pressBlocks: [3], sampleRate, seconds: 1 })
+      expect(out.every((v) => v === 0 || v === 10)).toBe(true)
+      for (const e of risingEdges(out)) {
+        let len = 0
+        while (out[e + len] === 10) len++
+        expect(len, `${sampleRate} Hz`).toBeGreaterThanOrEqual(Math.floor(0.005 * sampleRate))
+        expect(len, `${sampleRate} Hz`).toBeLessThanOrEqual(Math.ceil(0.005 * sampleRate) + 1)
+      }
+    }
+  })
+
+  it('adds the F3 CV to the Burst knob, 5 V for the whole range', async () => {
+    const plus = await burst({
+      num: 0,
+      div: SIX[5],
+      sources: [null, null, ['voltage', { volts: 5 }]],
+      pressBlocks: [5],
+    })
+    expect(risingEdges(plus.out).length).toBe(16)
+    const minus = await burst({
+      num: 1,
+      div: SIX[5],
+      sources: [null, null, ['voltage', { volts: -5 }]],
+      pressBlocks: [5],
+    })
+    expect(risingEdges(minus.out).length).toBe(1)
+  })
+
+  it('lights the LED while the output is high', async () => {
+    const { out, lights } = await burst({ num: SIX[5], div: SIX[3], pressBlocks: [5], seconds: 1 })
+    expect(lights).toEqual(lights.map((_, b) => (out[b * BLOCK + BLOCK - 1] === 10 ? 1 : 0)))
+    expect(lights.some((v) => v === 1)).toBe(true)
+  })
+
+  it('stays inside 0..10 V with no NaN at every knob and CV extreme', async () => {
+    for (const num of [0, 1]) {
+      for (const div of [0, 1]) {
+        for (const clock of [0, 1]) {
+          for (const volts of [-5, 10]) {
+            const sources = [['clock', { width: 1 }], ['clock'], ['voltage', { volts }]]
+            const { out } = await burst({ num, div, clock, sources, bpm: 600, seconds: 1 })
+            expect(
+              out.every((v) => Number.isFinite(v) && (v === 0 || v === 10)),
+              `num ${num} div ${div} clock ${clock} F3 ${volts} V`,
+            ).toBe(true)
+          }
+        }
+      }
+    }
+  })
+
+  it('reads a NaN on F3 as the top of its range, ignores a NaN on F1 and F2, and recovers', async () => {
+    const nan = ['voltage', { volts: NaN }]
+    const top = await burst({ num: 0, div: SIX[5], sources: [null, null, nan], pressBlocks: [5] })
+    expect(risingEdges(top.out).length).toBe(16)
+    const { engine, out } = await burst({ clock: 0, sources: [nan, nan], seconds: 0.5 })
+    expect(out.every((v) => v === 0)).toBe(true)
+    engine.setSource(F2, 'clock')
+    // A NaN leaves the trigger uninitialized, so the clock's first gate only
+    // sets its state; the burst starts on the next one.
+    const after = render(engine, 1.5)
+    expect(after.every((v) => v === 0 || v === 10)).toBe(true)
+    expect(risingEdges(after).length).toBeGreaterThanOrEqual(4)
+  })
+})
+
+describe('MOD1 utilities with a NaN on a knob', () => {
+  const utilities = modules.filter((m) =>
+    [
+      'mod1-dual-ad-env',
+      'mod1-logic-pair',
+      'mod1-random-cv',
+      'mod1-random-lag',
+      'mod1-tap-tempo',
+      'mod1-terrain-lfo',
+      'mod1-trigger-burst',
+    ].includes(m.slug),
+  )
+
+  // Rack never holds a NaN param, so each glue puts a knob that gets a NaN
+  // back to its default. Each run starts from the module's default sources
+  // and sends one manual trigger to each other trigger input, as a reader
+  // would, so the outputs move.
+  it.each(utilities.map((d) => [d.slug, d]))(
+    '%s plays as at its defaults after a NaN on each knob',
+    async (_, desc) => {
+      const run = async (index) => {
+        const { engine } = await load(desc)
+        if (index !== null) engine.setControl(index, NaN)
+        for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+        const manual = desc.inputs.filter((j) => j.kind === 'trigger' && initialSourceKind(j) === 'off')
+        for (const j of manual) engine.setSource(j.index, 'trigger')
+        engine.process()
+        for (const j of manual) engine.fire(j.index)
+        return renderAll(engine, 2).outs
+      }
+      const base = await run(null)
+      expect(base.some((out) => span(out) > 0.1)).toBe(true)
+      for (const c of desc.controls.filter((x) => x.type === 'knob')) {
+        const outs = await run(c.index)
+        outs.forEach((out, j) => expect(worstDiff(out, base[j]), `${c.name}, output ${j}`).toBe(0))
+      }
+    },
+  )
 })
