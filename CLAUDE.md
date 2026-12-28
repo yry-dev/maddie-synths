@@ -199,8 +199,9 @@ When adding or changing a module, find the closest existing sibling and match it
    `rack-plugins/src/mod2-vco.cpp`); firmwares open with an ASCII panel diagram
    (see `firmwares/hagiwo-mod2/mod2-vco/mod2-vco.ino`). Keep this.
 4. Mod2 Rack modules extend `Mod2Module` (panel-style persistence) and use
-   `setMod2Panel`/`appendMod2PanelMenu`; knobs that mirror the hardware's
-   reverse-wired pots use `Reversed<>` (`rack-plugins/src/plugin.hpp`).
+   `setMod2Panel`/`appendMod2PanelMenu`. Knobs use the plain Rack widgets
+   (`RoundBlackKnob`): on the hardware, a pot turned clockwise raises its
+   value, as a Rack knob does.
 5. Comment density is deliberately high and explains *why* (hardware quirks,
    licensing, build constraints) — match it. Tabs in Rack C++ sources.
 

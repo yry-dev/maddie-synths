@@ -92,10 +92,13 @@ describe('knob controls', () => {
   const knob = { min: 0, max: 1, default: 0.5 }
   const chord = { min: 0, max: 23, snap: true, choices: Array.from({ length: 24 }, (_, i) => `c${i}`) }
 
-  it('draws the Reversed<> sweep: low values point right, high values left', () => {
-    expect(knobAngle(knob, 0)).toBeCloseTo(0.83 * 180, 6)
-    expect(knobAngle(knob, 1)).toBeCloseTo(-0.83 * 180, 6)
+  it('turns clockwise as the value rises: low values point left, high values right', () => {
+    expect(knobAngle(knob, 0)).toBeCloseTo(-0.83 * 180, 6)
+    expect(knobAngle(knob, 1)).toBeCloseTo(0.83 * 180, 6)
     expect(knobAngle(knob, 0.5)).toBeCloseTo(0, 6)
+    expect(knobAngle(knob, 0.75)).toBeGreaterThan(knobAngle(knob, 0.25))
+    expect(knobAngle(chord, 0)).toBeCloseTo(-0.83 * 180, 6)
+    expect(knobAngle(chord, 23)).toBeCloseTo(0.83 * 180, 6)
   })
 
   it('raises the value on an upward drag and clamps it', () => {
