@@ -45,7 +45,9 @@ Key Variables:
       ╚═══════════╝
 
 Version History:
-  - 1.0 ACIDWALK303 generative 303 voice + sequencer
+  - 1.0 ACIDWALK303 generative 303 voice + sequencer, from the modulove MOD2
+        firmware collection (Firmware/mod303)
+        https://github.com/modulove/MOD2/blob/main/Firmware/mod303/mod303.ino
   - 1.1 Forked and refactored for maddie synths
   - 1.2 Voice + sequencer moved to the shared <Acid303Core.h> core
         (shared with the VCV Rack port); sketch is now hardware glue only.

@@ -34,9 +34,9 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-acid303/mod2-acid303.ino, a CC0 1.0 firmware for the HAGIWO Mod2
-	whose sketch names no upstream author; CC0 places no conditions on
-	derivative works.
+	Port of firmwares/mod2-acid303/mod2-acid303.ino, which is based on MOD303
+	"ACIDWALK303" from the modulove MOD2 firmware collection
+	(github.com/modulove/MOD2, Firmware/mod303). See that folder's LICENSE.md.
 */
 
 struct Acid303 : Mod2Module {
