@@ -48,7 +48,7 @@ Key Variables:
       ╚═══════════╝
 
 Version History:
-  - 1.0 Init: initial release
+  - 1.0 Kick firmware by Hagiwo
   - 1.1 Fix: EEPROM-related malfunction
   - 1.2 Add: pickup feature for smooth parameter transitions
   - 1.3 Forked and refactored for maddie synths
