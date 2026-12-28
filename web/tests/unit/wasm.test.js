@@ -1203,11 +1203,15 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-eg'))('mod1-eg behavior', ()
 
 describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', () => {
   const desc = modules.find((m) => m.slug === 'mod2-vco')
-  const [WAVE, TUNE, FM, OCT] = [0, 1, 2, 3]
+  const [WAVE, TUNE, POT3, OCT] = [0, 1, 2, 3]
   const CV = 2
   // A Wave knob value inside each of the six zones: sine, triangle, square,
   // saw, FM 4x, FM 2x.
   const WAVE_ZONES = [0, 0.1, 0.4, 0.6, 0.8, 1]
+  const PLAIN_WAVES = WAVE_ZONES.slice(0, 4)
+  const FM_WAVES = WAVE_ZONES.slice(4)
+  // POT3's pitch span in octaves, kVcoPot3SpanOct in VcoCore.h.
+  const SPAN_OCT = f(f(8.3) * f(33 / 55))
 
   // Set the knobs and the CV source, run one block, press the octave button
   // `octave` times, then run `seconds`. Each press takes two blocks: one with
@@ -1215,11 +1219,19 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
   // button once per block and counts only a change from up to down. The
   // first block lets the button trigger see the button up: like Rack's, it
   // starts uninitialized. The returned jacks include all these blocks.
-  async function vco({ wave = 0, tune = 0.5, fm = 0.5, octave = 0, cv = null, seconds = 1, sampleRate = SR } = {}) {
+  async function vco({
+    wave = 0,
+    tune = 0.5,
+    pot3 = desc.controls[POT3].default,
+    octave = 0,
+    cv = null,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
     const { engine } = await load(desc, sampleRate)
     engine.setControl(WAVE, wave)
     engine.setControl(TUNE, tune)
-    engine.setControl(FM, fm)
+    engine.setControl(POT3, pot3)
     if (cv) engine.setSource(CV, cv[0], cv[1])
     const out = [...engine.process()[0].buf]
     const ins = [...engine.inputs[0].buf]
@@ -1240,15 +1252,19 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
   }
 
   // A plain JS copy of the Rack module's process() (rack-plugins/src/
-  // mod2-vco.cpp) with the core's vcoWaveSelect, polyBLEP and VcoCore::process
-  // (VcoCore.h). It returns the audio volts per sample. Press number i of the
-  // octave button lands at the start of block 2i - 1, as in vco() above.
-  function rackReference({ wave, tune, fm, octave, cvIn, sampleRate }) {
+  // mod2-vco.cpp) with the core's vcoWaveSelect, vcoPot3, polyBLEP and
+  // VcoCore::process (VcoCore.h). It returns the audio volts per sample. Press
+  // number i of the octave button lands at the start of block 2i - 1, as in
+  // vco() above.
+  function rackReference({ wave, tune, pot3, octave, cvIn, sampleRate }) {
     const dt = f(1 / sampleRate)
     const zones = [32, 248, 514, 720, 926].map((a) => f(a / 1023))
     const z = zones.findIndex((edge) => f(wave) < edge)
     const waveIndex = z === -1 ? 5 : z
-    const fmAmount = f(f(fm) * 4)
+    // vcoPot3(): FM depth in the FM waves, pitch offset in the others.
+    const p = f(pot3) > 0 ? (f(pot3) < 1 ? f(pot3) : 1) : 0
+    const fmAmount = waveIndex >= 4 ? f(p * 4) : 0
+    const pitchOct = waveIndex >= 4 ? 0 : f(f(p - 1) * SPAN_OCT)
     const baseFreq = f(320 + f(90 * f(tune)))
     const polyBLEP = (t, d) => {
       if (t < d) {
@@ -1266,7 +1282,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
     let lp = 0
     for (let s = 0; s < out.length; s++) {
       const octShift = Math.min(octave, Math.floor((Math.floor(s / BLOCK) + 1) / 2)) % 4
-      const freq = rackClamp(f(baseFreq * f(2 ** f(octShift + cvIn[s]))), 1, 20000)
+      const freq = rackClamp(f(baseFreq * f(2 ** f(f(octShift + pitchOct) + cvIn[s]))), 1, 20000)
       const t = phase
       const dp = f(freq * dt)
       let x
@@ -1301,12 +1317,16 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
 
   it('matches a JS copy of the Rack module within 1 mV, at 48000 and 44100 Hz', async () => {
     const cases = [
-      ...WAVE_ZONES.map((wave, i) => ({ wave, tune: 0.3, fm: 0.7, octave: i % 4 })),
+      ...WAVE_ZONES.map((wave, i) => ({ wave, tune: 0.3, pot3: 0.7, octave: i % 4 })),
       // A note sequence and an LFO on CV.
-      { wave: 0.6, tune: 0.8, fm: 0.5, octave: 1, cv: ['sequence', { notes: '0 7 12 3', octave: -1 }] },
-      { wave: 0.4, tune: 0.1, fm: 0.5, octave: 0, cv: ['lfo', { rate: 5, level: 0.5 }] },
+      { wave: 0.6, tune: 0.8, pot3: 0.5, octave: 1, cv: ['sequence', { notes: '0 7 12 3', octave: -1 }] },
+      { wave: 0.4, tune: 0.1, pot3: 0.9, octave: 0, cv: ['lfo', { rate: 5, level: 0.5 }] },
+      { wave: 0.8, tune: 0.5, pot3: 0.2, octave: 2, cv: ['lfo', { rate: 3, level: 0.5 }] },
       // Four presses wrap the octave back to 0.
-      { wave: 1, tune: 1, fm: 1, octave: 4 },
+      { wave: 1, tune: 1, pot3: 1, octave: 4 },
+      // POT3 at both ends of the plain-wave pitch range.
+      { wave: 0.1, tune: 0.5, pot3: 0, octave: 3 },
+      { wave: 0.6, tune: 0.5, pot3: 1, octave: 0 },
     ]
     for (const sampleRate of [48000, 44100]) {
       for (const c of cases) {
@@ -1362,15 +1382,64 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
     }
   })
 
-  it('changes the FM waves with FM depth, and leaves the sine alone', async () => {
-    for (const wave of [0.8, 1]) {
-      const a = (await vco({ wave, fm: 0, seconds: 0.1 })).out
-      const b = (await vco({ wave, fm: 1, seconds: 0.1 })).out
-      expect(worstDiff(a, b), `wave ${wave}`).toBeGreaterThan(1)
+  it('defaults POT3 to fully clockwise, the no-offset end', () => {
+    expect(desc.controls[POT3].default).toBe(1)
+  })
+
+  it('changes the pitch and not the timbre with POT3 in each plain wave', async () => {
+    const hz = async (opts) => risingZeroCrossings((await vco({ ...opts, seconds: 1 })).out)
+    for (const wave of PLAIN_WAVES) {
+      // Half way down is about 2.49 octaves below the clockwise end.
+      const top = await hz({ wave, pot3: 1 })
+      const half = await hz({ wave, pot3: 0.5 })
+      expect(Math.abs(top - 365), `wave ${wave}`).toBeLessThanOrEqual(2)
+      expect(half / top, `wave ${wave}`).toBeCloseTo(2 ** (-SPAN_OCT / 2), 2)
+      // The same pitch from POT3 half way and from POT3 at the top with
+      // CV making up the difference gives the same samples: POT3 moved only
+      // the pitch.
+      const a = (await vco({ wave, pot3: 0.5, cv: ['voltage', { volts: SPAN_OCT / 2 }], seconds: 0.1 })).out
+      const b = (await vco({ wave, pot3: 1, cv: ['voltage', { volts: 0 }], seconds: 0.1 })).out
+      expect(worstDiff(a, b), `wave ${wave}`).toBeLessThan(1e-4)
     }
-    const a = (await vco({ wave: 0, fm: 0, seconds: 0.1 })).out
-    const b = (await vco({ wave: 0, fm: 1, seconds: 0.1 })).out
-    expect(worstDiff(a, b)).toBe(0)
+  })
+
+  it('changes the FM depth and not the pitch with POT3 in each FM wave', async () => {
+    // Tune for 375 Hz, a period of exactly 128 samples at 48 kHz.
+    const tune = 55 / 90
+    const P = 128
+    for (const wave of FM_WAVES) {
+      const outs = []
+      for (const pot3 of [0, 0.5, 1]) {
+        const { out } = await vco({ wave, tune, pot3, seconds: 0.25 })
+        // Each output repeats every 128 samples: the pitch stays at 375 Hz.
+        const steady = out.subarray(4 * P)
+        expect(
+          worstDiff(steady.subarray(P), steady.subarray(0, steady.length - P)),
+          `wave ${wave} pot3 ${pot3}`,
+        ).toBeLessThan(0.01)
+        outs.push(steady)
+      }
+      // At pot3 0 there is no FM: the same samples as the sine wave at the
+      // same tune.
+      const sine = (await vco({ wave: 0, tune, pot3: 1, seconds: 0.25 })).out.subarray(4 * P)
+      expect(worstDiff(outs[0], sine), `wave ${wave}`).toBeLessThan(1e-5)
+      // The shape changes with the depth.
+      expect(worstDiff(outs[0], outs[2]), `wave ${wave}`).toBeGreaterThan(1)
+      expect(worstDiff(outs[1], outs[2]), `wave ${wave}`).toBeGreaterThan(0.5)
+    }
+  })
+
+  it('follows a wave change with POT3 at rest, and comes back to the same sound', async () => {
+    const { engine } = await vco({ wave: 0.8, pot3: 0.5, seconds: 0.1 })
+    const before = render(engine, 0.25)
+    engine.setControl(WAVE, 0.6)
+    const saw = render(engine, 1)
+    // In the saw POT3 half way is a pitch about 2.49 octaves down.
+    expect(risingZeroCrossings(saw) / 365).toBeCloseTo(2 ** (-SPAN_OCT / 2), 2)
+    engine.setControl(WAVE, 0.8)
+    const after = render(engine, 0.25)
+    for (const out of [before, saw, after]) expect(out.every((v) => Number.isFinite(v))).toBe(true)
+    expect(Math.abs(risingZeroCrossings(after) - risingZeroCrossings(before))).toBeLessThanOrEqual(1)
   })
 
   it('stays inside +/-5 V with no NaN at every wave and at both ends of the pitch range', async () => {
@@ -1380,15 +1449,35 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
           [3, 10],
           [0, -10],
         ]) {
-          for (const fm of [0, 1]) {
-            const { out } = await vco({ wave, fm, octave, cv: ['voltage', { volts }], sampleRate, seconds: 0.25 })
+          for (const pot3 of [0, 1]) {
+            const { out } = await vco({ wave, pot3, octave, cv: ['voltage', { volts }], sampleRate, seconds: 0.25 })
             expect(
               out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
-              JSON.stringify({ sampleRate, wave, octave, volts, fm }),
+              JSON.stringify({ sampleRate, wave, octave, volts, pot3 }),
             ).toBe(true)
           }
         }
       }
+    }
+  })
+
+  it('reads a NaN on POT3 as 0 in every wave, and plays on when POT3 is normal again', async () => {
+    for (const wave of WAVE_ZONES) {
+      const { engine } = await vco({ wave, seconds: 0.01 })
+      // The bench passes a NaN through to wm_set_control.
+      engine.setControl(POT3, NaN)
+      const during = render(engine, 0.1)
+      engine.setControl(POT3, 1)
+      const after = render(engine, 0.25)
+      expect(
+        during.every((v) => Number.isFinite(v)),
+        `wave ${wave}`,
+      ).toBe(true)
+      expect(
+        after.every((v) => Number.isFinite(v)),
+        `wave ${wave}`,
+      ).toBe(true)
+      expect(span(after), `wave ${wave}`).toBeGreaterThan(4)
     }
   })
 

@@ -30,13 +30,13 @@
     },
     {
       "index": 2,
-      "name": "FM depth (0–4 rad)",
+      "name": "Pitch offset (−4.98 to 0 oct); FM depth (0–4 rad) in FM waves",
       "type": "knob",
       "x": 10.04,
       "y": 58.42,
       "min": 0,
       "max": 1,
-      "default": 0.5
+      "default": 1
     },
     {
       "index": 3,
