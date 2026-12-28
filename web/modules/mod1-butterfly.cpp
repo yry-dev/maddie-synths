@@ -38,12 +38,16 @@
 	  lands on the right sample.
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary, see rack-plugins/LICENSE.md.
-	The core comes from firmwares/hagiwo-mod1/mod1-butterfly, which is forked
-	from the mod1-lorenz sketch by Robert Heel (rob-scape) in his MIT-licensed
-	hgw-mod1-firmwares (github.com/rob-scape/hgw-mod1-firmwares). The wasm file
-	built from this glue contains that core, so the page shows that credit and
-	license beside the web module.
+	MIT License for the engine: the core comes from
+	firmwares/hagiwo-mod1/mod1-butterfly, which is forked from the mod1-lorenz
+	sketch by Robert Heel (rob-scape) in his MIT-licensed hgw-mod1-firmwares
+	(github.com/rob-scape/hgw-mod1-firmwares). The notice lives at
+	firmwares/hagiwo-mod1/mod1-butterfly/LICENSE.md. The wasm file built from
+	this glue contains that core, so the page shows that credit and license
+	beside the web module.
+
+	The glue in this file is MIT License, Copyright (c) 2026 Madelyn Yeary, see
+	rack-plugins/LICENSE.md.
 */
 
 namespace {

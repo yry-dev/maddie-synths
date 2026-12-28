@@ -38,11 +38,15 @@
 	  are still read sample by sample.
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary, see rack-plugins/LICENSE.md.
-	The core comes from firmwares/hagiwo-mod1/mod1-lfo, HAGIWO's LFO firmware
-	for MOD1, which HAGIWO dedicated to the public domain under CC0 1.0 (see
-	that folder's LICENSE.md). CC0 places no conditions on derivative works.
-	The page shows that credit beside the web module.
+	CC0 1.0 Universal for the engine: the original LFO firmware is by HAGIWO,
+	from the MOD1 firmware collection (github.com/modulove/MOD1), and HAGIWO
+	dedicated it to the public domain. The notice lives at
+	firmwares/hagiwo-mod1/mod1-lfo/LICENSE.md. The wasm file built from this
+	glue contains the engine, so the page shows that credit and license beside
+	the web module.
+
+	The glue in this file is MIT License, Copyright (c) 2026 Madelyn Yeary, see
+	rack-plugins/LICENSE.md.
 */
 
 namespace {

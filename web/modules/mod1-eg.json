@@ -96,10 +96,10 @@
     }
   ],
   "credit": {
-    "text": "EG by HAGIWO (public domain, CC0 1.0); core rewrite by Madelyn Yeary",
+    "text": "EG by HAGIWO, published on note.com",
     "url": "https://note.com/solder_state/n/n7499f01be846",
-    "license": "MIT License",
-    "licenseUrl": "https://opensource.org/license/mit"
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
   },
   "glueLicense": "MIT"
 }

@@ -12,8 +12,12 @@ Reads rack-plugins/src/<name>.cpp and writes:
 The parser reads what the Rack module states plainly: the core includes, the
 enums, the config*() calls, the mm2px(Vec(x, y)) widget lines, the panel SVG
 and the right-click menu items. It cannot read process(), so it cannot know an
-output's kind or volt range, and it cannot know the upstream credit. Each value
-that it cannot fill in becomes a "FILL IN: ..." string in the JSON. Each thing
+output's kind or volt range, and it cannot know the upstream credit text and
+link. A web module's credit names the licence of its firmware, not the MIT
+licence of the core rewrite or the glue: the script reads the first heading of
+firmwares/<platform>/<name>/LICENSE.md and fills in the licence name and link
+from LICENSES, and it puts the first paragraph of that file in the credit hint.
+Each value that it cannot fill in becomes a "FILL IN: ..." string in the JSON. Each thing
 it is not sure of, or leaves out, becomes a "FILL IN: check ..." line in the
 glue header. A latch whose Rack switch names its two states gets those names
 as its "choices". The glue starts with an #error line. So `make web-wasm` fails
@@ -60,6 +64,37 @@ LIGHT_COLORS = {"GreenLight": "#4cff4c"}
 
 INPUT_KINDS = "trigger, gate, cv, voct or audio"
 OUTPUT_KINDS = "audio, cv or gate"
+
+# First heading of a firmware LICENSE.md -> (licence name, licence link) for
+# the web module's credit. Each link is one that the repo already holds.
+LICENSES = {
+    "# CC0 1.0 Universal (CC0 1.0) Public Domain Dedication": (
+        "CC0 1.0 Universal",
+        "https://creativecommons.org/publicdomain/zero/1.0/legalcode",
+    ),
+    "# Apache License 2.0": ("Apache License 2.0", "https://www.apache.org/licenses/LICENSE-2.0"),
+    "# MIT License": ("MIT License", "https://opensource.org/license/mit"),
+    "# GNU General Public License v3.0": ("GNU General Public License v3.0", "https://www.gnu.org/licenses/gpl-3.0.txt"),
+}
+
+
+def firmware_license(root, name):
+    """(repo path, first heading, first paragraph) of the firmware's LICENSE.md,
+    firmwares/<platform>/<name>/LICENSE.md, or None if there is none."""
+    base = os.path.join(root, "firmwares")
+    for plat in sorted(os.listdir(base)):
+        path = os.path.join(base, plat, name, "LICENSE.md")
+        if os.path.isfile(path):
+            lines = [l.strip() for l in open(path, encoding="utf-8").read().splitlines()]
+            heading = lines[0] if lines else ""
+            para = []
+            for l in lines[1:]:
+                if l:
+                    para.append(l)
+                elif para:
+                    break
+            return os.path.relpath(path, root), heading, " ".join(para)
+    return None
 
 
 class Notes:
@@ -598,6 +633,29 @@ def control_entry(rack, ident, index, notes):
     return entry
 
 
+def credit(root, name, notes):
+    """The JSON credit: the licence from the firmware's LICENSE.md, and FILL IN
+    for the text and the link, with that file's first paragraph as a hint."""
+    text = f"{MARK}: '<Module> by <author>, from <project>'. See the License block in rack-plugins/src/{name}.cpp"
+    c = {
+        "text": text,
+        "url": f"{MARK}: link to the upstream project",
+        "license": f"{MARK}: the upstream license name",
+        "licenseUrl": f"{MARK}: link to the license text",
+    }
+    lic = firmware_license(root, name)
+    if lic is None:
+        notes.add(f"no firmwares/*/{name}/LICENSE.md; fill in the credit license from the firmware's own notice")
+        return c
+    path, heading, para = lic
+    c["text"] = f"{text}. {path} says: {para}" if para else text
+    if heading in LICENSES:
+        c["license"], c["licenseUrl"] = LICENSES[heading]
+    else:
+        notes.add(f'{path} starts with "{heading}", which is not a licence the script knows; fill in the credit license')
+    return c
+
+
 def build(root, name, notes):
     rack = parse_rack_module(root, name, notes)
     pj_entry = check_in_rack_build(root, name)
@@ -770,12 +828,7 @@ def build(root, name, notes):
         "lights": lights,
         "inputs": inputs,
         "outputs": outputs,
-        "credit": {
-            "text": f"{MARK}: '<Module> by <author>, from <project>'. See the License block in rack-plugins/src/{name}.cpp",
-            "url": f"{MARK}: link to the upstream project",
-            "license": f"{MARK}: the upstream license name",
-            "licenseUrl": f"{MARK}: link to the license text",
-        },
+        "credit": credit(root, name, notes),
         "glueLicense": "MIT",
     }
     return rack, desc, settings
@@ -1132,7 +1185,8 @@ Steps, in order:
   3. Delete the #error line.
   4. In web/modules/{name}.json, replace every "{MARK}" value: the description,
      each input and output kind, each output range (the clamp in process()),
-     each light name, and the credit.{" Check the items listed above." if notes.items else ""}
+     each light name, and the credit text and link. The credit license comes
+     from the firmware's LICENSE.md; check it.{" Check the items listed above." if notes.items else ""}
   5. Run `make web-wasm`, then in web/: `pnpm test` and `pnpm format`.
   6. Add tests for this module's own behavior to web/tests/unit/wasm.test.js,
      as the mod2-chordal and mod1-butterfly blocks do.

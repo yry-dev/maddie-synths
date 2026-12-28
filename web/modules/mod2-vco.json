@@ -78,10 +78,10 @@
     }
   ],
   "credit": {
-    "text": "VCO by HAGIWO (public domain, CC0 1.0; link: author's blog); core rewrite by Madelyn Yeary",
+    "text": "VCO by HAGIWO (the link goes to the author's blog)",
     "url": "https://note.com/solder_state",
-    "license": "MIT License",
-    "licenseUrl": "https://opensource.org/license/mit"
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
   },
   "glueLicense": "MIT"
 }

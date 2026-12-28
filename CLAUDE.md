@@ -153,7 +153,9 @@ with a package manager (pnpm) and a test framework (Vitest).
   setting becomes a setting in that interface. `web/modules/<name>.json` lists
   the controls, settings, jacks and LEDs with the Rack widget's `mm2px` hole
   centers, each output's kind (`audio`, `cv`, `gate`) and volt range, and the
-  upstream credit and license. A latch control may name its off and on
+  upstream credit and license. The credit names the firmware's license, as
+  the firmware folder's `LICENSE.md` states it, not the MIT license of the
+  core rewrite or the glue. A latch control may name its off and on
   states in `choices`. An input may set `defaultSource`, the bench source it
   starts with (for example `"clock"` on a sequencer's clock jack); an input
   without one starts Off. The glue copies Rack's I/O helpers from the

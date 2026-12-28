@@ -42,11 +42,15 @@
 	  still read sample by sample.
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary, see rack-plugins/LICENSE.md.
-	The core comes from firmwares/hagiwo-mod2/mod2-vco, HAGIWO's VCO firmware
-	for MOD2, which HAGIWO dedicated to the public domain under CC0 1.0 (see
-	that folder's LICENSE.md). CC0 places no conditions on derivative works.
-	The page shows that credit beside the web module.
+	CC0 1.0 Universal for the engine: the original VCO firmware is by HAGIWO,
+	who dedicated it to the public domain. The notice lives at
+	firmwares/hagiwo-mod2/mod2-vco/LICENSE.md. The repo records no page for
+	this firmware, so the page links to HAGIWO's blog. The wasm file built from
+	this glue contains the engine, so the page shows that credit and license
+	beside the web module.
+
+	The glue in this file is MIT License, Copyright (c) 2026 Madelyn Yeary, see
+	rack-plugins/LICENSE.md.
 */
 
 namespace {

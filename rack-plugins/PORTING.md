@@ -62,7 +62,9 @@ change for it. `docs/adr/0001-web-modules-compile-the-core.md` records why.
   and the bench treat all web modules alike.
 - `web/modules/<name>.json` describes the controls and jacks with the Rack
   widget's `mm2px(Vec(...))` hole centers, and carries the upstream credit and
-  license. A control is a `knob`, a `button` (momentary, like `VCVButton`) or a
+  license. The credit names the license of the firmware, as the firmware
+  folder's `LICENSE.md` and the sketch header state it, not the MIT license of
+  the core rewrite or the glue. The scaffold fills it in from that file. A control is a `knob`, a `button` (momentary, like `VCVButton`) or a
   `latch` (a toggle param, like `VCVLatch`). A latch may have `choices`: the
   names of its off and on states, in the order of the Rack switch's labels.
   The page shows the current name. Each output has a `kind` (`audio`,
