@@ -162,6 +162,12 @@ Platform code stays thin and owns only I/O:
    pots/jacks/LED, feed normalised controls into the core, scale core output to
    Rack voltages. Register it in `plugin.cpp`, `plugin.hpp`, `plugin.json`.
 5. **Build both** (`make <firmware>` and `cd rack-plugins && make`).
+6. **Give the firmware folder a `LICENSE.md`.** Its first line names the
+   licence (`# MIT License`, `# Apache License 2.0`, `# CC0 1.0 Universal …`
+   or `# GNU General Public License v3.0`). `make rack-dist` copies each MIT
+   or Apache 2.0 one into the package's `LICENSES/UPSTREAM-NOTICES.md`
+   (`scripts/_rack_notices.py`), and stops when a module in the build has no
+   `LICENSE.md` or names another licence.
 
 See `LorenzCore.h` + `mod1-butterfly` + `mod1-butterfly.cpp` (CV/control example) and
 `ClavesCore.h` + `mod2-claves` + `mod2-claves.cpp` (audio example) as references.

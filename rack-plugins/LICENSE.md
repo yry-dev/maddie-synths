@@ -103,6 +103,16 @@ substantial portion of the software. The full notice is kept at
 `firmwares/rabid-audio-clk/LICENSE.md`. Keep it there, and ship it with any
 distribution of this plugin.
 
+## Notices in the plugin package
+
+`make rack-dist` puts a `LICENSES/` folder into the package beside this file.
+It holds `Apache-2.0.txt`, a copy of the repo's `LICENSES/Apache-2.0.txt`, and
+`UPSTREAM-NOTICES.md`. `scripts/_rack_notices.py` writes that file for each
+build. It joins the notice of the shared cores, the `LICENSE.md` of each MIT
+or Apache 2.0 firmware named above whose module is in the build, and, when
+the build compiles them, the notices of the fetched Mutable Instruments
+libraries.
+
 ## Not covered
 
 - `.Rack-SDK/` is a vendored copy of the third-party VCV Rack SDK. It is

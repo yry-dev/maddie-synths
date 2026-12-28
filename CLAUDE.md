@@ -233,7 +233,14 @@ Unit tests exist only in `web/` (`pnpm test`). The verify harness is:
   a Rack `.cpp`, checks `plugin.json` slug ↔ SVG ↔ model registration, and
   checks that each web module mirrors a MOD1 or MOD2 Rack module in the
   build. It also lists the MOD1 and MOD2 Rack modules in the build that have
-  no web module (a report; it never fails). Run it after any porting work.
+  no web module (a report; it never fails). Last, it compiles
+  `scripts/_check_timers.cpp` with the host `c++` and runs it: ten minutes of
+  simulated time, then a check of the core timers. Run it after any porting work.
+- `make rack-dist` then `make rack-dist-check` (add `MI=1` when the build
+  compiled the Mutable Instruments libraries) — checks that the package
+  carries `LICENSE.md`, `LICENSES/Apache-2.0.txt` and
+  `LICENSES/UPSTREAM-NOTICES.md` with each upstream author. `make rack-dist`
+  writes that folder with `scripts/_rack_notices.py`; CI runs the same check.
 - `make dist` locally / CI — batch firmware build that skips (not aborts on)
   per-firmware failures; `make <firmware>` fails hard for a single target.
 - `make web` then `cd web && pnpm test` — builds every web module's wasm and
@@ -250,7 +257,8 @@ Unit tests exist only in `web/` (`pnpm test`). The verify harness is:
 - Build one firmware: `make mod1-euclidean`
 - Flash: `make upload FW=<name> PORT=<port>` (discover ports: `make board-list`)
 - Build Rack plugin: `make rack` (vendored SDK) or `make rack RACK_DIR=~/Rack-SDK`
-- Install into Rack: `make rack-install`; package: `make rack-dist`
+- Install into Rack: `make rack-install`; package: `make rack-dist`; check the
+  package licences: `make rack-dist-check`
 - Everything: `make everything`; clean: `make clean` / `make rack-clean` / `make clean-all`
 - Web modules: `make web` (wasm + panels + `pnpm install` + `pnpm build`),
   `make web-wasm` (wasm + panels only), `make web-embed` (the embed build for
