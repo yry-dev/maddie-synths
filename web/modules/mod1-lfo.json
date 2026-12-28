@@ -96,10 +96,10 @@
     }
   ],
   "credit": {
-    "text": "LFO by HAGIWO, from the MOD1 firmware collection (public domain, CC0 1.0); core rewrite by Madelyn Yeary",
+    "text": "LFO by HAGIWO, from the MOD1 firmware collection",
     "url": "https://github.com/modulove/MOD1/tree/main/Firmware",
-    "license": "MIT License",
-    "licenseUrl": "https://opensource.org/license/mit"
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
   },
   "glueLicense": "MIT"
 }

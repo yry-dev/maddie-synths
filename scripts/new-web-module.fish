@@ -15,10 +15,11 @@
 # `make web-wasm` fails until you copy the Rack module's process() into it and
 # delete that line. `pnpm test` fails while either file holds a "FILL IN"
 # marker. The JSON marks the description, each input and output kind, each
-# output range, each light name and the credit. The glue marks its header
-# comment, wm_process(), and one "FILL IN: check ..." line for each thing the
-# parser was not sure of or left out. The script prints the steps that finish
-# the module.
+# output range, each light name, and the credit text and link. It fills in the
+# credit license from the firmware's LICENSE.md, because a web module's credit
+# names its firmware's license. The glue marks its header comment,
+# wm_process(), and one "FILL IN: check ..." line for each thing the parser was
+# not sure of or left out. The script prints the steps that finish the module.
 #
 # Only MOD1 and MOD2 modules in the Rack build get a web module
 # (scripts/_web_module_scope.py). The script refuses any other module, refuses
