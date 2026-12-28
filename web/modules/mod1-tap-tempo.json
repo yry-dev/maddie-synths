@@ -1,0 +1,105 @@
+{
+  "slug": "mod1-tap-tempo",
+  "name": "Tap Tempo",
+  "description": "A master clock with a 4x output, a multiply output and two divide outputs. It starts at 120 BPM; tap the button four times in a steady beat to set a new tempo, and turn the knobs to change the rates.",
+  "panel": {
+    "svg": "mod1-tap-tempo.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "F2 multiply rate (1..16x)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 1,
+      "name": "F3 divide rate (1..1/16)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 2,
+      "name": "F4 divide rate (1..1/16)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 3,
+      "name": "Tap tempo",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Master beat",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "4x clock",
+      "short": "F1",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Multiply clock",
+      "short": "F2",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Divide clock",
+      "short": "F3",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 3,
+      "name": "Divide clock",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Tap Tempo Clock by HAGIWO, published on note.com",
+    "url": "https://note.com/solder_state/n/nc05d8e8fd311",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

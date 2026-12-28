@@ -1,0 +1,105 @@
+{
+  "slug": "mod1-dual-ad-env",
+  "name": "Dual ENV",
+  "description": "Two attack-decay envelopes that share their times. The bench clock on F3 starts envelope 2; the button or F1 starts envelope 1. Turn up Variation to hear each envelope change its length from one trigger to the next.",
+  "panel": {
+    "svg": "mod1-dual-ad-env.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Attack time",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.1
+    },
+    {
+      "index": 1,
+      "name": "Release time",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.3
+    },
+    {
+      "index": 2,
+      "name": "Timing variation",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 3,
+      "name": "Trigger Env 1",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Envelope 1",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger 1",
+      "short": "F1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Trigger 2",
+      "short": "F3",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 112.28,
+      "defaultSource": "clock"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 1,
+      "name": "Envelope 2",
+      "short": "F4",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    },
+    {
+      "index": 0,
+      "name": "Envelope 1",
+      "short": "F2",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "credit": {
+    "text": "Dual AD by Robert Heel (rob-scape), from hgw-mod1-firmwares",
+    "url": "https://github.com/rob-scape/hgw-mod1-firmwares",
+    "license": "MIT License",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  "glueLicense": "MIT"
+}

@@ -21,11 +21,11 @@
 // staircase — which is what the original module puts out too.
 //
 // License:
-// Derived from the GRAINS `switchblade` firmware (github.com/eclab/grains) under
-// the Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives at
-// firmwares/mod1-switchblade/LICENSE.md and Apache 2.0 requires it to ship with
-// any copy of this header — the CC0 cores next to it have no such condition, so
-// don't fold this one into them.
+// Derived from the GRAINS `switchblade` firmware (github.com/eclab/grains)
+// under the Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice
+// lives at firmwares/mod1-switchblade/LICENSE.md and Apache 2.0 requires it to
+// ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 // sc_dsp.h would give us xorshift32/noise1f, but it cannot be included from an
 // AVR sketch: its biquad coefficients are named B0..B2, and Arduino's binary.h

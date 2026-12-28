@@ -1,0 +1,105 @@
+{
+  "slug": "mod1-terrain-lfo",
+  "name": "Terrain LFO",
+  "description": "Three slow LFOs that read random wave shapes at three close speeds, so they drift in and out of step. It runs on its own; press the button for new shapes, and turn up SloMo probability for random slow-downs.",
+  "panel": {
+    "svg": "mod1-terrain-lfo.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Base speed",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "SloMo probability",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 2,
+      "name": "Knots per waveform",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 3,
+      "name": "Generate new terrains",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Generating",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Speed CV (0..5V -> 0..1 Hz)",
+      "short": "F1",
+      "kind": "cv",
+      "x": 5.31,
+      "y": 99.32
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Terrain 1",
+      "short": "F2",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 1,
+      "name": "Terrain 2",
+      "short": "F3",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 2,
+      "name": "Terrain 3",
+      "short": "F4",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Terrain LFO by Robert Heel (rob-scape), from hgw-mod1-firmwares (mod1-1D-wavetable)",
+    "url": "https://github.com/rob-scape/hgw-mod1-firmwares",
+    "license": "MIT License",
+    "licenseUrl": "https://opensource.org/license/mit"
+  },
+  "glueLicense": "MIT"
+}

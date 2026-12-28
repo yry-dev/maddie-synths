@@ -8,7 +8,12 @@
  * 0.3 octave per volt, and a +/-5 V jack plays 0 V at the base pitch. Every
  * CV jack then uses the same span of pitch, whatever its voltage range.
  * MONITOR_MIN_HZ and MONITOR_MAX_HZ are only a guard. On a gate output, the
- * tone plays at MONITOR_BASE_HZ while the gate is open.
+ * tone plays at MONITOR_BASE_HZ while the gate is open. A trigger of 1 to 5 ms
+ * is shorter than the fade, so it would be nearly silent: after each rise the
+ * tone holds for at least GATE_HOLD_SECONDS, but for no more than
+ * GATE_HOLD_SHARE of the time since the rise before, so a fast train of
+ * triggers stays a train of separate notes. A gate longer than the hold
+ * sounds exactly as long as it is open.
  *
  * The level always moves in a short fade, so the tone does not click when the
  * monitor starts, stops, or follows a gate. This file runs in the AudioWorklet
@@ -28,6 +33,11 @@ export const MONITOR_LEVEL = 0.5
 // Time constant of the level fade. After five of these (25 ms) the fade is
 // complete.
 export const FADE_SECONDS = 0.005
+
+// The shortest time the tone sounds after a gate rises, and the largest share
+// of the time between two rises that the hold may take.
+export const GATE_HOLD_SECONDS = 0.012
+export const GATE_HOLD_SHARE = 0.5
 
 // The same thresholds as the Schmitt triggers in the glue files: a gate opens
 // at 1 V and closes at 0.1 V.
@@ -65,6 +75,12 @@ export class MonitorTone {
     this.phase = 0
     this.gain = 0
     this.gateOpen = false
+    // Samples left in the hold after a gate rise, and samples since the last
+    // rise (null before the first rise on this jack). The count stops at one
+    // second, which is far longer than any hold.
+    this.holdLeft = 0
+    this.sinceRise = null
+    this.holdMax = Math.round(GATE_HOLD_SECONDS * sampleRate)
     // The last pitch. The tone keeps it while it fades out, so the fade does
     // not jump to another pitch.
     this.freq = MONITOR_BASE_HZ
@@ -85,6 +101,8 @@ export class MonitorTone {
     if (index !== this.jackIndex) {
       this.jackIndex = index
       this.gateOpen = false
+      this.holdLeft = 0
+      this.sinceRise = null
     }
     const range = on ? traceRange(jack) : null
     let freq = this.freq
@@ -93,9 +111,16 @@ export class MonitorTone {
       if (on) {
         const v = input[i]
         if (kind === 'gate') {
+          if (this.sinceRise !== null && this.sinceRise < this.sampleRate) this.sinceRise++
+          if (this.holdLeft > 0) this.holdLeft--
           if (this.gateOpen && v <= GATE_LOW) this.gateOpen = false
-          else if (!this.gateOpen && v >= GATE_HIGH) this.gateOpen = true
-          target = this.gateOpen ? MONITOR_LEVEL : 0
+          else if (!this.gateOpen && v >= GATE_HIGH) {
+            this.gateOpen = true
+            const share = this.sinceRise === null ? this.holdMax : Math.floor(GATE_HOLD_SHARE * this.sinceRise)
+            this.holdLeft = Math.min(this.holdMax, share)
+            this.sinceRise = 0
+          }
+          target = this.gateOpen || this.holdLeft > 0 ? MONITOR_LEVEL : 0
           freq = MONITOR_BASE_HZ
         } else {
           freq = monitorFrequency(v, range)

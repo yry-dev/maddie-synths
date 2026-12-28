@@ -27,10 +27,10 @@
 //
 // License:
 // Derived from the GRAINS `chordal` firmware (github.com/eclab/grains) under
-// the Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice
-// lives at firmwares/mod2-chordal/LICENSE.md and Apache 2.0 requires it to ship
-// with any copy of this header — the CC0 cores next to it have no such
-// condition, so don't fold this one into them.
+// the Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives
+// at firmwares/mod2-chordal/LICENSE.md and Apache 2.0 requires it to ship with
+// any copy of this header — the cores next to it come under other terms, so
+// don't fold this one into them.
 
 #include "sc_math.h"
 

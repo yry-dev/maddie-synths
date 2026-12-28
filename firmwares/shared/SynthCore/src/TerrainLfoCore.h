@@ -3,8 +3,8 @@
 // Terrain LFO voice — the shared core of the TerrainLFO module.
 //
 // Used by:
-//   - firmwares/mod1-terrain-lfo/mod1-terrain-lfo.ino  (one loop iteration / step)
-//   - rack-plugins/src/TerrainLFO.cpp                       (LOOP_HZ-emulated steps)
+//   - firmwares/hagiwo-mod1/mod1-terrain-lfo/mod1-terrain-lfo.ino  (one loop iteration / step)
+//   - rack-plugins/src/mod1-terrain-lfo.cpp  (LOOP_HZ-emulated steps)
 //
 // Procedurally generated triple-wavetable LFO. On regenerate(), three independent
 // "terrain" wavetables are built from a handful of random knots (seamless loop,
@@ -17,11 +17,12 @@
 // identical footprint to the original firmware's three global tables).
 //
 // License:
-// MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod1-terrain-lfo/mod1-terrain-lfo.ino,
-// which the sketch releases under CC0 1.0 and which was forked from Rob
-// Scape's hgw-mod1-firmwares (github.com/rob-scape/hgw-mod1-firmwares); CC0
-// places no conditions on derivative works.
+// MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
+// Yeary — see LICENSE.md in this library. Derived from
+// firmwares/hagiwo-mod1/mod1-terrain-lfo/mod1-terrain-lfo.ino, itself
+// forked from Robert Heel's MIT-licensed hgw-mod1-firmwares
+// (github.com/rob-scape/hgw-mod1-firmwares) — MIT to MIT, so both notices
+// above travel with this header.
 
 #include "sc_math.h"
 

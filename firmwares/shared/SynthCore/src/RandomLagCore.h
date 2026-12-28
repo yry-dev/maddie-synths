@@ -3,17 +3,18 @@
 // Random Walk + Lag voice — shared core for the RandomLag module.
 //
 // Used by:
-//   - firmwares/mod1-random-lag/mod1-random-lag.ino  (one update per loop)
-//   - rack-plugins/src/RandomLag.cpp                       (at audio sample rate)
+//   - firmwares/hagiwo-mod1/mod1-random-lag/mod1-random-lag.ino  (one update per loop)
+//   - rack-plugins/src/mod1-random-lag.cpp  (at audio sample rate)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //
 // License:
-// MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod1-random-lag/mod1-random-lag.ino, which
-// the sketch releases under CC0 1.0 and which was forked from Rob Scape's
-// hgw-mod1-firmwares (github.com/rob-scape/hgw-mod1-firmwares); CC0 places no
-// conditions on derivative works.
+// MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
+// Yeary — see LICENSE.md in this library. Derived from
+// firmwares/hagiwo-mod1/mod1-random-lag/mod1-random-lag.ino, itself
+// forked from Robert Heel's MIT-licensed hgw-mod1-firmwares
+// (github.com/rob-scape/hgw-mod1-firmwares) — MIT to MIT, so both notices
+// above travel with this header.
 
 #include "sc_math.h"
 
