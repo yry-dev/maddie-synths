@@ -7,10 +7,20 @@ low-pass softens residual PWM/alias noise. Coarse tune on POT2; a
 negative-slope 1 V/oct CV on A2. The octave button cycles 0/+1/+2/+3.
 Shared VcoCore drives synthesis (sample-rate independent); ISR-driven audio.
 
+POT3 has two roles, set by the wave (sc::vcoPot3 in VcoCore.h):
+  - Sine, triangle, square, saw: pitch offset. Clockwise raises the pitch,
+    over about 4.94 octaves; fully clockwise (A2 reads 0) is no offset.
+  - FM 4x, FM 2x: FM depth, 0 to 4 rad. Clockwise gives deeper FM.
+    The pitch offset is 0, the same as POT3 fully clockwise in a plain wave.
+
+Hardware limit: POT3 and the CV jack are one signal on A2 (the hardware sums
+them). So in the FM waves a voltage on the CV jack also sets FM depth, and
+the pitch comes from Tune and the octave button only.
+
 Key Variables:
   A0 -> Waveform select (Sin/Tri/Squ/Saw/FM-4x/FM-2x)
   A1 -> Coarse tune
-  A2 -> Frequency / V-oct (shared with CV)
+  A2 -> Pitch offset + V-oct, or FM depth in the FM waves (shared with CV)
 
       ╔═══════════╗
       ║    VCO    ║
@@ -23,7 +33,7 @@ Key Variables:
       ║   (A1)    ║   POT2 (A1) - coarse tune
       ║   TUNE    ║
       ║           ║
-      ║   (A2)    ║   POT3 (A2) - frequency / V-oct
+      ║   (A2)    ║   POT3 (A2) - pitch / V-oct; FM depth in FM waves
       ║   FREQ    ║
       ║           ║
       ║    [·]    ║   LED (GPIO5) - N/A
@@ -33,7 +43,7 @@ Key Variables:
       ║ I1     I2 ║   IN1 (GPIO7) - N/A
       ║ (o)   (o) ║   IN2 (GPIO0) - N/A
       ║           ║
-      ║ CV    OUT ║   CV  (A2)    - V/oct (shared POT3)
+      ║ CV    OUT ║   CV  (A2)    - V/oct; FM depth in FM waves (shared POT3)
       ║ (o)   (o) ║   OUT (GPIO1) - PWM audio (~36.6 kHz)
       ║           ║
       ╚═══════════╝
@@ -42,6 +52,7 @@ Version History:
   - 1.0 VCO firmware by Hagiwo
   - 1.1 Forked and refactored for maddie synths
   - 1.2 Ported DSP to shared VcoCore (no behaviour change)
+  - 1.3 POT3 sets FM depth (0-4 rad) in the FM waves; pitch in the others
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -57,7 +68,7 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include "hardware/irq.h"
 #include <math.h>
 #include <Mod2Common.h>  // Shared MOD2 pin map, PWM-audio setup and helpers
-#include <VcoCore.h>     // Shared VCO voice (also used by rack-plugins/src/VCO.cpp)
+#include <VcoCore.h>     // Shared VCO voice (also used by rack-plugins/src/mod2-vco.cpp)
 
 /* ============================== constants ============================== */
 constexpr float SYS_CLK         = 150'000'000.0f; // 150 MHz default
@@ -85,15 +96,17 @@ sc::VcoCore vco;
    volatile phaseStep / waveSel pattern used before the shared core. */
 volatile float   g_vcoFreq  = 320.0f;
 volatile uint8_t g_vcoWave  = 0;
+volatile float   g_vcoFm    = 0.0f;
 
 /* =======================================================================
  *  PWM interrupt service routine
  * ==================================================================== */
 void __isr onPwmWrap()
 {
-  /* Pull the latest freq / wave from the main-loop shadows. */
+  /* Pull the latest freq / wave / FM depth from the main-loop shadows. */
   vco.freq      = g_vcoFreq;
   vco.waveIndex = g_vcoWave;
+  vco.fmAmount  = g_vcoFm;
 
   /* Render one sample (-1..+1) from the shared core. */
   const float s = vco.process(1.0f / sampleRate);
@@ -114,7 +127,7 @@ void setup()
   /* --- user inputs --------------------------------------------------- */
   pinMode(A0, INPUT);                             // wave select
   pinMode(A1, INPUT);                             // coarse tune
-  pinMode(A2, INPUT);                             // 1 V/Oct CV
+  pinMode(A2, INPUT);                             // POT3 + 1 V/Oct CV
   pinMode(mod2::BUTTON_PIN, INPUT_PULLUP);        // octave shift button
 
   /* --- audio PWM + ~36.6 kHz wrap-IRQ setup (shared) ---------------- */
@@ -130,15 +143,20 @@ void setup()
 void loop()
 {
   /* --- A0 : wave select (thresholds match VcoCore::vcoWaveSelect) ---- */
-  g_vcoWave = sc::vcoWaveSelect(analogRead(A0) / 1023.0f);
+  const uint8_t wave = sc::vcoWaveSelect(analogRead(A0) / 1023.0f);
 
   /* --- A1 : base frequency 320–410 Hz -------------------------------- */
   const float baseFreq =
       TUNE_MIN_HZ + TUNE_RANGE_HZ * analogRead(A1) / 1023.0f;
 
-  /* --- A2 : external CV in octaves (negative slope, hardware wiring) - */
-  const float cvOct =
-      -(analogRead(A2) / 1023.0f) * 8.3f * (33.0f / 55.0f) * TUNE_CAL;
+  /* --- A2 : POT3 + CV. The hardware inverts this path, so invert the
+     reading back: clockwise (and a higher CV) gives a higher pot3.
+     sc::vcoPot3 gives a pitch offset in the plain waves (-4.98..0 oct
+     before TUNE_CAL, the same as the old negative-slope CV) or the FM
+     depth in the FM waves. -------------------------------------------- */
+  const float pot3 = 1.0f - analogRead(A2) / 1023.0f;
+  const sc::VcoPot3 p3 = sc::vcoPot3(wave, pot3);
+  const float cvOct = p3.pitchOct * TUNE_CAL;
 
   /* --- push-button : 0 / +1 / +2 / +3 octave steps ------------------ */
   static int    lastBtn  = HIGH;
@@ -148,6 +166,8 @@ void loop()
     octShift = (octShift + 1) & 3;
   lastBtn = btn;
 
-  /* --- final frequency → volatile shadow for the ISR ----------------- */
+  /* --- final values → volatile shadows for the ISR ------------------ */
+  g_vcoWave = wave;
+  g_vcoFm   = p3.fmRad;
   g_vcoFreq = baseFreq * powf(2.0f, octShift + cvOct);
 }

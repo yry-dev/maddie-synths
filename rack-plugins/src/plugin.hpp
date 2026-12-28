@@ -1,7 +1,7 @@
 /*
 	Shared declarations for the maddie synths Rack plugin — the pluginInstance
-	handle, the Reversed<> knob wrapper, the Mod2 generic-panel support, and the
-	extern Model* for every module.
+	handle, the Mod2 generic-panel support, and the extern Model* for every
+	module.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -11,22 +11,8 @@
 
 using namespace rack;
 
-// HAGIWO MOD1/MOD2 panel pots are wired reverse-polarity: turning a physical
-// knob clockwise LOWERS the ADC reading. The firmware and these Rack ports
-// share one synthesis core and the same value->sound mapping, so an ordinary
-// Rack knob (clockwise = higher value) turns opposite to the hardware. Wrapping
-// a knob widget in Reversed<> swaps only its visual sweep, so a Rack knob
-// tracks the same direction as the panel pot. The parameter value, tooltips,
-// saved presets and the shared core are all left unchanged -- this is purely a
-// presentation fix for the hardware's pot wiring.
-template <typename TKnob>
-struct Reversed : TKnob {
-	Reversed() {
-		float a = this->minAngle;
-		this->minAngle = this->maxAngle;
-		this->maxAngle = a;
-	}
-};
+// MOD1 and MOD2 knobs use the plain Rack widgets. On the hardware, turning a
+// pot clockwise raises its value, and a Rack knob does the same.
 
 // Declare the Plugin, defined in plugin.cpp
 extern Plugin* pluginInstance;

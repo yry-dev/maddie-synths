@@ -21,8 +21,15 @@
 	  right-click menu. The glue can change a setting itself (a button or a
 	  trigger can step it), so the page reads settings back with wm_get_setting.
 	- An input or output buffer holds one block of samples in volts, the same
-	  volts as the Rack module's jacks.
+	  volts as the Rack module's jacks. In the JSON, an input may have
+	  "defaultSource": the kind of bench source it starts with, such as
+	  "clock". Only the page uses it; the wasm sees only volts.
 	- A light is a brightness, 0..1.
+
+	Rack stand-ins: the namespace wm at the end of this file copies the Rack
+	SDK helpers that a Rack module's process() uses for I/O timing:
+	wm::SchmittTrigger, wm::BooleanTrigger and wm::PulseGenerator. Each one
+	behaves as its Rack 2.6.4 original. They are not part of any core.
 
 	The buffers are static arrays of WM_BLOCK floats in the wasm memory. The
 	caller writes inputs through the pointer from wm_input, calls wm_process(n)
@@ -97,6 +104,30 @@ struct BooleanTrigger {
 		const bool rose = (s == LOW) && in;
 		s = in ? HIGH : LOW;
 		return rose;
+	}
+};
+
+// Same behavior as Rack 2.6.4's dsp::PulseGenerator: trigger(duration) starts
+// a pulse, or makes the present one longer, and process(deltaTime) returns
+// true while time remains, then counts the time down. Rack modules use it for
+// a fixed-length gate or trigger on an output jack. Like the triggers above,
+// Rack keeps it in its SDK, so it is output timing, not part of any module's
+// algorithm.
+struct PulseGenerator {
+	float remaining = 0.f;
+
+	void reset() { remaining = 0.f; }
+
+	bool process(float deltaTime) {
+		if (remaining > 0.f) {
+			remaining -= deltaTime;
+			return true;
+		}
+		return false;
+	}
+
+	void trigger(float duration) {
+		if (duration > remaining) remaining = duration;
 	}
 };
 

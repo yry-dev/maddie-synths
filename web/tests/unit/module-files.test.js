@@ -9,6 +9,26 @@ import { describe, expect, it } from 'vitest'
 import { validLatchChoices } from '../../src/lib/controls.js'
 
 const DIR = join(import.meta.dirname, '../../modules')
+const FIRMWARES = join(import.meta.dirname, '../../../firmwares')
+
+// The first heading of a firmware LICENSE.md -> the licence name that the
+// web module's credit shows. A web module's credit names its firmware's
+// licence, not the MIT licence of the core rewrite or the glue.
+const LICENSES = {
+  '# CC0 1.0 Universal (CC0 1.0) Public Domain Dedication': 'CC0 1.0 Universal',
+  '# Apache License 2.0': 'Apache License 2.0',
+  '# MIT License': 'MIT License',
+  '# GNU General Public License v3.0': 'GNU General Public License v3.0',
+}
+
+// firmwares/<platform>/<name>/LICENSE.md, or null.
+function firmwareLicense(name) {
+  for (const platform of readdirSync(FIRMWARES)) {
+    const file = join(FIRMWARES, platform, name, 'LICENSE.md')
+    if (existsSync(file)) return file
+  }
+  return null
+}
 const MARK = 'FILL IN'
 
 // Names from both kinds of file, so a glue file with no JSON is still checked.
@@ -47,5 +67,15 @@ describe.each(names)('%s files', (name) => {
       .controls.filter((c) => c.type === 'latch' && 'choices' in c && !validLatchChoices(c.choices))
       .map((c) => `control ${c.index} (${c.name}): ${JSON.stringify(c.choices)}`)
     expect(bad, 'a latch has "choices": ["<name when off>", "<name when on>"]').toEqual([])
+  })
+
+  it("credits the licence that its firmware folder's LICENSE.md states", () => {
+    const file = join(DIR, `${name}.json`)
+    if (!existsSync(file)) return
+    const license = firmwareLicense(name)
+    expect(license, `firmwares/*/${name}/LICENSE.md`).not.toBe(null)
+    const heading = readFileSync(license, 'utf8').split('\n')[0].trim()
+    expect(Object.keys(LICENSES), `the first heading of ${license}`).toContain(heading)
+    expect(JSON.parse(readFileSync(file, 'utf8')).credit.license).toBe(LICENSES[heading])
   })
 })
