@@ -30,6 +30,12 @@
 // External clock threshold: matches firmware's `potValue < 50` out of 1023.
 static const float kExtClkThreshold = 50.0f / 1023.0f;
 
+// The count of seconds since the last F1 edge stops here, so it stays a small
+// float. A float sum of sampleTime that runs for minutes loses precision (at
+// 48 kHz it runs 46% fast after 256 s and stops after 512 s), so the module
+// keeps no total run time.
+static const float kMaxExtClkGapSec = 60.0f;
+
 struct TriggerBurst : Module {
 	enum ParamId {
 		NUM_PARAM,
@@ -62,9 +68,8 @@ struct TriggerBurst : Module {
 	// External clock period tracking: average of last 3 intervals (matches firmware)
 	float extClkPeriods[3] = {0.f, 0.f, 0.f};
 	int   extClkIdx        = 0;
-	float lastExtClkTime   = 0.f;   // seconds since module start
+	float sinceExtClk      = 0.f;   // seconds since the last F1 edge (or reset)
 	float extClkPeriodSec  = 0.f;
-	float runTime          = 0.f;   // accumulated seconds
 
 	TriggerBurst() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -83,17 +88,18 @@ struct TriggerBurst : Module {
 		burst.reset();
 		extClkPeriods[0] = extClkPeriods[1] = extClkPeriods[2] = 0.f;
 		extClkIdx       = 0;
-		lastExtClkTime  = runTime;
+		sinceExtClk     = 0.f;
 		extClkPeriodSec = 0.f;
 	}
 
 	void process(const ProcessArgs& args) override {
-		runTime += args.sampleTime;
+		sinceExtClk += args.sampleTime;
+		if (sinceExtClk > kMaxExtClkGapSec) sinceExtClk = kMaxExtClkGapSec;
 
 		// --- External clock period measurement (mirrors firmware's checkExternalClock) ---
 		if (extClkIn.process(inputs[F1_INPUT].getVoltage(), 0.1f, 1.f)) {
-			float period = runTime - lastExtClkTime;
-			lastExtClkTime = runTime;
+			float period = sinceExtClk;
+			sinceExtClk = 0.f;
 			if (period > 0.f) {
 				extClkPeriods[extClkIdx] = period;
 				extClkIdx = (extClkIdx + 1) % 3;
