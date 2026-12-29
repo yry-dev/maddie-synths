@@ -1221,7 +1221,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-eg'))('mod1-eg behavior', ()
 describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', () => {
   const desc = modules.find((m) => m.slug === 'mod2-vco')
   const [WAVE, TUNE, POT3, OCT] = [0, 1, 2, 3]
-  const CV = 2
+  const [IN1, CV] = [0, 2]
+  // Setting 0 is the IN1 mode: 0 sync, 1 gate.
+  const [IN1_MODE, SYNC, GATE] = [0, 0, 1]
   // A Wave knob value inside each of the six zones: sine, triangle, square,
   // saw, FM 4x, FM 2x.
   const WAVE_ZONES = [0, 0.1, 0.4, 0.6, 0.8, 1]
@@ -1250,21 +1252,22 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
     engine.setControl(TUNE, tune)
     engine.setControl(POT3, pot3)
     if (cv) engine.setSource(CV, cv[0], cv[1])
+    const cvJack = desc.inputs.findIndex((j) => j.index === CV)
     const out = [...engine.process()[0].buf]
-    const ins = [...engine.inputs[0].buf]
+    const ins = [...engine.inputs[cvJack].buf]
     for (let i = 0; i < octave; i++) {
       engine.setControl(OCT, 1)
       engine.setControl(OCT, 0)
       for (let b = 0; b < 2; b++) {
         out.push(...engine.process()[0].buf)
-        ins.push(...engine.inputs[0].buf)
+        ins.push(...engine.inputs[cvJack].buf)
       }
     }
     const run = renderJacks(engine, seconds)
     return {
       engine,
       out: Float32Array.from([...out, ...run.outs[0]]),
-      cvIn: Float32Array.from([...ins, ...run.ins[0]]),
+      cvIn: Float32Array.from([...ins, ...run.ins[cvJack]]),
     }
   }
 
@@ -1323,9 +1326,14 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
     return out
   }
 
-  it('describes one +/-5 V audio output and a 1 V/oct input, and leaves out the unused IN1 and IN2', () => {
+  it('describes one +/-5 V audio output, a gate input at IN1 that starts Off, and a 1 V/oct input, and leaves out the unused IN2', () => {
     expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
-    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([[CV, 'CV', 'voct']])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'gate'],
+      [CV, 'CV', 'voct'],
+    ])
+    // IN1 Off keeps the output as it was before IN1 had a function.
+    expect(initialSourceKind(desc.inputs[0])).toBe('off')
     expect(sourceKindsFor('voct')).toEqual(expect.arrayContaining(['sequence', 'voltage']))
     expect(desc.controls[OCT].type).toBe('button')
     // An audio output plays directly, so the monitor starts off.
@@ -1504,6 +1512,121 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-vco'))('mod2-vco behavior', 
     const out = render(engine, 0.25)
     expect(out.every((v) => Number.isFinite(v))).toBe(true)
     expect(span(out)).toBeGreaterThan(4)
+  })
+  // Set the wave, the IN1 mode and the IN1 source, then run `seconds`.
+  // Returns the audio output and the IN1 voltage, sample for sample.
+  async function vcoIn1({ wave = 0, mode = SYNC, in1 = null, seconds = 2.2 } = {}) {
+    const { engine } = await load(desc)
+    engine.setControl(WAVE, wave)
+    engine.setSetting(IN1_MODE, mode)
+    if (in1) engine.setSource(IN1, in1[0], in1[1])
+    const { outs, ins } = renderJacks(engine, seconds)
+    return { engine, out: outs[0], in1: ins[desc.inputs.findIndex((j) => j.index === IN1)] }
+  }
+
+  // Sample indices where a signal falls through `level`.
+  function fallingEdges(xs, level = 1) {
+    const edges = []
+    for (let i = 1; i < xs.length; i++) if (xs[i - 1] >= level && xs[i] < level) edges.push(i)
+    return edges
+  }
+
+  // The largest step from one sample to the next.
+  function biggestStep(xs) {
+    let worst = 0
+    for (let i = 1; i < xs.length; i++) worst = Math.max(worst, Math.abs(xs[i] - xs[i - 1]))
+    return worst
+  }
+
+  // The low-pass filter in the core forgets its state after about 100
+  // samples (0.82 ** 100 is about 2e-9), and the gate ramp lasts 3 ms (144
+  // samples at 48 kHz). Windows that start this many samples after an edge
+  // are clear of both.
+  const SETTLE = 200
+  const settled = (xs, start, len = 2000) => xs.subarray(start + SETTLE, start + SETTLE + len)
+
+  it('has an IN1 mode setting that defaults to Sync, reads back, and stays 0 or 1', async () => {
+    expect(desc.settings).toEqual([{ index: IN1_MODE, name: 'IN1 mode', default: SYNC, choices: ['Sync', 'Gate'] }])
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([SYNC])
+    engine.setSetting(IN1_MODE, GATE)
+    expect(engine.settings()).toEqual([GATE])
+    engine.setSetting(IN1_MODE, 7)
+    expect(engine.settings()).toEqual([GATE])
+    engine.setSetting(IN1_MODE, -2)
+    expect(engine.settings()).toEqual([SYNC])
+  })
+
+  it('puts the IN1 mode back to Sync on a reset, as the Rack module does', async () => {
+    const { engine } = await load(desc)
+    engine.setSetting(IN1_MODE, GATE)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([SYNC])
+  })
+
+  it('restarts the wave on each rising edge at IN1 in sync mode, in all six waves', async () => {
+    for (const wave of WAVE_ZONES) {
+      const synced = await vcoIn1({ wave, in1: ['clock', {}] })
+      const free = await vcoIn1({ wave })
+      // The clock is high from the first sample, so the first rising edge
+      // comes one beat (24000 samples) later.
+      const edges = risingEdges(synced.in1)
+      expect(edges.length, `wave ${wave}`).toBeGreaterThanOrEqual(3)
+      // The clock period is not a whole number of wave periods, so the
+      // free-running wave is at a different point after each edge.
+      expect(worstDiff(settled(free.out, edges[0]), settled(free.out, edges[1])), `wave ${wave}`).toBeGreaterThan(0.5)
+      // The synced wave starts at the same point after each edge.
+      for (let k = 1; k < edges.length; k++) {
+        expect(
+          worstDiff(settled(synced.out, edges[0]), settled(synced.out, edges[k])),
+          `wave ${wave}, edge ${k}`,
+        ).toBeLessThan(1e-4)
+      }
+    }
+  })
+
+  it('plays the same samples as with IN1 Off when IN1 holds a high voltage, in either mode', async () => {
+    const free = (await vcoIn1({ seconds: 0.5 })).out
+    expect(span(free)).toBeGreaterThan(4)
+    for (const mode of [SYNC, GATE]) {
+      const held = (await vcoIn1({ mode, in1: ['voltage', { volts: 5 }], seconds: 0.5 })).out
+      expect(worstDiff(held, free), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('is silent in gate mode while IN1 is Off or low', async () => {
+    for (const in1 of [null, ['voltage', { volts: 0 }]]) {
+      const { out } = await vcoIn1({ mode: GATE, in1, seconds: 0.5 })
+      expect(
+        out.subarray(SETTLE).every((v) => Math.abs(v) < 1e-6),
+        JSON.stringify(in1),
+      ).toBe(true)
+    }
+  })
+
+  it('follows a gate at IN1 in gate mode, with a ramp and no click at each edge', async () => {
+    const gated = await vcoIn1({ mode: GATE, in1: ['clock', {}] })
+    const free = (await vcoIn1()).out
+    const rises = risingEdges(gated.in1)
+    const falls = fallingEdges(gated.in1)
+    expect(rises.length).toBeGreaterThanOrEqual(3)
+    expect(falls.length).toBeGreaterThanOrEqual(3)
+    // Silent after each falling edge, once the ramp is done.
+    for (const e of falls)
+      expect(
+        settled(gated.out, e).every((v) => Math.abs(v) < 1e-6),
+        `fall at ${e}`,
+      ).toBe(true)
+    // After each rising edge, the same samples as with IN1 Off: the gate
+    // lets the wave through and does not restart it.
+    for (const e of rises) expect(worstDiff(settled(gated.out, e), settled(free, e)), `rise at ${e}`).toBeLessThan(1e-6)
+    // A hard gate would jump by the wave's size at an edge. The test can see
+    // that only if the wave is far from 0 at one of the edges.
+    expect(Math.max(...[...rises, ...falls].map((e) => Math.abs(free[e])))).toBeGreaterThan(1)
+    // With the ramp, no step is larger than the sine's own biggest step plus
+    // one ramp step (5 V over 3 ms).
+    const rampStep = 5 / (0.003 * SR)
+    expect(biggestStep(gated.out)).toBeLessThan(biggestStep(free) + rampStep + 1e-3)
   })
 })
 

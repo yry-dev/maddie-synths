@@ -1,7 +1,7 @@
 {
   "slug": "mod2-vco",
   "name": "VCO",
-  "description": "Oscillator with six waveforms (sine, triangle, square, saw, two FM shapes), 1 V/oct pitch and an octave button.",
+  "description": "Oscillator with six waveforms (sine, triangle, square, saw, two FM shapes), 1 V/oct pitch, an octave button, and hard sync or a gate on IN1.",
   "panel": {
     "svg": "mod2-vco.svg",
     "width": 19.8,
@@ -46,7 +46,14 @@
       "y": 78.57
     }
   ],
-  "settings": [],
+  "settings": [
+    {
+      "index": 0,
+      "name": "IN1 mode",
+      "default": 0,
+      "choices": ["Sync", "Gate"]
+    }
+  ],
   "lights": [
     {
       "index": 0,
@@ -57,6 +64,14 @@
     }
   ],
   "inputs": [
+    {
+      "index": 0,
+      "name": "Sync or gate (IN1 mode in the settings; a long press on the hardware)",
+      "short": "IN1",
+      "kind": "gate",
+      "x": 5.31,
+      "y": 99.32
+    },
     {
       "index": 2,
       "name": "1V/Oct pitch",

@@ -15,9 +15,14 @@
 		          -4.98 to 0 octaves, clockwise = higher, fully clockwise =
 		          no offset. FM-4x/FM-2x: FM depth 0–4 rad, clockwise =
 		          deeper, no pitch offset. Default fully clockwise.
-		BUTTON -> Octave shift: cycles 0 / +1 / +2 / +3
-		LED    -> OCT indicator (brightness = octave level)
-		IN1    -> unused (sync candidate)
+		BUTTON -> Octave shift: cycles 0 / +1 / +2 / +3 (a short press on
+		          the hardware; the firmware's long press is the IN1 mode
+		          menu item here)
+		LED    -> OCT indicator (brightness = octave level, sc::vcoOctaveLed)
+		IN1    -> Sync or gate, by the "IN1 mode" menu item (default Sync).
+		          Sync: a rising edge restarts the wave at phase 0 (hard
+		          sync). Gate: the output sounds while IN1 is high, with a
+		          3 ms ramp at each edge. VcoCore::in1() holds both rules.
 		IN2    -> unused
 		CV     -> 1V/Oct pitch
 		OUT    -> audio output
@@ -29,6 +34,22 @@
 	On the hardware POT3 and the CV jack are one signal on A2, so in the FM
 	waves a CV also sets FM depth. Here the CV jack is a separate input: it
 	is 1V/Oct pitch in every wave, and POT3 alone sets FM depth.
+
+	IN1 sync, the IN1 gate and the firmware's long press are additions:
+	HAGIWO's firmware does not use IN1 and has no long press. Rack has no
+	long press, so the "IN1 mode" menu item chooses the mode, and the patch
+	saves it. After a long press the firmware LED blinks the new mode (one
+	blink for sync, two for gate); the Rack LED does not blink and always
+	shows the octave.
+
+	IN1 goes through a Schmitt trigger (0.1 V low, 1 V high), as the other
+	trigger inputs in this plugin do. The firmware reads IN1 as a digital pin,
+	so its levels differ. An unpatched IN1 reads 0 V, which is low, as on the
+	hardware: in sync mode that is no edge, and in gate mode it is silence.
+	The voltage one sample before an edge gives the edge's place between two
+	samples (sc::vcoSyncOffset), which the core uses to band-limit the
+	restart. A restart takes effect one sample late; the comment on
+	VcoCore::sync() says why.
 
 	The POT3 pitch span leaves out the firmware's TUNE_CAL (0.992), a
 	hardware calibration, so it is 4.98 octaves here and 4.94 on the module.
@@ -53,7 +74,7 @@ struct VCO : Mod2Module {
 		PARAMS_LEN
 	};
 	enum InputId {
-		IN1_INPUT,   // unused (sync candidate)
+		IN1_INPUT,   // sync or gate, by in1Mode
 		IN2_INPUT,   // unused
 		CV_INPUT,    // 1V/Oct pitch
 		INPUTS_LEN
@@ -73,6 +94,11 @@ struct VCO : Mod2Module {
 	dsp::BooleanTrigger octButton;
 	int octShift = 0;
 
+	// IN1 mode (sc::VCO_IN1_SYNC or sc::VCO_IN1_GATE), saved in the patch.
+	int in1Mode = sc::VCO_IN1_SYNC;
+	dsp::SchmittTrigger in1Trigger;
+	float prevIn1 = 0.f;  // IN1 one sample before, for the sync offset
+
 	VCO() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		configParam(WAVE_PARAM, 0.f, 1.f, 0.f,  "Waveform");
@@ -82,7 +108,7 @@ struct VCO : Mod2Module {
 		configParam(FM_PARAM,   0.f, 1.f, 1.f,  "Pitch offset (−4.98 to 0 oct); FM depth (0–4 rad) in FM waves");
 		configButton(OCT_PARAM, "Octave shift (0/+1/+2/+3)");
 
-		configInput(IN1_INPUT, "IN1 (sync — unused)");
+		configInput(IN1_INPUT, "Sync or gate (IN1 mode in the menu; a long press on the hardware)");
 		configInput(IN2_INPUT, "IN2 (unused)");
 		configInput(CV_INPUT,  "1V/Oct pitch");
 		configOutput(AUDIO_OUTPUT, "Audio");
@@ -91,6 +117,23 @@ struct VCO : Mod2Module {
 	void onReset() override {
 		core.reset();
 		octShift = 0;
+		in1Mode = sc::VCO_IN1_SYNC;
+		in1Trigger.reset();
+		prevIn1 = 0.f;
+	}
+
+	// Mod2Module's panelStyle has to be merged in by hand once a module keeps
+	// JSON of its own. A patch with no in1Mode key loads in sync mode.
+	json_t* dataToJson() override {
+		json_t* root = json_object();
+		json_object_set_new(root, "in1Mode", json_integer(in1Mode));
+		mod2WritePanelStyle(root, panelStyle);
+		return root;
+	}
+	void dataFromJson(json_t* root) override {
+		if (json_t* j = json_object_get(root, "in1Mode"))
+			in1Mode = clamp((int) json_integer_value(j), (int) sc::VCO_IN1_SYNC, (int) sc::VCO_IN1_GATE);
+		mod2ReadPanelStyle(root, panelStyle);
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -115,11 +158,19 @@ struct VCO : Mod2Module {
 		const float cv = inputs[CV_INPUT].getVoltage();
 		core.freq = clamp(baseFreq * std::pow(2.0f, octShift + pot3.pitchOct + cv), 1.0f, 20000.0f);
 
+		// IN1: the Schmitt trigger finds the level and the rising edge, and the
+		// voltage one sample before gives the edge's place between the two
+		// samples. The core applies the mode.
+		const float in1 = inputs[IN1_INPUT].getVoltage();
+		const bool rose = in1Trigger.process(in1, 0.1f, 1.f);
+		core.in1(in1Mode, in1Trigger.isHigh(), rose, sc::vcoSyncOffset(prevIn1, in1, 1.f));
+		prevIn1 = in1;
+
 		// One sample from the shared core: audio in -1..+1 → ±5 V (Vpp 10 V).
 		outputs[AUDIO_OUTPUT].setVoltage(core.process(args.sampleTime) * 5.0f);
 
-		// OCT light: brightness tracks current octave shift level (0..3 → 0..1).
-		lights[OCT_LIGHT].setBrightness(octShift / 3.0f);
+		// OCT light: brightness tracks the octave shift (the core holds the rule).
+		lights[OCT_LIGHT].setBrightness(sc::vcoOctaveLed(octShift));
 	}
 };
 
@@ -144,6 +195,12 @@ struct VCOWidget : ModuleWidget {
 	}
 
 	void appendContextMenu(Menu* menu) override {
+		VCO* m = dynamic_cast<VCO*>(module);
+		if (m) {
+			// The firmware changes the mode with a long press; Rack has none.
+			menu->addChild(new MenuSeparator);
+			menu->addChild(createIndexPtrSubmenuItem("IN1 mode", {"Sync", "Gate"}, &m->in1Mode));
+		}
 		appendMod2PanelMenu(menu, module);
 	}
 };
