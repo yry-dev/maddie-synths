@@ -29,6 +29,10 @@
 		input 0    TRIG_INPUT        -> Trigger: one strike on each rising edge
 		input 1    ACCENT_INPUT      -> Accent: above 1 V at the strike, the
 		                                level going into the soft clip halves
+		input 2    CV_INPUT          -> CV: 0..5 V adds the whole range to the
+		                                bottom knob of the bank: Decay in bank 1,
+		                                Curve in bank 2. The other knob of the
+		                                pair ignores it.
 		output 0   AUDIO_OUTPUT      -> audio, +/-5 V
 		light 0    ENV_LIGHT         -> The envelope in bank 1; fully on in
 		                                bank 2
@@ -45,16 +49,18 @@
 	shows it again when its bank comes back, as the Rack knob does when the
 	Rack module rebinds it. There is no pickup, as in the Rack module.
 
-	The panel's fourth jack hole (CV, "Env" on the panel) is not used by the
-	Rack module, so the JSON leaves it out.
+	The CV jack (the fourth hole, "Env" on the panel) shares the bottom knob's
+	pin on the hardware. As in the Rack module, the knob and the CV add, by the
+	rule in sc::kickMapCv() (KickCore.h), and the sum stays inside the range of
+	the parameter.
 
-	The knobs and the accent are read only at the moment of a strike, as in
-	the Rack module, so a change is heard on the next strike.
+	The knobs, the CV and the accent are read only at the moment of a strike,
+	as in the Rack module, so a change is heard on the next strike.
 
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
-	here too (six separate params with no pickup, no CV jack). The web module
-	adds these:
+	here too (six separate params with no pickup; the knob and the CV add). The
+	web module adds these:
 
 	- The web module shows the labeled panel only.
 	- The bank is also a setting, so a reader can switch it from the Settings
@@ -84,7 +90,7 @@ namespace {
 
 enum ControlId { PITCHMULT_CONTROL, SOFTCLIP_CONTROL, DECAY_CONTROL, STARTFREQ_CONTROL, ENDFREQ_CONTROL, CURVE_CONTROL, MODE_CONTROL, CONTROLS_LEN };
 enum SettingId { BANK_SETTING, SETTINGS_LEN };
-enum InputId { TRIG_INPUT, ACCENT_INPUT, INPUTS_LEN };
+enum InputId { TRIG_INPUT, ACCENT_INPUT, CV_INPUT, INPUTS_LEN };
 enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { ENV_LIGHT, LIGHTS_LEN };
 
@@ -110,16 +116,20 @@ float inputs[INPUTS_LEN][WM_BLOCK];
 float outputs[OUTPUTS_LEN][WM_BLOCK];
 float lights[LIGHTS_LEN];
 
-// Sample the knobs and the accent and start a new strike (the Rack module's
-// strike(), the firmware's onTrigger()).
-void strike(float accent) {
+// Sample the knobs, the CV and the accent and start a new strike (the Rack
+// module's strike(), the firmware's onTrigger()).
+void strike(float cv, float accent) {
+	// The CV adds to the bottom knob of the current bank (KickCore.h). A jack
+	// with its source off reads 0 V, as an empty Rack jack does.
+	const sc::KickEnvParams env = sc::kickMapCv(controls[DECAY_CONTROL], controls[CURVE_CONTROL], mode, cv);
+
 	core.setParams(
 		controls[PITCHMULT_CONTROL],
 		controls[SOFTCLIP_CONTROL],
-		controls[DECAY_CONTROL],
+		env.decay,
 		controls[STARTFREQ_CONTROL],
 		controls[ENDFREQ_CONTROL],
-		controls[CURVE_CONTROL]);
+		env.curve);
 
 	// Accent: IN2 high lowers the level by 50%, like the hardware.
 	const float reduceLevel = sc::drumAccentGain(sc::drumAccentHigh(accent));
@@ -186,7 +196,7 @@ void wm_process(int n) {
 	for (int s = 0; s < n; s++) {
 		// Fire on an IN1 rising edge. Same thresholds as the Rack module's
 		// SchmittTrigger.
-		if (gateTrigger.process(inputs[TRIG_INPUT][s], 0.1f, 1.f)) strike(inputs[ACCENT_INPUT][s]);
+		if (gateTrigger.process(inputs[TRIG_INPUT][s], 0.1f, 1.f)) strike(inputs[CV_INPUT][s], inputs[ACCENT_INPUT][s]);
 
 		// One sample from the shared core: audio in -1..1, envelope in 0..1.
 		const sc::KickFrame f = core.process(dt);

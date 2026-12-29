@@ -9,6 +9,12 @@
 //
 // The accent rule (IN2) is in sc_dsp.h (drumAccentGain).
 //
+// The CV jack: the bottom knob and the CV jack share one pin on the hardware, so
+// the CV moves the parameter that knob edits: Decay in mode 0, Curve in mode 1.
+// kickMapCv() holds that rule, so the ports and the firmware use the same code.
+// The CV adds to the knob, 0..5 V over the whole range of the parameter. The
+// firmware passes 0 V, because its pin A2 already carries the sum of pot and CV.
+//
 // A strike is a sine oscillator whose frequency sweeps exponentially from f0 to
 // f1 (shaped by a curve exponent), multiplied by an exponential-decay amplitude
 // envelope, soft-clipped (tanh), with a raised-cosine fade over the final 5% to
@@ -55,6 +61,31 @@ struct KickFrame {
   float audio;
   float env;
 };
+
+// The two parameters that the bottom knob and the CV jack share.
+struct KickEnvParams {
+  float decay;  // amplitude envelope decay, 1..10
+  float curve;  // pitch-envelope curve exponent, 0.1..2.0
+};
+
+// Add the CV to the parameter that the bottom knob edits in the current mode:
+// Decay in mode 0, Curve in mode 1. The other parameter of the pair ignores the
+// CV. 0..5 V covers the whole range of the parameter (+9 for Decay, +1.9 for
+// Curve), and the sum of knob and CV stays inside that range. A NaN on the CV
+// gives the top of the range (clampNanHi). The caller reads the CV at the strike,
+// so a change during a hit does not change that hit. The firmware passes 0 V,
+// because its knob and CV share pin A2, so the clamp then changes nothing.
+inline KickEnvParams kickMapCv(float decay, float curve, int mode, float cvVolts) {
+  KickEnvParams p;
+  p.decay = decay;
+  p.curve = curve;
+  if (mode == 0) {
+    p.decay = clampNanHi(decay + 9.0f * (cvVolts / 5.0f), 1.0f, 10.0f);
+  } else {
+    p.curve = clampNanHi(curve + 1.9f * (cvVolts / 5.0f), 0.1f, 2.0f);
+  }
+  return p;
+}
 
 struct KickCore {
   bool playing = false;

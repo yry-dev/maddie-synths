@@ -456,8 +456,13 @@ void onTrigger() {
 void bakeKick() {
   kickPlaying = false;  // silence THIS voice during the rebuild (no table tearing)
 
-  core.setParams(pitchMultiplier, softClipRate, decayRate,
-                      f0, f1, curveExponent(selectedCurve));
+  /* The shared rule for the CV (KickCore.h). Pin A2 already carries the sum of
+     pot and CV, so the CV here is 0 V and the mode does not matter: with 0 V the
+     clamp only keeps decay and curve in range, which they already are. */
+  const sc::KickEnvParams env = sc::kickMapCv(decayRate, curveExponent(selectedCurve), 0, 0.0f);
+
+  core.setParams(pitchMultiplier, softClipRate, env.decay,
+                      f0, f1, env.curve);
   core.strike(reqReduceLevel);
 
   const float dt = 1.0f / AUDIO_FS;

@@ -24,7 +24,18 @@
 	Jacks mirror the Mod2 hardware used by this firmware:
 		IN1    -> trigger input (rising edge)
 		IN2    -> accent (high lowers the level by 50%, like the hardware)
+		CV     -> moves the parameter that the bottom knob edits: DECAY in bank 1,
+		          CURVE in bank 2. 0..5 V adds the whole range of that parameter
+		          to the knob. The other parameter of the pair ignores the CV.
 		OUT    -> audio output
+
+	Deviation from hardware: the bottom knob and the CV jack share pin A2, so the
+	firmware reads one voltage that is already the sum of the pot and the CV, and
+	passes 0 V to kickMapCv() (KickCore.h). Here the knob sets the base value and
+	the CV adds to it in software, the usual VCV way. The rule is the same
+	function in both, and the sum stays inside the range of the parameter. Like the
+	knobs, the CV is read once, at the strike, so a CV change during a hit does not
+	change that hit.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -46,6 +57,7 @@ struct Kick : Mod2Module {
 	enum InputId {
 		TRIG_INPUT,    // IN1
 		ACCENT_INPUT,  // IN2
+		CV_INPUT,      // CV (after ACCENT_INPUT so saved patches keep their cables)
 		INPUTS_LEN
 	};
 	enum OutputId {
@@ -78,6 +90,7 @@ struct Kick : Mod2Module {
 
 		configInput(TRIG_INPUT, "IN1 trigger");
 		configInput(ACCENT_INPUT, "IN2 accent (high lowers level)");
+		configInput(CV_INPUT, "CV: bottom knob parameter (Decay in bank 1, Curve in bank 2; 0-5 V = full range)");
 		configOutput(AUDIO_OUTPUT, "Audio");
 	}
 
@@ -93,15 +106,21 @@ struct Kick : Mod2Module {
 		mod2ReadPanelStyle(root, panelStyle);
 	}
 
-	// Sample knobs/accent and start a new strike (firmware onTrigger()).
+	// Sample knobs/CV/accent and start a new strike (firmware onTrigger()).
 	void strike() {
+		// The CV adds to the bottom knob of the current bank: Decay in bank 1,
+		// Curve in bank 2 (the shared rule in KickCore.h). An empty jack is 0 V.
+		const sc::KickEnvParams env = sc::kickMapCv(
+			params[DECAY_PARAM].getValue(), params[CURVE_PARAM].getValue(), mode,
+			inputs[CV_INPUT].getNormalVoltage(0.f));
+
 		core.setParams(
 			params[PITCHMULT_PARAM].getValue(),
 			params[SOFTCLIP_PARAM].getValue(),
-			params[DECAY_PARAM].getValue(),
+			env.decay,
 			params[STARTFREQ_PARAM].getValue(),
 			params[ENDFREQ_PARAM].getValue(),
-			params[CURVE_PARAM].getValue());
+			env.curve);
 
 		// Accent: IN2 high lowers the level by 50%, like the hardware.
 		const float reduceLevel = sc::drumAccentGain(sc::drumAccentHigh(inputs[ACCENT_INPUT].getVoltage()));
@@ -151,9 +170,10 @@ struct KickWidget : ModuleWidget {
 		addParam(createParamCentered<VCVButton>(mm2px(Vec(5.19f, 78.57f)), module, Kick::MODE_PARAM));
 		addChild(createLightCentered<MediumLight<GreenLight>>(mm2px(Vec(5.34f, 87.92f)), module, Kick::ENV_LIGHT));
 
-		// Jacks: IN1 trigger (TL), IN2 accent (TR), audio OUT (BL); CV hole (BR) unused.
+		// Jacks: IN1 trigger (TL), IN2 accent (TR), audio OUT (BL), CV (BR).
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(5.31f, 99.32f)), module, Kick::TRIG_INPUT));
 		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(14.71f, 99.30f)), module, Kick::ACCENT_INPUT));
+		addInput(createInputCentered<PJ301MPort>(mm2px(Vec(14.71f, 112.28f)), module, Kick::CV_INPUT));
 		addOutput(createOutputCentered<PJ301MPort>(mm2px(Vec(5.31f, 112.28f)), module, Kick::AUDIO_OUTPUT));
 	}
 

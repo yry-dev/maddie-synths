@@ -58,8 +58,8 @@ Key Variables:
       ║ I1     I2 ║   IN1 (GPIO7) - hard sync (rising edge) or gate (level)
       ║ (o)   (o) ║   IN2 (GPIO0) - N/A
       ║           ║
-      ║ CV    OUT ║   CV  (A2)    - V/oct; FM depth in FM waves (shared POT3)
-      ║ (o)   (o) ║   OUT (GPIO1) - PWM audio (~36.6 kHz)
+      ║ OUT    CV ║   OUT (GPIO1) - PWM audio (~36.6 kHz)
+      ║ (o)   (o) ║   CV  (A2)    - V/oct; FM depth in FM waves (shared POT3)
       ║           ║
       ╚═══════════╝
 
