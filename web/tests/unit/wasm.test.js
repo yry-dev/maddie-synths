@@ -2944,7 +2944,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fm-drum'))('mod2-fm-drum beh
 describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior', () => {
   const desc = modules.find((m) => m.slug === 'mod2-kick')
   const [PITCH, CLIP, DECAY, START, END, CURVE, BANK_BUTTON] = [0, 1, 2, 3, 4, 5, 6]
-  const [IN1, IN2] = [0, 1]
+  const [IN1, IN2, CV] = [0, 1, 2]
   const BANK = 0
   const KNOBS = [PITCH, CLIP, DECAY, START, END, CURVE]
   const defaults = () => Object.fromEntries(KNOBS.map((i) => [i, desc.controls[i].default]))
@@ -2955,6 +2955,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior'
     bank = 0,
     trig = ['clock'],
     accent = null,
+    cv = null,
     bpm = 120,
     seconds = 1,
     sampleRate = SR,
@@ -2965,6 +2966,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior'
     engine.setSetting(BANK, bank)
     if (trig) engine.setSource(IN1, trig[0], trig[1])
     if (accent) engine.setSource(IN2, accent[0], accent[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
     const r = renderBlocks(engine, seconds)
     return { engine, out: r.outs[0], ins: r.ins, lights: r.lights }
   }
@@ -2980,9 +2982,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior'
 
   // A plain JS copy of the Rack module's process() and strike() (rack-plugins/
   // src/mod2-kick.cpp) with KickCore::setParams, strike and process
-  // (KickCore.h) and sc::softClipTanh (sc_dsp.h). It returns the audio volts
-  // and the LED per sample.
+  // (KickCore.h), sc::kickMapCv (KickCore.h) and sc::softClipTanh (sc_dsp.h). It
+  // returns the audio volts and the LED per sample.
   function rackReference({ knobs, bank, ins, sampleRate }) {
+    // Rack's clamp(), which sc::clampNanHi copies: a NaN gives hi.
+    const clampNanHi = (x, lo, hi) => Math.max(Math.min(Number.isNaN(x) ? hi : x, hi), lo)
     const k = { ...defaults(), ...knobs }
     const dt = f(1 / sampleRate)
     const trigger = rackSchmitt()
@@ -2993,6 +2997,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior'
     for (let s = 0; s < out.length; s++) {
       if (trigger(ins[IN1][s])) {
         ;[pm, clip, decay, f0, f1, curve] = KNOBS.map((i) => param(i, k[i]))
+        // The CV adds to the bottom knob of the bank, 5 V over its whole range,
+        // and the sum stays in range (kickMapCv). A NaN gives the top.
+        const cvV = ins[CV][s]
+        if (bank === 0) decay = clampNanHi(f(decay + f(9 * f(cvV / 5))), 1, 10)
+        else curve = clampNanHi(f(curve + f(1.9 * f(cvV / 5))), 0.1, 2)
         reduce = ins[IN2][s] > 1 ? 0.5 : 1
         sp = 0
         osc = 0
@@ -3039,13 +3048,15 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior'
     return strike(engine)
   }
 
-  it('describes six paged knobs on three holes, a bank setting, a clocked trigger, an accent gate, and leaves out the unused CV jack', () => {
+  it('describes six paged knobs on three holes, a bank setting, a clocked trigger, an accent gate, and a CV jack on the bottom right hole', () => {
     expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
     expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
       [IN1, 'IN1', 'trigger'],
       [IN2, 'IN2', 'gate'],
+      [CV, 'CV', 'cv'],
     ])
-    expect(desc.inputs.map(initialSourceKind)).toEqual(['clock', 'off'])
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['clock', 'off', 'off'])
+    expect([desc.inputs[CV].x, desc.inputs[CV].y]).toEqual([14.71, 112.28])
     expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([[BANK, 0, 2]])
     expect(desc.controls[BANK_BUTTON].type).toBe('button')
     // Bank 1 holds pitch, clip and decay; bank 2 the sweep; one hole each.
@@ -3084,6 +3095,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior'
       { knobs: { [PITCH]: 0.8, [START]: 400, [END]: 40 }, bpm: 300 },
       // A square LFO on IN2 accents some strikes.
       { knobs: { [CLIP]: 6 }, bpm: 240, accent: ['lfo', { rate: 0.6, level: 5, shape: 3 }] },
+      // CV moves Decay in bank 1 and Curve in bank 2; a sum past the range clamps.
+      { cv: ['voltage', { volts: 2 }] },
+      { cv: ['voltage', { volts: 2 }], bank: 1 },
+      { knobs: { [DECAY]: 8, [CURVE]: 1.5 }, cv: ['voltage', { volts: 5 }], bpm: 240 },
+      { knobs: { [DECAY]: 8, [CURVE]: 1.5 }, cv: ['voltage', { volts: 5 }], bank: 1, bpm: 240 },
+      // A square LFO on CV changes the parameter between strikes.
+      { bpm: 240, cv: ['lfo', { rate: 0.6, level: 5, shape: 3 }], bank: 1 },
     ]
     for (const sampleRate of [48000, 44100]) {
       for (const c of cases) {
@@ -3096,6 +3114,74 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-kick'))('mod2-kick behavior'
         expect(span(r.out), label).toBeGreaterThan(0.5)
       }
     }
+  })
+
+  // The bottom knob and the CV share one job: the CV adds to Decay in bank 1
+  // and to Curve in bank 2, and 5 V covers the whole range.
+  describe('CV jack', () => {
+    const cv5 = ['voltage', { volts: 5 }]
+    const hit = async (o) => await kick({ trig: ['trigger'], seconds: 0.01, ...o }).then((r) => strike(r.engine))
+
+    it('changes the decay in bank 1', async () => {
+      const base = await hit({ bank: 0 })
+      const withCv = await hit({ bank: 0, cv: ['voltage', { volts: 2 }] })
+      expect(worstDiff(withCv, base)).toBeGreaterThan(0.5)
+    })
+
+    it('changes the curve in bank 2', async () => {
+      const base = await hit({ bank: 1 })
+      const withCv = await hit({ bank: 1, cv: ['voltage', { volts: 2 }] })
+      expect(worstDiff(withCv, base)).toBeGreaterThan(0.5)
+    })
+
+    it('with the knob at minimum, 5 V gives the hit of the knob at maximum, in each mode', async () => {
+      for (const [bank, knob, lo, hi] of [
+        [0, DECAY, 1, 10],
+        [1, CURVE, 0.1, 2],
+      ]) {
+        const viaCv = await hit({ bank, knobs: { [knob]: lo }, cv: cv5 })
+        const viaKnob = await hit({ bank, knobs: { [knob]: hi } })
+        expect(worstDiff(viaCv, viaKnob), `bank ${bank}`).toBeLessThan(1e-3)
+        const lowOnly = await hit({ bank, knobs: { [knob]: lo } })
+        expect(worstDiff(lowOnly, viaKnob), `bank ${bank}`).toBeGreaterThan(0.5)
+      }
+    })
+
+    it('leaves the other parameter of the pair alone', async () => {
+      // Bank 1 ignores the CV for Curve, but Curve still drives the strike at
+      // its own value, so the CV hit equals a hit with the knobs set to the sum.
+      const decayOnly = await hit({ bank: 0, knobs: { [DECAY]: 10, [CURVE]: 1.7 } })
+      const cvBank1 = await hit({ bank: 0, knobs: { [DECAY]: 1, [CURVE]: 1.7 }, cv: cv5 })
+      expect(worstDiff(cvBank1, decayOnly)).toBeLessThan(1e-3)
+      // Bank 2 ignores the CV for Decay: the hit equals the one with Curve at the top.
+      const curveOnly = await hit({ bank: 1, knobs: { [DECAY]: 3, [CURVE]: 2 } })
+      const cvBank2 = await hit({ bank: 1, knobs: { [DECAY]: 3, [CURVE]: 0.1 }, cv: cv5 })
+      expect(worstDiff(cvBank2, curveOnly)).toBeLessThan(1e-3)
+    })
+
+    it('clamps the sum of knob and CV to the range, and reads a NaN as the top', async () => {
+      const top = await hit({ bank: 0, knobs: { [DECAY]: 10 } })
+      const over = await hit({ bank: 0, knobs: { [DECAY]: 8 }, cv: ['voltage', { volts: 5 }] })
+      expect(worstDiff(over, top)).toBeLessThan(1e-3)
+      const nan = await hit({ bank: 0, knobs: { [DECAY]: 1 }, cv: ['voltage', { volts: NaN }] })
+      expect(worstDiff(nan, top)).toBeLessThan(1e-3)
+    })
+
+    it('reads the CV at the strike: a change during a hit does not change that hit', async () => {
+      const { engine } = await kick({ trig: ['trigger'], seconds: 0.01, cv: ['voltage', { volts: 0 }] })
+      engine.fire(IN1)
+      const first = render(engine, 0.1)
+      engine.setSource(CV, 'voltage', { volts: 5 })
+      const rest = render(engine, 0.6)
+      const ref = await hit({ cv: ['voltage', { volts: 0 }] })
+      expect(worstDiff(Float64Array.from([...first, ...rest]), ref)).toBe(0)
+    })
+
+    it('sounds as before with no cable', async () => {
+      const bare = await hit({})
+      const zero = await hit({ cv: ['voltage', { volts: 0 }] })
+      expect(worstDiff(zero, bare)).toBe(0)
+    })
   })
 
   it('switches the bank with the button and with the setting, and lights the LED fully in bank 2', async () => {

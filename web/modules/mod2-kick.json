@@ -1,7 +1,7 @@
 {
   "slug": "mod2-kick",
   "name": "Kick",
-  "description": "Sine kick drum with a falling pitch sweep, a decay and a soft clip. The bench clock on IN1 strikes it. The button, or the Knob bank setting, switches the three knobs between pitch, clip and decay (bank 1) and the sweep's start, end and curve (bank 2). IN2 makes a strike softer.",
+  "description": "Sine kick drum with a falling pitch sweep, a decay and a soft clip. The bench clock on IN1 strikes it. The button, or the Knob bank setting, switches the three knobs between pitch, clip and decay (bank 1) and the sweep's start, end and curve (bank 2). IN2 makes a strike softer. CV moves the bottom knob: the decay in bank 1, the curve in bank 2.",
   "panel": {
     "svg": "mod2-kick.svg",
     "width": 19.8,
@@ -137,6 +137,14 @@
       "kind": "gate",
       "x": 14.71,
       "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "CV (adds to the bottom knob: Decay in bank 1, Curve in bank 2; 5 V = full range)",
+      "short": "CV",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 112.28
     }
   ],
   "outputs": [
