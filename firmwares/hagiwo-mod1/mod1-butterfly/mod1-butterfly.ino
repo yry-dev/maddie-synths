@@ -92,6 +92,10 @@ void setup() {
   pinMode(pinF3, OUTPUT);
   pinMode(pinF4, OUTPUT);
 
+  // Restore the slow-mode flag that the button saves, so the mode survives a
+  // power cycle. Only 1 means slow: a blank EEPROM reads 0xFF and stays off.
+  slowMode = (EEPROM.read(EEPROM_ADDR) == 1);
+
   // --- Timer1 (16-bit) PWM Setup for F2 (D9) & F3 (D10) ---
   // Fast PWM, 8-bit
   TCCR1A = _BV(COM1A1) | _BV(COM1B1) | _BV(WGM10);
