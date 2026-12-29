@@ -10,8 +10,8 @@ samples. GPIO0 emits a 5 ms end-of-playback pulse. 10-bit PWM audio on GPIO1
 (see scripts/wav_to_sample.py).
 
 Key Variables:
-  A0 -> Playback speed (0.7-1.5x, CV)
-  A1 -> Playback length (0.3-2.3 s, CV)
+  A0 -> Playback speed (0.7-1.5x)
+  A1 -> Playback length (0.3-2.3 s)
   A2 -> Slice select (6 start points, shared with CV)
 
       ╔═══════════╗

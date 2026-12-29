@@ -9,7 +9,7 @@ time). F1 CV sets how closely F2 follows F4 (0V = almost independent / wide
 evolving textures, 5V = tight following).
 
 Key Variables:
-  A0 -> Rate (how often new random steps occur)
+  A0 -> Rate (scales the size of each random step; higher = faster walk)
   A1 -> Bias/Offset (shifts the walk output up or down)
   A2 -> ChaosDepth (step size: low = subtle drift, high = wilder jumps)
 
@@ -18,7 +18,7 @@ Key Variables:
       ║   + lag   ║
       ╠═══════════╣
       ║           ║
-      ║   (A0)    ║   RATE    — step rate
+      ║   (A0)    ║   RATE    — walk speed
       ║   RATE    ║
       ║           ║
       ║   (A1)    ║   BIAS    — output offset
@@ -40,7 +40,7 @@ Key Variables:
       ╚═══════════╝
 
 Version History:
-  - 1.0 Random Walk + Lag firmware by Rob Heel for HAGIWO MOD1
+  - 1.0 Random Walk + Lag firmware by Robert Heel for HAGIWO MOD1
   - 1.1 Forked and refactored from https://github.com/rob-scape/hgw-mod1-firmwares
   - 1.2 Algorithm moved to RandomLagCore.h (shared with VCV Rack port)
 

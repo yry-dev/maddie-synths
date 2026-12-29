@@ -1,4 +1,4 @@
-/* Sample Player
+/* Sample
 
 Description:
 One-shot 16-bit PCM sample player - up to 18 samples (~20 s total) stored

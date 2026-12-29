@@ -1,12 +1,12 @@
-/* Dual AD
+/* Dual Env
 
 Description:
 Two independent Attack-Decay envelopes with shared attack and release knobs.
 Per-envelope random timing variation via Pot3 (A2): fully CCW = no variation,
 fully CW = max random deviation per trigger. Variations are stronger at shorter
 attack/release settings, lighter at longer ones. Envelope 1 is also manually
-triggerable via the push button. Outputs are fast PWM (16-bit for ENV1/ENV2,
-8-bit LED). Designed for Eurorack/modular trigger input and CV envelope output.
+triggerable via the push button. Outputs are fast 8-bit PWM (ENV1, ENV2
+and LED). Designed for Eurorack/modular trigger input and CV envelope output.
 
 Key Variables:
   A0 -> Attack time
@@ -40,7 +40,7 @@ Key Variables:
       ╚═══════════╝
 
 Version History:
-  - 1.0 Forked from Rob Scape: https://github.com/rob-scape/hgw-mod1-firmwares/
+  - 1.0 Forked from Robert Heel (rob-scape): https://github.com/rob-scape/hgw-mod1-firmwares/
   - 1.1 Refactored for Maddie Synths
   - 1.2 Ported to shared DualADEnvCore (closed-form exp curves, dt-driven)
 

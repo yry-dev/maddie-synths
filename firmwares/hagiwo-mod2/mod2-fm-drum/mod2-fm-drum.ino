@@ -2,9 +2,9 @@
 
 Description:
 Two-operator FM percussion voice. Three pots x two button-selected modes
-give six parameters. The accent input cuts level by 6 dB when HIGH.
+give five parameters (POT3 is the modulation index in both modes). The accent input cuts level by 6 dB when HIGH.
 Wavetable synthesis (4096 samples/note) with click-free cosine fades
-(2% in / 10% out). All six parameters are stored in flash (EEPROM
+(2% in / 10% out). All five parameters are stored in flash (EEPROM
 emulation); a pickup feature prevents value jumps when switching modes.
 
 Key Variables:

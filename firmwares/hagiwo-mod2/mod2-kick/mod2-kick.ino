@@ -1,4 +1,4 @@
-/* Kick
+/* Kick Drum
 
 Description:
 Sine-wave kick drum with six parameters across two button-selected modes.
