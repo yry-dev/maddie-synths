@@ -13,12 +13,22 @@
 //     together ("smash"), soft-knee gain computer, program-dependent
 //     attack/release.
 //   - Limiter: high ratio, very fast attack with ~1 ms lookahead (a tiny
-//     float delay buffer) so peaks are caught before the PWM clips; Amount
-//     sets the ceiling and auto-makes-up to it (a loudness maximiser).
-//   - Ducker: an external trigger (IN1) fires a decaying envelope that
-//     attenuates the audio — sidechain pumping in a mono system.
+//     float delay buffer); Amount sets the ceiling and auto-makes-up to it
+//     (a loudness maximiser). See the note on overshoot below.
+//   - Ducker: an external trigger (IN1) fires an envelope (3 ms linear rise,
+//     then a decay over the release time) that attenuates the audio —
+//     sidechain pumping in a mono system.
 // A hard safety limiter (soft-sat + clamp) guarantees the output never
 // leaves -1..+1 regardless of mode or makeup gain.
+//
+// The limiter is not a brickwall before that safety stage. Its detector is
+// the same peak/RMS blend as the compressor's, and the RMS half takes about
+// 10 ms to rise, so the 1 ms lookahead catches only part of an onset. Before
+// the soft-sat, a step from silence to full scale peaks up to 13 dB above
+// the ceiling (at full Amount); a steady sine sits up to 2.4 dB above it.
+// The soft-sat then bends every peak: it maps the ceiling (1.0) to 0.78,
+// with about 5% THD on a full-scale sine at unity gain, and 7 to 9% on a
+// full-scale 50 Hz sine in Limiter mode.
 //
 // Envelope follower: a peak/RMS blend feeding an attack/release one-pole
 // detector. Gain computer: soft-knee, in dB. To keep the audio path cheap the
@@ -48,7 +58,7 @@ namespace sc {
 // Processing mode (BUTTON short-press cycles these on hardware).
 enum DynamicsMode : uint8_t {
   DYN_COMPRESSOR = 0,  // one-knob glue/smash compressor
-  DYN_LIMITER = 1,     // brickwall-ish limiter with lookahead
+  DYN_LIMITER = 1,     // limiter with lookahead (not a brickwall)
   DYN_DUCKER = 2,      // IN1-triggered sidechain duck
   DYN_MODE_COUNT = 3
 };
@@ -133,8 +143,9 @@ struct DynamicsCore {
   float attackSec_ = 0.005f, releaseUsed_ = 0.15f;
 
   // Ducker state.
-  float duckEnv_ = 0.0f;    // 1 on trigger, decays to 0
-  float duckDepth_ = 0.0f;  // 0..~0.97 attenuation depth
+  float duckEnv_ = 0.0f;     // rises to 1 on a trigger, decays to 0
+  bool duckRising_ = false;  // in the attack ramp after a trigger
+  float duckDepth_ = 0.0f;   // 0..~0.97 attenuation depth
 
   // Lookahead ring (fixed, no heap).
   float look_[kDynLookMax] = {0.0f};
@@ -159,6 +170,7 @@ struct DynamicsCore {
     gAtkC_ = 1.0f;
     gRelC_ = 0.01f;
     duckEnv_ = 0.0f;
+    duckRising_ = false;
     duckDepth_ = 0.0f;
     for (int i = 0; i < kDynLookMax; i++) look_[i] = 0.0f;
     w_ = 0;
@@ -166,8 +178,13 @@ struct DynamicsCore {
     ctl_ = 0;
   }
 
-  // Fire the ducker envelope (call on the IN1 gate rising edge).
-  void duckTrigger() { duckEnv_ = 1.0f; }
+  // Fire the ducker envelope (call on the IN1 gate rising edge). The
+  // envelope rises from its present value, so a retrigger does not click.
+  // A trigger in another mode does nothing. It used to stay pending, so the
+  // audio ducked with no trigger when the mode next changed to the ducker.
+  void duckTrigger() {
+    if (mode == DYN_DUCKER) duckRising_ = true;
+  }
 
   // 0..1 brightness for the panel LED = amount of gain reduction (brighter =
   // more GR). Updated at control rate (comp/limiter) or per sample (ducker).
@@ -211,15 +228,25 @@ struct DynamicsCore {
     gRelC_ = clampf(dt / releaseUsed_, 0.0f, 1.0f);
   }
 
+  // One step of a one-pole smoother. Near its target the step snaps to it:
+  // toward a target of 0 (Amount or the dry blend fully down) the value
+  // would decay into the subnormal range and stay there.
+  static inline void smoothTo(float& x, float target, float coef) {
+    x += (target - x) * coef;
+    if (fabsf(target - x) < 1e-6f) x = target;
+  }
+
   // Advance one sample of `dt` seconds and return the processed output. The
   // sidechain/ducker trigger comes from the platform via duckTrigger().
   float process(float in, float dt) {
+    in = audioIn(in);  // a NaN would stay in the detector states (sc_math.h)
+
     // --- smooth every user parameter (one-pole ~25 Hz, no zipper) ---------
     const float pc = onePoleCoef(25.0f, dt);
-    sAmount += (amount - sAmount) * pc;
-    sRelease += (releaseSec - sRelease) * pc;
-    sDryMix += (dryMix - sDryMix) * pc;
-    sTrim += (outTrim - sTrim) * pc;
+    smoothTo(sAmount, amount, pc);
+    smoothTo(sRelease, releaseSec, pc);
+    smoothTo(sDryMix, dryMix, pc);
+    smoothTo(sTrim, outTrim, pc);
 
     // --- lookahead ring: write current, read `lookLen_` samples behind ----
     look_[w_] = in;
@@ -231,6 +258,9 @@ struct DynamicsCore {
     // --- detector: peak/RMS blend feeding an attack/release envelope ------
     const float rect = fabsf(in);
     sq_ += (in * in - sq_) * clampf(dt / 0.010f, 0.0f, 1.0f);  // ~10 ms RMS
+    // In silence sq_ decays into the subnormal range and stays there. Below
+    // the 1e-20 floor in the sqrtf it moves det by 2e-11 at most, so flush it.
+    if (sq_ < 1e-20f) sq_ = 0.0f;
     const float det = 0.5f * rect + 0.5f * sqrtf(sq_ + 1e-20f);
     if (det > env_)
       env_ += (det - env_) * gAtkC_;
@@ -246,13 +276,27 @@ struct DynamicsCore {
 
     float processed;
     if (mode == DYN_DUCKER) {
-      // Decaying trigger envelope attenuates the audio.
-      duckEnv_ -= duckEnv_ * gRelC_;
-      if (duckEnv_ < 1e-6f) duckEnv_ = 0.0f;
+      // Decaying trigger envelope attenuates the audio. A trigger starts a
+      // linear rise to 1 over the 3 ms attack: a jump in one sample (up to
+      // -30 dB) clicks. Then the envelope decays over the release time.
+      if (duckRising_) {
+        duckEnv_ += gAtkC_;
+        if (duckEnv_ >= 1.0f) {
+          duckEnv_ = 1.0f;
+          duckRising_ = false;
+        }
+      } else {
+        duckEnv_ -= duckEnv_ * gRelC_;
+        if (duckEnv_ < 1e-6f) duckEnv_ = 0.0f;
+      }
       const float g = 1.0f - duckDepth_ * duckEnv_;
       processed = delayed * g;
       led_ = duckDepth_ * duckEnv_;
     } else {
+      // A duck cut short by a mode change must not go on at the next change
+      // back to the ducker.
+      duckEnv_ = 0.0f;
+      duckRising_ = false;
       // Smooth the gain toward the target (fast when reducing, slow when
       // recovering) — this is what keeps gain changes click-free.
       if (targetGain_ < gain_)

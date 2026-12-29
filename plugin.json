@@ -447,6 +447,19 @@
         "Equalizer",
         "Effect"
       ]
+    },
+    {
+      "slug": "mod2-dynamics",
+      "name": "Dynamics",
+      "description": "One-knob compressor, lookahead limiter, and trigger ducker. Port of the mod2-dynamics firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Compressor",
+        "Limiter",
+        "Dynamics",
+        "Effect",
+        "Utility"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -511,19 +524,6 @@
       "tags": [
         "Effect",
         "Phaser"
-      ]
-    },
-    {
-      "slug": "mod2-dynamics",
-      "name": "Dynamics",
-      "description": "One-knob compressor, brickwall limiter, and trigger ducker. Port of the mod2-dynamics firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Compressor",
-        "Limiter",
-        "Dynamics",
-        "Effect",
-        "Utility"
       ]
     },
     {

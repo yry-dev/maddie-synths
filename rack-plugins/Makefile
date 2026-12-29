@@ -56,7 +56,6 @@ WIP_SOURCES := \
 	src/mod2-chorus.cpp \
 	src/mod2-comb.cpp \
 	src/mod2-delay.cpp \
-	src/mod2-dynamics.cpp \
 	src/mod2-flanger.cpp \
 	src/mod2-freeze.cpp \
 	src/mod2-freq-shifter.cpp \

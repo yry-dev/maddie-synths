@@ -35,7 +35,7 @@ first. Do the items in order, one at a time.
 - [ ] mod2-bitcrusher (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-ringmod (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-filter (all steps done but step 8: listen in Rack and on the page)
-- [ ] mod2-dynamics
+- [ ] mod2-dynamics (all steps done but step 8: listen in Rack and on the page)
 
 ## 2. Modulation effects (short delay line)
 

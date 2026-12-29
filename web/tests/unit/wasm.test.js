@@ -15168,6 +15168,527 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-dynamics')
+  const [AMOUNT, RELEASE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const MODE_SETTING = 0
+  const [COMP, LIMIT, DUCK] = [0, 1, 2]
+  const sine = (pitch, level) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const steady = (volts) => ['voltage', { volts }]
+
+  // The curves and mappings, as the core's comments state them.
+  const releaseSec = (knob) => 0.03 * (1000 / 30) ** knob
+  const compCurve = (a) => ({ th: -6 - 26 * a, ratio: 1.5 + 10.5 * a, makeup: 16 * a })
+  const limitCurve = (a) => ({ th: -1 - 17 * a, ratio: 20, makeup: 1 + 17 * a })
+  const duckDepth = (a) => 0.97 * a
+  // The soft-knee gain computer (6 dB knee): the gain change in dB for a
+  // level `over` dB above the threshold.
+  function grDb(over, ratio, knee = 6) {
+    const slope = 1 / ratio - 1
+    if (over <= -knee / 2) return 0
+    if (over >= knee / 2) return slope * over
+    return (slope * (over + knee / 2) ** 2) / (2 * knee)
+  }
+  // The safety stage at the end of the core (sc::softSat), and its inverse,
+  // which reads the gain back from an output sample.
+  const softSat = (x) => (x > 3 ? 1 : x < -3 ? -1 : (x * (27 + x * x)) / (27 + 9 * x * x))
+  function unSat(y) {
+    let lo = 0
+    let hi = 3
+    for (let i = 0; i < 60; i++) {
+      const m = (lo + hi) / 2
+      if (softSat(m) < Math.abs(y)) lo = m
+      else hi = m
+    }
+    return (Math.sign(y) * (lo + hi)) / 2
+  }
+  const db = (g) => 20 * Math.log10(g)
+  // A steady input settles the detector on its own level, so the output is
+  // the static curve: input times the gain computer's gain and the makeup.
+  function staticOut(volts, { th, ratio, makeup }) {
+    const x = volts / 5
+    return 5 * softSat(x * 10 ** ((grDb(db(Math.abs(x)) - th, ratio) + makeup) / 20))
+  }
+
+  // The wasm on the bench. run() returns the span it ran: the three inputs,
+  // the output and the LED after each block.
+  async function dyn({
+    amount = 0.3,
+    release = 0.4,
+    mix = 0,
+    mode = COMP,
+    presses = 0,
+    source = steady(2),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = {
+        input: new Float32Array(blocks * BLOCK),
+        duck: new Float32Array(blocks * BLOCK),
+        gate: new Float32Array(blocks * BLOCK),
+        out: new Float32Array(blocks * BLOCK),
+        lights: [],
+      }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.duck.set(engine.inputs[IN1].buf, b * BLOCK)
+        r.gate.set(engine.inputs[IN2].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(AMOUNT, amount)
+    engine.setControl(RELEASE, release)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSource(CV, ...source)
+    // The triggers must see the button up and IN1 low for one block before
+    // the first press or edge.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core smooths the knobs at 25 Hz, and the detector settles on a
+    // steady input within its attack: wait for both.
+    run(1)
+    return { engine, run }
+  }
+
+  // The gain of each output sample against its input sample, read back
+  // through the soft-sat.
+  const gains = (r) => r.out.map((y, i) => unSat(y / 5) / (r.input[i] / 5))
+  const lastOf = (xs) => xs[xs.length - 1]
+
+  it('starts with the audio source on the CV jack, IN1 off, in Compressor mode', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([COMP])
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    for (const [name, mode, curve] of [
+      ['compressor', COMP, compCurve],
+      ['limiter', LIMIT, limitCurve],
+    ]) {
+      it(`gives the ${name}'s static curve for a steady input, at ${sampleRate} Hz`, async () => {
+        for (const amount of [0, 0.5, 1]) {
+          for (const level of [-40, -25, -15, -8, -3, 0]) {
+            const volts = 5 * 10 ** (level / 20)
+            const { run } = await dyn({ mode, amount, source: steady(volts), sampleRate })
+            const r = run(0.1)
+            expect(lastOf(r.input)).toBeCloseTo(volts, 5)
+            const want = staticOut(volts, curve(amount))
+            expect(Math.abs(db(lastOf(r.out) / want)), `amount ${amount} level ${level}`).toBeLessThan(0.02)
+          }
+        }
+      })
+    }
+  }
+
+  it('compresses a sine at the ratio: 10 dB more in gives 10 / 12 dB more out at full amount', async () => {
+    // At full amount the threshold is -32 dB: both sines are above the knee.
+    const level = async (volts) => {
+      const { run } = await dyn({ amount: 1, source: sine(1000, volts) })
+      const r = run(1)
+      expect(Math.max(...r.input), `${volts} V`).toBeGreaterThan(0.99 * volts)
+      return Math.sqrt(powerAt(r.out, 1000, SR))
+    }
+    const rise = db((await level(5)) / (await level(5 / Math.sqrt(10))))
+    expect(Math.abs(rise - 10 / 12)).toBeLessThan(0.05)
+  })
+
+  it('holds the limiter near its ceiling: 15 dB more in gives under 1.5 dB more out', async () => {
+    for (const amount of [0, 1]) {
+      const outs = []
+      for (const level of [-15, 0]) {
+        const volts = 5 * 10 ** (level / 20)
+        const { run } = await dyn({ mode: LIMIT, amount, source: sine(1000, volts) })
+        const r = run(1)
+        expect(Math.max(...r.input)).toBeGreaterThan(0.99 * volts)
+        outs.push(Math.max(...r.out.map(Math.abs)))
+      }
+      const rise = db(outs[1] / outs[0])
+      // Full amount puts the ceiling at -18 dB, so both sines are above it.
+      // At no amount the -15 dB sine is under the -1 dB ceiling.
+      if (amount === 1) expect(rise, 'amount 1').toBeLessThan(1.5)
+      else expect(rise, 'amount 0').toBeGreaterThan(10)
+    }
+  })
+
+  it('still moves, inside +/-5 V, in Limiter mode on a 5 V step, square or sine', async () => {
+    for (const source of [sine(1000, 5), ['audio', { wave: 1, pitch: 100, level: 5, mode: 0 }]]) {
+      for (const amount of [0, 0.5, 1]) {
+        const { engine, run } = await dyn({ mode: LIMIT, amount, source: steady(0) })
+        engine.setSource(CV, ...source)
+        const r = run(0.5)
+        expect(Math.max(...r.input)).toBeGreaterThan(4.9)
+        expect(r.out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5)).toBe(true)
+        // The output clamp turns a NaN into a steady +5 V, which would pass
+        // the line above. A limiter that still works swings both ways.
+        expect(span(r.out), `amount ${amount}`).toBeGreaterThan(7)
+      }
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`delays the audio by the 1 ms lookahead in Limiter mode only, at ${sampleRate} Hz`, async () => {
+      // The ring holds 48 samples, so the delay is 1 ms but at most 47 samples.
+      const lookahead = Math.min(Math.floor(0.001 * sampleRate), 47)
+      for (const [mode, want] of [
+        [COMP, 0],
+        [LIMIT, lookahead],
+        [DUCK, 0],
+      ]) {
+        const { engine, run } = await dyn({ mode, source: steady(0), sampleRate })
+        engine.setSource(CV, ...steady(2))
+        const r = run(0.01)
+        expect(r.input[0]).toBe(2)
+        expect(
+          r.out.findIndex((v) => v !== 0),
+          `mode ${mode}`,
+        ).toBe(want)
+      }
+    })
+  }
+
+  // The time a gain trace takes to cover 63% of its change in dB.
+  function t63(g, sampleRate) {
+    const dbs = Array.from(g, db)
+    const start = dbs[0]
+    const end = lastOf(dbs)
+    const i = dbs.findIndex((v) => (v - start) / (end - start) >= 0.632)
+    return i / sampleRate
+  }
+
+  it('scales the compressor attack and release with the release knob, at every sample rate', async () => {
+    // A steady -26 dB input, then -6 dB, then -26 dB again, at full amount.
+    // The attack is 3% of the release time. Each time constant acts twice
+    // (on the detector, then on the gain) and the detector's RMS half
+    // follows over 10 ms, so the gain takes longer than the knob's time.
+    const times = {}
+    for (const sampleRate of [SR, 44100]) {
+      for (const knob of [0, 1]) {
+        const rel = releaseSec(knob)
+        const { engine, run } = await dyn({ amount: 1, release: knob, source: steady(0.25), sampleRate })
+        engine.setSource(CV, ...steady(2.5))
+        const attack = t63(gains(run(rel * 0.5)), sampleRate)
+        run(rel * 0.5)
+        engine.setSource(CV, ...steady(0.25))
+        const release = t63(gains(run(rel * 8)), sampleRate)
+        expect(attack / (0.03 * rel), `attack, knob ${knob} at ${sampleRate} Hz`).toBeGreaterThan(1)
+        expect(attack / (0.03 * rel), `attack, knob ${knob} at ${sampleRate} Hz`).toBeLessThan(3)
+        expect(release / rel, `release, knob ${knob} at ${sampleRate} Hz`).toBeGreaterThan(2)
+        expect(release / rel, `release, knob ${knob} at ${sampleRate} Hz`).toBeLessThan(4)
+        times[`${sampleRate} ${knob}`] = { attack, release }
+      }
+    }
+    for (const knob of [0, 1]) {
+      const a = times[`${SR} ${knob}`]
+      const b = times[`44100 ${knob}`]
+      expect(Math.abs(a.attack / b.attack - 1), `attack, knob ${knob}`).toBeLessThan(0.03)
+      expect(Math.abs(a.release / b.release - 1), `release, knob ${knob}`).toBeLessThan(0.03)
+    }
+    // The knob spans 30 ms to 1 s, 33 times. The fixed 10 ms RMS shortens
+    // the span a little.
+    for (const key of ['attack', 'release']) {
+      const ratio = times[`${SR} 1`][key] / times[`${SR} 0`][key]
+      expect(ratio, key).toBeGreaterThan(25)
+      expect(ratio, key).toBeLessThan(34)
+    }
+  })
+
+  // A ducker with 0.5 V on the CV jack and a manual trigger on IN1. It
+  // returns the run, the gain trace and the first sample of the pulse.
+  async function duckOnce({ amount = 1, release = 0.4, sampleRate = SR, seconds = 0.5 } = {}) {
+    const { engine, run } = await dyn({ mode: DUCK, amount, release, source: steady(0.5), sampleRate })
+    engine.setSource(IN1, 'trigger')
+    // The gain on the last sample before the pulse.
+    const before = lastOf(gains(run(BLOCK / sampleRate)))
+    engine.fire(IN1)
+    const r = run(seconds)
+    // The pulse starts on the first sample of the run.
+    expect(r.duck[0]).toBeGreaterThanOrEqual(1)
+    return { engine, run, r, g: gains(r), before }
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`ducks by 97% of the amount, rises over 3 ms and recovers over the release time, at ${sampleRate} Hz`, async () => {
+      for (const amount of [0.5, 1]) {
+        for (const knob of [0, 0.5, 1]) {
+          const rel = releaseSec(knob)
+          const { r, g, before } = await duckOnce({ amount, release: knob, sampleRate, seconds: rel * 3 + 0.05 })
+          expect(r.input[0]).toBe(0.5)
+          expect(Math.abs(before - 1)).toBeLessThan(1e-4)
+          let low = 0
+          for (let i = 0; i < g.length; i++) if (g[i] < g[low]) low = i
+          const tag = `amount ${amount} knob ${knob}`
+          expect(Math.abs(g[low] - (1 - duckDepth(amount))), tag).toBeLessThan(1e-3)
+          expect(Math.abs(low / sampleRate - 0.003), tag).toBeLessThan(2 / sampleRate)
+          // A one-pole recovery: after one release time, 37% of the depth is
+          // left.
+          const after = g[low + Math.round(rel * sampleRate)]
+          expect(Math.abs((1 - after) / duckDepth(amount) - Math.exp(-1)), tag).toBeLessThan(0.01)
+        }
+      }
+    })
+  }
+
+  it('ramps the duck: no step of more than 1% gain from one sample to the next', async () => {
+    // A jump to -30 dB in one sample clicks.
+    const { g, before } = await duckOnce({ release: 0 })
+    let worst = Math.abs(g[0] - before)
+    for (let i = 1; i < g.length; i++) worst = Math.max(worst, Math.abs(g[i] - g[i - 1]))
+    expect(Math.min(...g)).toBeLessThan(0.031)
+    expect(worst).toBeLessThan(0.01)
+  })
+
+  it('ducks once on a trigger held high, and recovers while it stays high', async () => {
+    const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: 0, source: steady(0.5) })
+    engine.setSource(IN1, ...steady(5))
+    const r = run(0.3)
+    const g = gains(r)
+    expect(r.duck.every((v) => v === 5)).toBe(true)
+    expect(Math.min(...g)).toBeLessThan(0.031)
+    expect(lastOf(g)).toBeGreaterThan(0.99)
+  })
+
+  it('stays ducked under fast triggers, with no click at each retrigger', async () => {
+    // A 20 Hz square on IN1 retriggers the duck every 50 ms; with a 1 s
+    // release the gain never climbs far.
+    const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: 1, source: steady(0.5) })
+    engine.setSource(IN1, 'lfo', { rate: 20, shape: 3, level: 5 })
+    run(0.2)
+    const r = run(1)
+    const g = gains(r)
+    expect(risingEdges(r.duck).length).toBeGreaterThanOrEqual(19)
+    expect(Math.max(...g)).toBeLessThan(0.1)
+    let worst = 0
+    for (let i = 1; i < g.length; i++) worst = Math.max(worst, Math.abs(g[i] - g[i - 1]))
+    expect(worst).toBeLessThan(0.01)
+  })
+
+  it('pumps once a beat with the bench clock on IN1 at 120 BPM', async () => {
+    for (const knob of [0, 1]) {
+      const rel = releaseSec(knob)
+      const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: knob, source: steady(0.5) })
+      engine.setSource(IN1, 'clock')
+      run(1)
+      const r = run(2.5)
+      const g = gains(r)
+      const beat = Math.round(0.5 * SR)
+      const edges = risingEdges(r.duck).filter((e) => e + beat <= g.length)
+      expect(edges.length, `knob ${knob}`).toBe(4)
+      // Just before the next beat (0.5 s on), the gain has recovered by
+      // 1 - exp(-0.497 s / release) of the depth.
+      const top = 1 - duckDepth(1) * Math.exp(-0.497 / rel)
+      for (const e of edges) {
+        // Deepest 3 ms after each beat.
+        expect(Math.min(...g.slice(e, e + beat)), `knob ${knob}`).toBeLessThan(0.031)
+        expect(Math.abs(g[e + beat - 1] - top), `knob ${knob}`).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  it('does not duck at a change to Ducker mode after triggers in another mode', async () => {
+    // A trigger in Compressor mode used to stay pending and duck the audio
+    // by up to 30 dB at the change to Ducker mode.
+    for (const mode of [COMP, LIMIT]) {
+      const { engine, run } = await dyn({ mode, amount: 1 })
+      engine.setSource(IN1, 'clock')
+      expect(risingEdges(run(0.6).duck).length).toBe(1)
+      engine.setSource(IN1, 'off')
+      engine.setSetting(MODE_SETTING, DUCK)
+      const r = run(0.3)
+      expect(span(r.input) + Math.abs(mean(r.input))).toBeGreaterThan(1)
+      expect(Math.max(...r.lights), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('does not go on with a duck that a mode change cut short', async () => {
+    const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: 1 })
+    engine.setSource(IN1, 'trigger')
+    run(0.05)
+    engine.fire(IN1)
+    expect(Math.max(...run(0.05).lights)).toBeGreaterThan(0.5)
+    engine.setSetting(MODE_SETTING, COMP)
+    run(0.05)
+    engine.setSetting(MODE_SETTING, DUCK)
+    expect(Math.max(...run(0.2).lights)).toBe(0)
+  })
+
+  it('ignores IN1 in Compressor and Limiter modes', async () => {
+    for (const mode of [COMP, LIMIT]) {
+      const plain = (await dyn({ mode, amount: 0.7, source: sine(220, 3) })).run(1)
+      const clocked = await dyn({ mode, amount: 0.7, source: sine(220, 3) })
+      clocked.engine.setSource(IN1, 'clock')
+      const r = clocked.run(1)
+      expect(risingEdges(r.duck).length).toBe(2)
+      expect(span(r.out)).toBeGreaterThan(1)
+      expect(worstDiff(r.out, plain.out), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('passes the input through only the soft-sat at full dry blend, and blends half and half at 0.5', async () => {
+    const opts = { amount: 1, source: sine(330, 2) }
+    const dry = (await dyn({ ...opts, mix: 1 })).run(0.5)
+    const wet = (await dyn({ ...opts, mix: 0 })).run(0.5)
+    const half = (await dyn({ ...opts, mix: 0.5 })).run(0.5)
+    expect(span(dry.input)).toBeGreaterThan(3.9)
+    expect(
+      worstDiff(
+        dry.out,
+        dry.input.map((x) => 5 * softSat(x / 5)),
+      ),
+    ).toBeLessThan(1e-5)
+    // Full amount gains a -8 dB sine by about +4 dB: wet and dry differ.
+    expect(worstDiff(wet.out, dry.out)).toBeGreaterThan(0.5)
+    const blend = half.input.map((x, i) => 5 * softSat((x / 5 + unSat(wet.out[i] / 5)) / 2))
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and processes it at 1 V', async () => {
+    const { engine, run } = await dyn({ amount: 1, source: sine(440, 2) })
+    engine.setSource(IN2, ...steady(1.1))
+    const dry = run(0.2)
+    expect(span(dry.input)).toBeGreaterThan(3.9)
+    // Volts to the core's units and back rounds by a few float steps.
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    engine.setSource(IN2, ...steady(1))
+    const wet = run(0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(0.5)
+  })
+
+  it('bypasses the module for half of each beat with the bench clock on IN2 at 120 BPM', async () => {
+    const { engine, run } = await dyn({ amount: 1, source: sine(440, 2) })
+    engine.setSource(IN2, 'clock')
+    run(0.5)
+    const r = run(2)
+    let high = 0
+    let wet = 0
+    for (let i = 0; i < r.out.length; i++) {
+      if (r.gate[i] > 1) {
+        high++
+        expect(Math.abs(r.out[i] - r.input[i])).toBeLessThan(1e-6)
+      } else if (Math.abs(r.out[i] - r.input[i]) > 0.1) wet++
+    }
+    expect(high / r.out.length).toBeCloseTo(0.5, 2)
+    expect(wet / r.out.length).toBeGreaterThan(0.25)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Compressor, Limiter, Ducker, Compressor', async () => {
+    const { engine, run } = await dyn()
+    for (const want of [LIMIT, DUCK, COMP]) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / SR)
+      engine.setControl(MODE, 0)
+      run(BLOCK / SR)
+      expect(engine.settings()).toEqual([want])
+    }
+  })
+
+  it('sounds the mode that the button picked', async () => {
+    // One press: the limiter's lookahead delays a step by 47 samples. Two
+    // presses: a trigger on IN1 ducks the audio.
+    const lim = await dyn({ presses: 1, source: steady(0) })
+    lim.engine.setSource(CV, ...steady(2))
+    expect(lim.run(0.01).out.findIndex((v) => v !== 0)).toBe(47)
+    const duck = await dyn({ presses: 2, amount: 1, source: steady(0.5) })
+    expect(duck.engine.settings()).toEqual([DUCK])
+    duck.engine.setSource(IN1, 'trigger')
+    duck.run(BLOCK / SR)
+    duck.engine.fire(IN1)
+    expect(Math.min(...gains(duck.run(0.05)))).toBeLessThan(0.031)
+  })
+
+  it('moves the button on from the mode that the setting picked', async () => {
+    const { engine, run } = await dyn({ mode: LIMIT })
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()).toEqual([DUCK])
+  })
+
+  it('ignores a mode setting outside 0 to 2', async () => {
+    const { engine } = await dyn({ mode: DUCK })
+    for (const v of [-1, 3]) {
+      engine.setSetting(MODE_SETTING, v)
+      expect(engine.settings()).toEqual([DUCK])
+    }
+  })
+
+  it('goes back to Compressor mode on reset', async () => {
+    const { engine, run } = await dyn({ mode: LIMIT, amount: 1, source: steady(1) })
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([COMP])
+    run(0.5)
+    const r = run(0.1)
+    // The limiter at full amount would give a very different level.
+    expect(Math.abs(db(lastOf(r.out) / staticOut(1, compCurve(1))))).toBeLessThan(0.02)
+  })
+
+  it('lights the LED with the gain reduction in dB / 24, and puts it out in silence', async () => {
+    for (const [mode, curve] of [
+      [COMP, compCurve],
+      [LIMIT, limitCurve],
+    ]) {
+      const volts = 5 * 10 ** (-3 / 20)
+      const { engine, run } = await dyn({ mode, amount: 1, source: steady(volts) })
+      const loud = run(0.2)
+      const { th, ratio } = curve(1)
+      const want = Math.min(-grDb(-3 - th, ratio) / 24, 1)
+      expect(want).toBeGreaterThan(0.3)
+      expect(Math.abs(lastOf(loud.lights) - want), `mode ${mode}`).toBeLessThan(0.005)
+      engine.setSource(CV, 'off')
+      const quiet = run(3)
+      expect(Math.abs(lastOf(quiet.lights)), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('lights the LED with the duck depth in Ducker mode, and puts it out to exactly 0', async () => {
+    // The LED is read once a block (2.7 ms), so it misses the 0.97 peak at
+    // 3 ms by a little decay.
+    const { run, r } = await duckOnce({ amount: 1, release: 0, seconds: 0.01 })
+    expect(Math.max(...r.lights)).toBeGreaterThan(0.85)
+    const later = run(0.5)
+    expect(lastOf(later.lights)).toBe(0)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Amount 1 and release 1 go back to the defaults, 0.3 and 0.4. A NaN
+    // clamped to 0 would give amount 0 and a 30 ms release instead.
+    const volts = 5 * 10 ** (-10 / 20)
+    const { engine, run } = await dyn({ amount: 1, release: 1, source: steady(volts) })
+    engine.wm.wm_set_control(AMOUNT, NaN)
+    engine.wm.wm_set_control(RELEASE, NaN)
+    run(1)
+    const r = run(0.1)
+    expect(Math.abs(db(lastOf(r.out) / staticOut(volts, compCurve(0.3))))).toBeLessThan(0.02)
+    // The release, through the ducker's one-pole recovery.
+    engine.setSetting(MODE_SETTING, DUCK)
+    engine.setSource(CV, ...steady(0.5))
+    engine.setSource(IN1, 'trigger')
+    run(0.2)
+    engine.fire(IN1)
+    const d = run(0.6)
+    const g = gains(d)
+    let low = 0
+    for (let i = 0; i < g.length; i++) if (g[i] < g[low]) low = i
+    const depth = 1 - g[low]
+    expect(Math.abs(depth - duckDepth(0.3))).toBeLessThan(1e-3)
+    const after = g[low + Math.round(releaseSec(0.4) * SR)]
+    expect(Math.abs((1 - after) / depth - Math.exp(-1))).toBeLessThan(0.01)
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.
