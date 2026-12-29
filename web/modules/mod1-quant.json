@@ -1,0 +1,73 @@
+{
+  "slug": "mod1-quant",
+  "name": "Quant",
+  "description": "A note quantizer: it snaps the pitch CV on F1 down to the nearest note of one of 30 scales and chords, and sends it out of F3 as 1 V/oct, with a trigger on F4 at each new note. The bench starts F1 on an LFO, so you hear the LFO stepped through the scale. Turn Bank and Scale to change the scale, and Tune to transpose.",
+  "panel": { "svg": "mod1-quant.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Tune (transpose)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": "semitones",
+      "displayScale": 60
+    },
+    {
+      "index": 1,
+      "name": "Scale bank",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 2,
+      "default": 0,
+      "snap": true,
+      "choices": ["Modes & chromatic", "Scales", "Chords"]
+    },
+    { "index": 2, "name": "Scale", "type": "knob", "x": 10.04, "y": 58.42, "min": 0, "max": 1, "default": 0 }
+  ],
+  "settings": [],
+  "lights": [{ "index": 0, "name": "Note change", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Pitch CV",
+      "short": "F1",
+      "kind": "voct",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "lfo"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Quantized pitch",
+      "short": "F3",
+      "kind": "cv",
+      "range": [0, 5],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Note-change trigger",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Quant by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

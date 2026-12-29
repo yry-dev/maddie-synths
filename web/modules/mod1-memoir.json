@@ -1,0 +1,104 @@
+{
+  "slug": "mod1-memoir",
+  "name": "Memoir",
+  "description": "A CV and gate recorder. In Settings, choose Record now to record the LFO on F1 and the clock on F2, then press Play to hear the take loop back on F3 and F4. Length stretches the same take over 4 to 32 seconds, even after you record it.",
+  "panel": { "svg": "mod1-memoir.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "CV in offset",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": "V",
+      "displayScale": 5
+    },
+    {
+      "index": 1,
+      "name": "Gate in offset",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": "V",
+      "displayScale": 5
+    },
+    {
+      "index": 2,
+      "name": "Length",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 7,
+      "default": 0,
+      "snap": true,
+      "choices": ["4 s", "8 s", "12 s", "16 s", "20 s", "24 s", "28 s", "32 s"]
+    },
+    { "index": 4, "name": "Play / restart", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    { "index": 0, "name": "Record (erases the current take)", "default": 0, "choices": ["Off", "Record now"] }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Blinks while recording, follows the CV while playing",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "CV",
+      "short": "F1",
+      "kind": "cv",
+      "defaultSource": "lfo",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Gate",
+      "short": "F2",
+      "kind": "gate",
+      "defaultSource": "clock",
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "CV",
+      "short": "F3",
+      "kind": "cv",
+      "range": [0, 5],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Gate",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Memoir by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}
