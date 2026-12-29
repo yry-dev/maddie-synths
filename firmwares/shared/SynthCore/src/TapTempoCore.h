@@ -10,7 +10,7 @@
 // header-only, no heap, AVR-friendly (~tiny RAM footprint).
 //
 // UNITS: everything is in SECONDS and Hz. The engine is dt-driven: process(dt)
-// advances the time since the last tap and one phase per output (phase is in *cycles*,
+// advances the time since the last tap and one master phase (in *cycles*,
 // wrapping at 1.0) and reports a rising trigger edge whenever an output should
 // fire. Identical tempo behaviour at any sample / loop rate.
 //
@@ -25,8 +25,10 @@
 //     averaged its last three press intervals),
 //   - the 4x and multiply outputs are locked sub-divisions of the master phase
 //     (the firmware re-synced them to the downbeat every period),
-//   - the two divide ("period expansion") outputs are free-running clocks of
-//     period * factor that only re-sync when the tempo changes.
+//   - the two divide ("period expansion") outputs count master downbeats and
+//     fire on every Nth one. A float phase per output drifted against the
+//     beat (0.27% fast at /16 and 48 kHz), because each step was very small
+//     next to the phase and the rounding errors added up. A count cannot drift.
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
@@ -61,16 +63,14 @@ inline bool tapTempoSubEdge(float prev, float cur, uint8_t n, bool wrapped) {
   return (int)(cur * (float)n) != (int)(prev * (float)n);
 }
 
-// Advance a free-running divide clock of length `lenSec`; return true on the
-// step it completes a cycle. `phase` is in cycles and wraps at 1.0.
-inline bool tapTempoDivEdge(float& phase, float dt, float lenSec) {
-  if (lenSec <= 1.0e-6f) return false;
-  phase += dt / lenSec;
-  if (phase >= 1.0f) {
-    while (phase >= 1.0f) phase -= 1.0f;
-    return true;
-  }
-  return false;
+// Count one master downbeat for a divide output; return true when `beats`
+// reaches `factor`, and start counting again. The test is >=, not ==, so that a
+// pot turned below the count already reached fires on the next downbeat.
+inline bool tapTempoDivBeat(uint8_t& beats, uint8_t factor) {
+  beats++;
+  if (beats < factor) return false;
+  beats = 0;
+  return true;
 }
 
 // Trigger edges produced by one process() step. Each fX is true for the single
@@ -80,8 +80,8 @@ inline bool tapTempoDivEdge(float& phase, float dt, float lenSec) {
 struct TapTempoEdges {
   bool f1;    // 4x fixed sub-clock
   bool f2;    // 1..16x multiply (locked to the master phase)
-  bool f3;    // 1..16x divide / period expansion (free-running)
-  bool f4;    // 1..16x divide / period expansion (free-running)
+  bool f3;    // 1..16x divide / period expansion (every Nth downbeat)
+  bool f4;    // 1..16x divide / period expansion (every Nth downbeat)
   bool beat;  // master 1x downbeat (LED)
 };
 
@@ -105,10 +105,12 @@ struct TapTempoCore {
   // --- Tempo ---
   float periodSec = kDefaultPeriodSec;  // master 1x period (sec)
 
-  // --- Phase accumulators (cycles, wrap at 1.0) ---
+  // --- Master phase (cycles, wraps at 1.0) ---
   float masterPhase = 0.0f;  // drives beat, F1 (4x) and F2 (multiply)
-  float divPhaseF3 = 0.0f;   // free-running expansion clock
-  float divPhaseF4 = 0.0f;
+
+  // --- Downbeats since the last divide edge (0..15) ---
+  uint8_t divBeatsF3 = 0;
+  uint8_t divBeatsF4 = 0;
 
   // Restore the firmware's power-on state.
   void reset() {
@@ -117,15 +119,15 @@ struct TapTempoCore {
     sinceTapSec = 0.0f;
     periodSec = kDefaultPeriodSec;
     masterPhase = 0.0f;
-    divPhaseF3 = 0.0f;
-    divPhaseF4 = 0.0f;
+    divBeatsF3 = 0;
+    divBeatsF4 = 0;
   }
 
   // Register a tap (button press / external clock rising edge). Shifts the
   // interval since the previous tap into a 3-deep history and, once four taps
   // are in, sets the period to the average of the last three intervals
-  // (guarded to a sane minimum), then re-syncs the master + expansion phases
-  // so the next downbeat starts fresh -- exactly the firmware's
+  // (guarded to a sane minimum), then restarts the master phase and the divide
+  // counts so the next downbeat starts fresh -- exactly the firmware's
   // recordPressTime + calculateClockInterval.
   void tap() {
     tapIntervals[0] = tapIntervals[1];
@@ -139,11 +141,11 @@ struct TapTempoCore {
     if (avg < (kLedOnSec + 0.001f)) avg = kLedOnSec + 0.010f;  // firmware guard
 
     periodSec = avg;
-    // Tempo changed: restart the master period and the free-running expansion
-    // clocks (firmware resets lastBlinkTime and reschedules A1/A2).
+    // Tempo changed: restart the master period and the divide counts
+    // (firmware resets lastBlinkTime and reschedules A1/A2).
     masterPhase = 0.0f;
-    divPhaseF3 = 0.0f;
-    divPhaseF4 = 0.0f;
+    divBeatsF3 = 0;
+    divBeatsF4 = 0;
   }
 
   // Advance the engine by `dt` seconds. `tapEdge` registers a tap this step.
@@ -176,11 +178,12 @@ struct TapTempoCore {
     const uint8_t mF2 = tapTempoFactorFromPot(potF2);
     e.f2 = tapTempoSubEdge(oldMaster, masterPhase, mF2, wrapped);
 
-    // F3/F4: 1..16x divide -- free-running expansion clocks of period * factor.
-    const uint8_t mF3 = tapTempoFactorFromPot(potF3);
-    const uint8_t mF4 = tapTempoFactorFromPot(potF4);
-    e.f3 = tapTempoDivEdge(divPhaseF3, dt, periodSec * (float)mF3);
-    e.f4 = tapTempoDivEdge(divPhaseF4, dt, periodSec * (float)mF4);
+    // F3/F4: 1..16x divide -- every Nth downbeat, so a divide edge always falls
+    // on the same step as a beat, an F1 edge and an F2 edge.
+    if (wrapped) {
+      e.f3 = tapTempoDivBeat(divBeatsF3, tapTempoFactorFromPot(potF3));
+      e.f4 = tapTempoDivBeat(divBeatsF4, tapTempoFactorFromPot(potF4));
+    }
 
     return e;
   }

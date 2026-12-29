@@ -4218,13 +4218,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-tap-tempo'))('mod1-tap-tempo
     let sinceTap = 0
     let period = f(0.5)
     let master = 0
-    const divPhase = [0, 0]
+    const divBeats = [0, 0]
     const subEdge = (prev, cur, k, wrapped) => wrapped || Math.trunc(f(cur * k)) !== Math.trunc(f(prev * k))
-    const divEdge = (i, len) => {
-      if (len <= f(1e-6)) return false
-      divPhase[i] = f(divPhase[i] + f(dt / len))
-      if (divPhase[i] < 1) return false
-      while (divPhase[i] >= 1) divPhase[i] = f(divPhase[i] - 1)
+    const divBeat = (i, k) => {
+      divBeats[i]++
+      if (divBeats[i] < k) return false
+      divBeats[i] = 0
       return true
     }
     const remaining = [0, 0, 0, 0]
@@ -4251,8 +4250,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-tap-tempo'))('mod1-tap-tempo
           if (avg < f(f(0.01) + f(0.001))) avg = f(f(0.01) + f(0.01))
           period = avg
           master = 0
-          divPhase[0] = 0
-          divPhase[1] = 0
+          divBeats[0] = 0
+          divBeats[1] = 0
         }
       }
       const inv = period > f(1e-6) ? f(1 / period) : 0
@@ -4266,8 +4265,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-tap-tempo'))('mod1-tap-tempo
       const edges = [
         subEdge(old, master, 4, wrapped),
         subEdge(old, master, factor(f(mult)), wrapped),
-        divEdge(0, f(period * factor(f(div1)))),
-        divEdge(1, f(period * factor(f(div2)))),
+        wrapped && divBeat(0, factor(f(div1))),
+        wrapped && divBeat(1, factor(f(div2))),
       ]
       edges.forEach((e, i) => (outs[i][s] = pulse(i, e, f(0.001)) ? 10 : 0))
       if (wrapped && f(0.04) > beatRemaining) beatRemaining = f(0.04)
@@ -4279,10 +4278,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-tap-tempo'))('mod1-tap-tempo
     return { outs, led }
   }
 
-  // The core sums dt / period in floats. With a long period each step is
-  // small next to the phase, so the rounding adds up: the /16 clock runs
-  // about 0.3% long, in the Rack module too. Allow 0.5%.
-  const expectTime = (got, want, label) => expect(Math.abs(got - want), label).toBeLessThan(0.005 * want + 2 / SR)
+  // The core sums dt / period in floats, so the master beat has a small
+  // rounding error: about 2 samples per beat at 120 BPM (0.008%). The divide
+  // outputs count beats and add no error of their own. Allow 0.02%.
+  const expectTime = (got, want, label) => expect(Math.abs(got - want), label).toBeLessThan(0.0002 * want + 2 / SR)
 
   const spacings = (out, sampleRate = SR) => {
     const edges = risingEdges(out)
@@ -4408,6 +4407,71 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-tap-tempo'))('mod1-tap-tempo
     }
     const { outs } = await tap({ div2: FACTOR_KNOB[3], seconds: 3.1 })
     expect(risingEdges(outs[F4]).map((e) => Math.round((e / SR) * 100) / 100)).toEqual([1.5, 3])
+  })
+
+  // With Mult at 1, F2 fires on each master beat.
+  it('fires F3 and F4 on the same sample as each Nth beat for over 60 s, at 48000 and 44100 Hz', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      for (const [k3, k4] of [
+        [1, 16],
+        [2, 8],
+        [3, 4],
+      ]) {
+        const { outs } = await tap({ div1: FACTOR_KNOB[k3], div2: FACTOR_KNOB[k4], seconds: 65, sampleRate })
+        const beats = risingEdges(outs[F2])
+        expect(beats.length).toBeGreaterThanOrEqual(129)
+        for (const [j, k] of [
+          [F3, k3],
+          [F4, k4],
+        ]) {
+          expect(risingEdges(outs[j]), `${sampleRate} Hz, /${k}`).toEqual(beats.filter((_, i) => (i + 1) % k === 0))
+        }
+      }
+    }
+  })
+
+  it('fires on the first beat where the count reaches a divide factor changed during the count', async () => {
+    // [factor at the start, beats before the change, new factor, the beats
+    // where the output fires]
+    for (const [from, before, to, want] of [
+      [3, 2, 8, [8, 16]], // higher: the count goes on to the new factor
+      [16, 2, 4, [4, 8, 12, 16]], // lower, not reached yet
+      [8, 5, 3, [6, 9, 12, 15]], // lower than the count: the next beat
+      [16, 5, 1, [6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16]],
+    ]) {
+      for (const [control, output] of [
+        [DIV1, F3],
+        [DIV2, F4],
+      ]) {
+        const { engine } = await load(desc)
+        engine.setControl(control, FACTOR_KNOB[from])
+        // Turn the knob a quarter of a second after the last beat.
+        const blocks = Math.ceil(((0.5 * before + 0.25) * SR) / BLOCK)
+        const first = runTaps(engine, blocks)
+        engine.setControl(control, FACTOR_KNOB[to])
+        const second = runTaps(engine, Math.ceil((8.25 * SR) / BLOCK) - blocks)
+        const edges = (j) => [
+          ...risingEdges(first.outs[j]),
+          ...risingEdges(second.outs[j]).map((e) => e + blocks * BLOCK),
+        ]
+        const beats = edges(F2)
+        expect(beats.length).toBe(16)
+        expect(
+          edges(output).map((e) => beats.indexOf(e) + 1),
+          `output ${output}, /${from} to /${to}`,
+        ).toEqual(want)
+      }
+    }
+  })
+
+  it('starts the divide counts again on the fourth tap', async () => {
+    // Taps 150 blocks apart (0.4 s). Two beats at 120 BPM come before the
+    // fourth tap, so a count that went on would fire on the first new beat.
+    const { outs, taps } = await tap({ div1: FACTOR_KNOB[3], seconds: 4, tapBlocks: [30, 180, 330, 480] })
+    const beats = risingEdges(outs[F2])
+    expect(beats.filter((e) => e < taps[3]).length).toBe(2)
+    const after = beats.filter((e) => e > taps[3])
+    expect(risingEdges(outs[F3])).toEqual([after[2], after[5]])
   })
 
   it('fires each output as 10 V for 1 ms, at 48000 and 44100 Hz', async () => {

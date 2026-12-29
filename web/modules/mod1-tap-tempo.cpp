@@ -6,7 +6,7 @@
 	output, a multiply output and two divide outputs.
 
 	This glue file mirrors rack-plugins/src/mod1-tap-tempo.cpp. The tap
-	history, the tempo, the output phases and the rate knobs live in
+	history, the tempo, the beat counts and the rate knobs live in
 	sc::TapTempoCore and sc::tapTempoFactorFromPot; this file owns only the
 	web module's I/O. When the Rack module's process() changes, change this
 	file to match.
