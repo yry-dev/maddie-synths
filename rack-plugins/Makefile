@@ -53,7 +53,6 @@ LDFLAGS +=
 WIP_SOURCES := \
 	src/mod2-breakbeats.cpp \
 	src/mod2-sample.cpp \
-	src/mod2-chorus.cpp \
 	src/mod2-comb.cpp \
 	src/mod2-delay.cpp \
 	src/mod2-flanger.cpp \

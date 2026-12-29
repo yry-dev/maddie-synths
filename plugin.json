@@ -460,6 +460,16 @@
         "Effect",
         "Utility"
       ]
+    },
+    {
+      "slug": "mod2-chorus",
+      "name": "Chorus",
+      "description": "Juno-style chorus + string-machine ensemble: anti-phase modulated dual taps (Chorus I/II) or triple taps on slow+fast phase-offset LFOs (Ensemble), mono-in mono-out. Port of the mod2-chorus firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Chorus"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -483,16 +493,6 @@
         "Effect",
         "Delay",
         "Tape"
-      ]
-    },
-    {
-      "slug": "mod2-chorus",
-      "name": "Chorus",
-      "description": "Juno-style chorus + string-machine ensemble: anti-phase modulated dual taps (Chorus I/II) or triple taps on slow+fast phase-offset LFOs (Ensemble), mono-in mono-out. Port of the mod2-chorus firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Chorus"
       ]
     },
     {

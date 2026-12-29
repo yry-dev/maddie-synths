@@ -15689,6 +15689,373 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-chorus')
+  const [RATE, DEPTH, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const MODE_SETTING = 0
+  const [CHORUS_I, CHORUS_II, ENSEMBLE] = [0, 1, 2]
+  const sine = (pitch, level = 5) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+
+  // The mappings and tap times, as the core's comments state them.
+  const rateHz = (knob, mode) => 0.1 * 80 ** knob * (mode === CHORUS_II ? 1.6 : 1)
+  const BASE_MS = { [CHORUS_I]: 4, [CHORUS_II]: 3, [ENSEMBLE]: 5 }
+  const SWING_MS = { [CHORUS_I]: 1.6, [CHORUS_II]: 2.5, [ENSEMBLE]: 3.5 }
+
+  async function chorus({ rate = 0.35, depth = 0.5, mix = 0.5, mode = CHORUS_I, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(RATE, rate)
+    engine.setControl(DEPTH, depth)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    return engine
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // Play a signal of our own (volts) into the CV jack, with IN2 low, past the
+  // bench sources. Returns the output.
+  function play(engine, xs) {
+    const out = new Float32Array(xs.length)
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+
+  // A 5 V click every `period` samples, from sample 0.
+  function clicks(sampleRate, seconds, periodMs) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    const period = Math.round((periodMs * sampleRate) / 1000)
+    for (let i = 0; i < xs.length; i += period) xs[i] = 5
+    return { xs, period }
+  }
+
+  // The taps that one click made: the centroid of each run of samples above
+  // `level` volts after the click, in ms after it. A tap that reads between
+  // two samples splits the click over both, so the centroid is the
+  // fractional delay.
+  function tapsAfter(out, start, length, sampleRate, level = 0.1) {
+    const taps = []
+    let i = start
+    while (i < start + length) {
+      if (out[i] > level) {
+        let s = 0
+        let w = 0
+        while (out[i] > level) {
+          s += (i - start) * out[i]
+          w += out[i]
+          i++
+        }
+        taps.push(((s / w) * 1000) / sampleRate)
+      } else i++
+    }
+    return taps
+  }
+
+  it('starts with the audio source on the CV jack, in Chorus I', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([CHORUS_I])
+  })
+
+  // At depth 0 every tap sits on the mode's base delay, so a click comes
+  // out once. The core's read(1) is the sample just written, so each tap
+  // is one sample shorter than its time in ms (0.02 ms at 48 kHz).
+  for (const sampleRate of [SR, 44100]) {
+    it(`puts a click out 4, 3 and 5 ms later (less one sample) in the three modes at depth 0, at ${sampleRate} Hz`, async () => {
+      for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+        const engine = await chorus({ depth: 0, mix: 1, mode, sampleRate })
+        const { xs } = clicks(sampleRate, 0.02, 1000)
+        const out = play(engine, xs)
+        const taps = tapsAfter(out, 0, xs.length, sampleRate)
+        expect(taps.length, `mode ${mode}`).toBe(1)
+        const want = BASE_MS[mode] - 1000 / sampleRate
+        expect(Math.abs(taps[0] - want), `mode ${mode}`).toBeLessThan(0.002)
+      }
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    for (const mode of [CHORUS_I, CHORUS_II]) {
+      it(`swings two taps in anti-phase by +/- ${SWING_MS[mode]} ms at full depth in mode ${mode}, at ${sampleRate} Hz`, async () => {
+        // A click every 10 ms for one LFO cycle at rate 0.5. Each click
+        // comes out twice, once from each tap; their mean stays on the
+        // base delay. The taps move a little while the clicks pass, which
+        // limits the mean to about 0.03 ms.
+        const engine = await chorus({ rate: 0.5, depth: 1, mix: 1, mode, sampleRate })
+        const { xs, period } = clicks(sampleRate, 1.2 / rateHz(0.5, mode), 10)
+        const out = play(engine, xs)
+        let lo = Infinity
+        let hi = -Infinity
+        let pairs = 0
+        const oneSample = 1000 / sampleRate
+        for (let m = 0; m + period < xs.length; m += period) {
+          const taps = tapsAfter(out, m, period, sampleRate)
+          if (taps.length !== 2) continue
+          pairs++
+          expect(Math.abs((taps[0] + taps[1]) / 2 - (BASE_MS[mode] - oneSample))).toBeLessThan(0.06)
+          lo = Math.min(lo, taps[0])
+          hi = Math.max(hi, taps[1])
+        }
+        // The taps meet twice per cycle, where the click comes out once.
+        expect(pairs).toBeGreaterThan(80)
+        expect(Math.abs(lo - (BASE_MS[mode] - SWING_MS[mode] - oneSample))).toBeLessThan(0.01)
+        expect(Math.abs(hi - (BASE_MS[mode] + SWING_MS[mode] - oneSample))).toBeLessThan(0.01)
+      })
+    }
+  }
+
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`spreads three Ensemble taps from 1.63 to 8.5 ms at full depth, at ${sampleRate} Hz`, async () => {
+      // The slow and the fast LFO of tap 0 both start on their peak, so tap
+      // 0 reaches 5 + 3.5 = 8.5 ms at once. The fast LFO runs exactly 10
+      // times faster from the same phase, so it is never on its trough
+      // while the slow one is: the shortest tap is 1.63 ms, not 1.5 ms.
+      const engine = await chorus({ rate: 0.3, depth: 1, mix: 1, mode: ENSEMBLE, sampleRate })
+      const { xs, period } = clicks(sampleRate, 3, 11)
+      const out = play(engine, xs)
+      let lo = Infinity
+      let hi = -Infinity
+      let triples = 0
+      for (let m = 0; m + period < xs.length; m += period) {
+        const taps = tapsAfter(out, m, period, sampleRate, 0.05)
+        expect(taps.length).toBeLessThanOrEqual(3)
+        if (taps.length !== 3) continue
+        triples++
+        lo = Math.min(lo, taps[0])
+        hi = Math.max(hi, taps[2])
+      }
+      expect(triples).toBeGreaterThan(200)
+      const oneSample = 1000 / sampleRate
+      expect(lo).toBeGreaterThan(1.5)
+      expect(lo).toBeLessThan(1.7)
+      expect(Math.abs(hi - (8.5 - oneSample))).toBeLessThan(0.05)
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`breathes the LED at 0.1 * 80 ** knob Hz, 1.6 times faster in Chorus II, at ${sampleRate} Hz`, async () => {
+      for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+        for (const rate of [0.3, 0.7, 1]) {
+          const engine = await chorus({ rate, mode, sampleRate })
+          const want = rateHz(rate, mode)
+          const r = run(engine, 20 / want)
+          const rises = risingEdges(r.lights, 0.5)
+          const hz = (rises.length - 1) / (((rises.at(-1) - rises[0]) * BLOCK) / sampleRate)
+          expect(Math.abs(hz / want - 1), `mode ${mode} rate ${rate}`).toBeLessThan(0.01)
+          expect(Math.min(...r.lights)).toBeLessThan(0.02)
+          expect(Math.max(...r.lights)).toBeGreaterThan(0.98)
+        }
+      }
+    })
+  }
+
+  it('cancels a steady sine twice per LFO cycle at mix 1 in Chorus I and II', async () => {
+    // The two taps are 2 * swing * lfo ms apart. For a sine whose half
+    // period is the widest gap (2 * swing ms), they cancel only at the two
+    // ends of each LFO cycle and add where they meet, so the envelope of the
+    // wet output moves at twice the LFO rate.
+    for (const mode of [CHORUS_I, CHORUS_II]) {
+      for (const rate of [0.5, 0.8]) {
+        const f = 1000 / (4 * SWING_MS[mode])
+        const engine = await chorus({ rate, depth: 1, mix: 1, mode })
+        engine.setSource(CV, ...sine(f))
+        const r = run(engine, 8 / rateHz(rate, mode))
+        expect(span(r.input)).toBeGreaterThan(9.9)
+        // The level over each period of the sine.
+        const w = Math.round(SR / f)
+        const env = []
+        for (let i = 0; i + w <= r.out.length; i += w) {
+          let s = 0
+          for (let j = i; j < i + w; j++) s += r.out[j] * r.out[j]
+          env.push(Math.sqrt(s / w))
+        }
+        const m = mean(env)
+        const ac = env.map((v) => v - m)
+        const want = 2 * rateHz(rate, mode)
+        let best = 0
+        let bestHz = 0
+        for (let g = want / 3; g < want * 3; g += want / 200) {
+          const p = powerAt(ac, g, SR / w)
+          if (p > best) [best, bestHz] = [p, g]
+        }
+        expect(Math.abs(bestHz / want - 1), `mode ${mode} rate ${rate}`).toBeLessThan(0.03)
+        // The dips are deep: below a tenth of the peak level.
+        expect(Math.min(...env) / Math.max(...env)).toBeLessThan(0.1)
+      }
+    }
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+      const engine = await chorus({ depth: 1, mix: 0, mode })
+      engine.setSource(CV, ...sine(440))
+      const r = run(engine, 0.3)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    }
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const opts = { rate: 0.6, depth: 0.8, mode: ENSEMBLE }
+    const half = await chorus({ ...opts, mix: 0.5 })
+    const full = await chorus({ ...opts, mix: 1 })
+    half.setSource(CV, ...sine(330, 2))
+    full.setSource(CV, ...sine(330, 2))
+    const h = run(half, 0.5)
+    const f = run(full, 0.5)
+    expect(span(h.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
+    const blend = h.input.map((x, i) => (x + f.out[i]) / 2)
+    expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('cuts the bass in the wet path with a one-pole high-pass at 150 Hz', async () => {
+    // At depth 0 the wet output is the input, delayed and high-passed. A
+    // one-pole high-pass at 150 Hz gives -10 dB at 50 Hz and -0.05 dB at
+    // 1 kHz.
+    const hpDb = (f) => 20 * Math.log10(f / 150 / Math.hypot(1, f / 150))
+    for (const f of [50, 1000]) {
+      const engine = await chorus({ depth: 0, mix: 1 })
+      engine.setSource(CV, ...sine(f, 2))
+      run(engine, 0.2)
+      const r = run(engine, 1)
+      expect(span(r.input)).toBeGreaterThan(3.9)
+      const g = 10 * Math.log10(powerAt(r.out, f, SR) / powerAt(r.input, f, SR))
+      expect(Math.abs(g - hpDb(f)), `${f} Hz`).toBeLessThan(0.3)
+    }
+  })
+
+  it('keeps a steady full-scale sine inside +/-5 V in every mode, with no clamp needed', async () => {
+    // The output is a crossfade of the input and an average of taps, and
+    // the high-pass gain is below 1, so a steady sine cannot pass its own
+    // peak. The high-pass overshoots on a step, so the first 0.2 s is left
+    // out.
+    for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+      for (const f of [50, 440, 3000]) {
+        for (const [depth, mix] of [
+          [0, 1],
+          [1, 0.5],
+          [1, 1],
+        ]) {
+          const engine = await chorus({ rate: 1, depth, mix, mode })
+          engine.setSource(CV, ...sine(f))
+          run(engine, 0.2)
+          const r = run(engine, 0.5)
+          expect(Math.max(...r.input)).toBeGreaterThan(4.99)
+          const peak = Math.max(...r.out.map(Math.abs))
+          expect(peak, `mode ${mode} ${f} Hz depth ${depth} mix ${mix}`).toBeLessThan(4.999)
+          // A NaN clamps to a steady +5 V. A chorus that works swings.
+          expect(span(r.out)).toBeGreaterThan(2)
+        }
+      }
+    }
+  })
+
+  it('passes the dry input while IN2 is above 1 V', async () => {
+    const engine = await chorus({ depth: 1, mix: 1 })
+    engine.setSource(CV, ...sine(2000))
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(engine, 0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(engine, 0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: I, II, Ensemble, I', async () => {
+    const engine = await chorus()
+    run(engine, BLOCK / SR)
+    for (const want of [CHORUS_II, ENSEMBLE, CHORUS_I]) {
+      engine.setControl(MODE, 1)
+      run(engine, BLOCK / SR)
+      engine.setControl(MODE, 0)
+      run(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want])
+    }
+  })
+
+  it('sounds the mode that the button picked, and steps on from the mode that the setting picked', async () => {
+    const engine = await chorus({ depth: 0, mix: 1, mode: CHORUS_II })
+    run(engine, BLOCK / SR)
+    engine.setControl(MODE, 1)
+    run(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(engine, BLOCK / SR)
+    expect(engine.settings()).toEqual([ENSEMBLE])
+    engine.setSource(CV, 'off')
+    play(engine, new Float32Array(1024))
+    const { xs } = clicks(SR, 0.02, 1000)
+    const taps = tapsAfter(play(engine, xs), 0, xs.length, SR)
+    expect(taps.length).toBe(1)
+    expect(Math.abs(taps[0] - (BASE_MS[ENSEMBLE] - 1000 / SR))).toBeLessThan(0.002)
+  })
+
+  it('ignores a mode setting outside 0 to 2', async () => {
+    const engine = await chorus({ mode: ENSEMBLE })
+    for (const v of [-1, 3]) {
+      engine.setSetting(MODE_SETTING, v)
+      expect(engine.settings()).toEqual([ENSEMBLE])
+    }
+  })
+
+  it('clears the delay line and goes back to Chorus I on reset', async () => {
+    const engine = await chorus({ depth: 1, mix: 1, mode: ENSEMBLE })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.2)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([CHORUS_I])
+    // A line that kept its audio would play its last 8.5 ms again.
+    const out = play(engine, new Float32Array(2048))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('goes to exactly 0 V in silence after audio', async () => {
+    // The wet high-pass state must reach 0, not stop on a subnormal number.
+    const engine = await chorus({ depth: 1, mix: 1 })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.5)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    const quiet = play(engine, new Float32Array(SR))
+    expect(quiet.slice(-BLOCK).every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Every default is above 0 (rate 0.35, depth 0.5, mix 0.5), and a NaN
+    // clamped to 0 would give a dry output. The NaNs come before any audio,
+    // so both engines start from the same LFO phase.
+    const nan = await chorus({ rate: 1, depth: 1, mix: 1, mode: ENSEMBLE })
+    for (const c of [RATE, DEPTH, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await chorus({ mode: ENSEMBLE })
+    nan.setSource(CV, ...sine(440))
+    ref.setSource(CV, ...sine(440))
+    const a = run(nan, 0.5)
+    const b = run(ref, 0.5)
+    expect(worstDiff(a.out, a.input)).toBeGreaterThan(0.5)
+    expect(worstDiff(a.out, b.out)).toBe(0)
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.
