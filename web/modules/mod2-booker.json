@@ -1,0 +1,138 @@
+{
+  "slug": "mod2-booker",
+  "name": "Booker",
+  "description": "Hammond tonewheel organ with a Leslie: nine sine drawbars over one note. Registration picks one of 16 classic drawbar settings, and more drawbars out is louder and dirtier, so Full Organ at high volume overdrives. The button, or the Leslie setting, steps the rotor through off, chorale and tremolo; a high IN2 hurries a running rotor to tremolo. The organ drones; to play notes from IN1, choose Gate in the Key setting. CV is 1 V/oct.",
+  "panel": {
+    "svg": "mod2-booker.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Registration",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 15,
+      "default": 0,
+      "snap": true,
+      "choices": [
+        "888888888 Full Organ",
+        "885324588 Blues",
+        "888800000 Booker T. Jones 1",
+        "888630000 Booker T. Jones 2",
+        "878000456 Bright Comping",
+        "843000000 Dark Comping",
+        "808808008 Gospel 1",
+        "888000008 Gospel 2",
+        "868666568 Greg Allman 1",
+        "888600000 Greg Allman 2",
+        "886800300 Paul Shaffer 1",
+        "888768888 Paul Shaffer 2",
+        "888878678 Paul Shaffer 3",
+        "808000008 Reggae",
+        "080000000 Sine",
+        "876543211 Strings"
+      ]
+    },
+    {
+      "index": 1,
+      "name": "Volume",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.4,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 2,
+      "name": "Tune",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 4.94,
+      "default": 2,
+      "unit": "oct"
+    },
+    {
+      "index": 3,
+      "name": "Leslie (step off / chorale / tremolo)",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Leslie",
+      "default": 2,
+      "choices": ["Off", "Chorale (0.66 Hz)", "Tremolo (5.66 Hz)"]
+    },
+    {
+      "index": 1,
+      "name": "Key",
+      "default": 0,
+      "choices": ["Drone (IN1 not used)", "Gate from IN1"]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Note level (dips once per rotor turn)",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Key gate (Gate setting only)",
+      "short": "IN1",
+      "kind": "gate",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Leslie fast (high = tremolo while the Leslie is on)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "1V/Oct pitch",
+      "short": "CV",
+      "kind": "voct",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Booker by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

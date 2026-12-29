@@ -8596,3 +8596,409 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-square-vco'))('mod2-square-v
     expect(worstDiff(nan, top)).toBe(0)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-booker'))('mod2-booker behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-booker')
+  const [REG, VOL, TUNE, LESLIE] = [0, 1, 2, 3]
+  const [LESLIE_SETTING, KEY_SETTING] = [0, 1]
+  const [GATE, PEDAL, CV] = [0, 1, 2]
+  const [OFF, CHORALE, TREMOLO] = [0, 1, 2]
+  const [DRONE, GATED] = [0, 1]
+  const FULL_ORGAN = 0
+  const SINE = 14
+  // TUNE_SPAN_OCT in the Rack module: the Tune knob's top, in octaves.
+  const TUNE_SPAN = 4.94
+  // kBookerBaseHz: the 16' drawbar at 0 V.
+  const BASE_HZ = f(32.7)
+
+  // Set the knobs, the settings and the sources, then run `seconds`. Each
+  // source is [kind, params] or null (off).
+  async function booker({
+    reg = FULL_ORGAN,
+    vol = 0.4,
+    tune = 2,
+    leslie = TREMOLO,
+    key = DRONE,
+    gate = null,
+    pedal = null,
+    cv = null,
+    seconds = 0.5,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(REG, reg)
+    engine.setControl(VOL, vol)
+    engine.setControl(TUNE, tune)
+    engine.setSetting(LESLIE_SETTING, leslie)
+    engine.setSetting(KEY_SETTING, key)
+    if (gate) engine.setSource(GATE, gate[0], gate[1])
+    if (pedal) engine.setSource(PEDAL, pedal[0], pedal[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const run = renderBlocks(engine, seconds)
+    return { engine, out: run.outs[0], ins: run.ins, lights: run.lights }
+  }
+
+  // BookerCore.h's tables: upstream's tonewheel ratios, drawbar taper and 16
+  // registrations.
+  const RATIOS = [1, 2, 3, 4, 6, 8, 10, 12, 16]
+  const STOP_AMP = [0, 7, 18, 32, 48, 65, 85, 105, 127]
+  const STOPS = [
+    '888888888',
+    '885324588',
+    '888800000',
+    '888630000',
+    '878000456',
+    '843000000',
+    '808808008',
+    '888000008',
+    '868666568',
+    '888600000',
+    '886800300',
+    '888768888',
+    '888878678',
+    '808000008',
+    '080000000',
+    '876543211',
+  ].map((s) => [...s].map(Number))
+
+  // sc::bookerSine: an odd polynomial over [-pi, pi], in the C++'s order.
+  const SINE_C = [-1.66666546e-1, 8.33216076e-3, -1.98047539e-4, 2.60190306e-6].map(f)
+  function bookerSine(turns) {
+    const z = f(f(turns - 0.5) * TWO_PI)
+    const z2 = f(z * z)
+    let t = f(z2 * SINE_C[3])
+    t = f(z2 * f(SINE_C[2] + t))
+    t = f(z2 * f(SINE_C[1] + t))
+    t = f(z2 * f(SINE_C[0] + t))
+    return -f(z * f(1 + t))
+  }
+
+  // sc::softSat (sc_dsp.h).
+  function softSat(x) {
+    if (x > 3) return 1
+    if (x < -3) return -1
+    const x2 = f(x * x)
+    return f(f(x * f(27 + x2)) / f(27 + f(9 * x2)))
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-booker.cpp) and BookerCore::process(), in 32-bit floats. `ins` are
+  // the three input jacks as the sources filled them. Drone feeds the gate
+  // trigger 10 V, as an empty IN1 does in Rack. It returns the audio volts
+  // and the LED per sample.
+  function rackReference({ reg, vol, tune, leslie, key, ins, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    // The controls as the wasm holds them: the page's 0..1 value as a float,
+    // times the Rack range.
+    const amp = STOPS[reg].map((s) => f(STOP_AMP[s] * f(1 / 127)))
+    const volume = f(vol)
+    const tuneOct = f(f(tune / TUNE_SPAN) * f(TUNE_SPAN))
+    const gateTrigger = rackSchmittState()
+    const speedTrigger = rackSchmittState()
+    const phase = new Array(9).fill(0)
+    let lesliePhase = 0
+    let leslieRate = 0
+    let keyLevel = 0
+    const nyquist = f(0.5 / dt)
+    const fadeStart = f(f(0.8) * nyquist)
+    const fadeSpan = f(f(0.15) * nyquist)
+    const invFast = f(1 / f(5.66))
+    const n = ins[0].length
+    const out = new Float64Array(n)
+    const env = new Float64Array(n)
+    for (let s = 0; s < n; s++) {
+      speedTrigger.process(ins[PEDAL][s])
+      const mode = leslie === OFF ? OFF : speedTrigger.state === 'high' ? TREMOLO : leslie
+      gateTrigger.process(key === DRONE ? 10 : ins[GATE][s])
+      const gate = gateTrigger.state === 'high'
+      const volts = f(tuneOct + ins[CV][s])
+      const freq = rackClamp(f(BASE_HZ * f(2 ** volts)), 1, 8000)
+
+      // Leslie rotor.
+      const target = mode === CHORALE ? f(0.66) : mode === TREMOLO ? f(5.66) : 0
+      const tau = target > leslieRate ? 1 : f(1.6)
+      leslieRate = f(leslieRate + f(f(target - leslieRate) * scClamp(f(dt / tau), 0, 1)))
+      lesliePhase = f(lesliePhase + f(leslieRate * dt))
+      if (lesliePhase >= 1) lesliePhase = f(lesliePhase - Math.trunc(lesliePhase))
+      const lfo = bookerSine(lesliePhase)
+      const spin = f(leslieRate * invFast)
+      const pitchMod = f(1 + f(f(f(0.01) * spin) * lfo))
+      const amMod = f(1 - f(f(f(f(31 / 256) * spin) * 0.5) * f(1 - lfo)))
+
+      // Key envelope.
+      if (gate) keyLevel = Math.min(1, f(keyLevel + f(dt / f(0.003))))
+      else keyLevel = Math.max(0, f(keyLevel - f(dt / f(0.01))))
+
+      // Nine tonewheels.
+      const f0 = f(freq * pitchMod)
+      let sum = 0
+      for (let i = 0; i < 9; i++) {
+        const fi = f(f0 * RATIOS[i])
+        phase[i] = f(phase[i] + f(fi * dt))
+        if (phase[i] >= 1) phase[i] = f(phase[i] - Math.trunc(phase[i]))
+        let g = amp[i]
+        if (g <= 0) continue
+        if (fi > fadeStart) {
+          g = f(g * scClamp(f(f(f(fadeStart + fadeSpan) - fi) / fadeSpan), 0, 1))
+          if (g <= 0) continue
+        }
+        sum = f(sum + f(g * bookerSine(phase[i])))
+      }
+
+      out[s] = f(softSat(f(f(f(f(f(0.2582) * volume) * amMod) * keyLevel) * sum)) * 5)
+      env[s] = f(keyLevel * f(1 - f(f(f(f(0.85) * spin) * 0.5) * f(1 - lfo))))
+    }
+    return { out, env }
+  }
+
+  const hz = async (opts) => risingZeroCrossings((await booker({ leslie: OFF, seconds: 1, ...opts })).out)
+
+  // Rising crossings of a signal through its own mean.
+  function crossingsOfMean(xs) {
+    const m = mean(xs)
+    return risingZeroCrossings(xs.map((v) => v - m))
+  }
+
+  it('describes its jacks, its two settings and its 16 registrations', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [GATE, 'IN1', 'gate'],
+      [PEDAL, 'IN2', 'gate'],
+      [CV, 'CV', 'voct'],
+    ])
+    // No input starts with a source: the organ drones from the start.
+    expect(desc.inputs.some((j) => 'defaultSource' in j)).toBe(false)
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([
+      [LESLIE_SETTING, TREMOLO, 3],
+      [KEY_SETTING, DRONE, 2],
+    ])
+    const reg = desc.controls[REG]
+    expect([reg.min, reg.max, reg.snap, reg.choices.length]).toEqual([0, 15, true, 16])
+    expect(controlText(reg, FULL_ORGAN)).toBe('888888888 Full Organ')
+    expect(controlText(reg, SINE)).toBe('080000000 Sine')
+    expect(desc.controls[TUNE].max).toBe(TUNE_SPAN)
+    expect(desc.controls[LESLIE].type).toBe('button')
+    // An audio output plays directly, so the monitor starts off.
+    expect(defaultMonitor(desc.outputs)).toBe(null)
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, and its LED, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      // The defaults: Full Organ, tremolo spinning up, a drone.
+      { reg: FULL_ORGAN, vol: 0.4, tune: 2, leslie: TREMOLO, key: DRONE },
+      // Sine with a melody on CV and a chorale.
+      { reg: SINE, vol: 1, tune: 0, leslie: CHORALE, key: DRONE, cv: ['sequence', { notes: '0 7 12 3', octave: 1 }] },
+      // Notes from IN1, with the Leslie off. The square LFO opens and closes
+      // the key six times a second.
+      { reg: 1, vol: 0.7, tune: 1.5, leslie: OFF, key: GATED, gate: ['lfo', { rate: 6, shape: 3, level: 5 }] },
+      // The pedal on IN2 switches a chorale to tremolo and back; a vibrato on
+      // CV.
+      {
+        reg: 11,
+        vol: 0.5,
+        tune: 2.5,
+        leslie: CHORALE,
+        key: DRONE,
+        pedal: ['lfo', { rate: 3, shape: 3, level: 5 }],
+        cv: ['lfo', { rate: 5, level: 0.1 }],
+      },
+      // The pedal cannot start a stopped rotor.
+      { reg: 6, vol: 0.6, tune: 2, leslie: OFF, key: DRONE, pedal: ['voltage', { volts: 5 }] },
+      // High notes: the top drawbars fade out below Nyquist.
+      { reg: 15, vol: 0.8, tune: TUNE_SPAN, leslie: TREMOLO, key: DRONE, cv: ['voltage', { volts: 2.5 }] },
+      // Full Organ at full volume runs into the soft clip.
+      { reg: FULL_ORGAN, vol: 1, tune: 3, leslie: TREMOLO, key: GATED, gate: ['clock', { width: 30 }] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { out, ins, lights } = await booker({ ...c, sampleRate })
+        const ref = rackReference({ ...c, ins, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(out, ref.out), label).toBeLessThan(1e-3)
+        expect(worstLightDiff(lights, ref.env), label).toBeLessThan(1e-5)
+        expect(span(out), label).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('plays the Sine registration at 261.6 Hz at the default Tune, the same at 44100 Hz', async () => {
+    // Sine pulls out only the 8' drawbar, twice the 16' fundamental: two
+    // octaves above C0 that is 4 x 2 x 32.7 Hz.
+    expect(Math.abs((await hz({ reg: SINE })) - 261.6)).toBeLessThanOrEqual(2)
+    expect(Math.abs((await hz({ reg: SINE, sampleRate: 44100 })) - 261.6)).toBeLessThanOrEqual(2)
+  })
+
+  it('spans 4.94 octaves on Tune and doubles the pitch for +1 V on CV', async () => {
+    expect(Math.abs((await hz({ reg: SINE, tune: 0 })) - 65.4)).toBeLessThanOrEqual(2)
+    const top = 65.4 * 2 ** TUNE_SPAN
+    expect(Math.abs((await hz({ reg: SINE, tune: TUNE_SPAN })) - top) / top).toBeLessThan(0.01)
+    const f0 = await hz({ reg: SINE, cv: ['voltage', { volts: 0 }] })
+    const f1 = await hz({ reg: SINE, cv: ['voltage', { volts: 1 }] })
+    expect(f1 / f0).toBeCloseTo(2, 1)
+  })
+
+  it('gives each of the 16 registrations its own sound, with the drawbars it names', async () => {
+    const outs = []
+    for (let reg = 0; reg < 16; reg++) outs.push((await booker({ reg, leslie: OFF, seconds: 0.1 })).out)
+    for (let a = 0; a < 16; a++) {
+      for (let b = a + 1; b < 16; b++) {
+        expect(worstDiff(outs[a], outs[b]), `registrations ${a} and ${b}`).toBeGreaterThan(0.05)
+      }
+    }
+    // At the default Tune the 16' drawbar is 130.8 Hz and the 8' is 261.6 Hz.
+    // Sine has no 16'; Full Organ has both.
+    const sine = (await booker({ reg: SINE, leslie: OFF, seconds: 1 })).out
+    const full = (await booker({ reg: FULL_ORGAN, leslie: OFF, seconds: 1 })).out
+    const p16 = (x) => powerAt(x, 130.8, SR)
+    const p8 = (x) => powerAt(x, 261.6, SR)
+    expect(p16(sine)).toBeLessThan(p8(sine) / 1000)
+    expect(p16(full)).toBeGreaterThan(p8(full) / 10)
+  })
+
+  it('scales the level with Volume, gives silence at 0, and overdrives Full Organ at full volume', async () => {
+    const quiet = (await booker({ vol: 0 })).out
+    expect(quiet.every((v) => v === 0)).toBe(true)
+    // Sine peaks at a quarter of full scale, below the soft clip, so its
+    // level follows Volume closely.
+    const half = span((await booker({ reg: SINE, leslie: OFF, vol: 0.5 })).out)
+    const full = span((await booker({ reg: SINE, leslie: OFF, vol: 1 })).out)
+    expect(full / half).toBeGreaterThan(1.9)
+    expect(full / half).toBeLessThan(2.1)
+    expect(full).toBeLessThan(3)
+    // Full Organ at full volume reaches the soft clip: its peaks come near
+    // the +/-5 V ceiling and grow less than Volume does (2.5 times from 0.4
+    // to 1).
+    const organ = (await booker({ vol: 1, leslie: OFF })).out
+    const organLow = (await booker({ vol: 0.4, leslie: OFF })).out
+    expect(shareAbove(organ, 4)).toBeGreaterThan(0.05)
+    expect(span(organ) / span(organLow)).toBeLessThan(2.2)
+  })
+
+  it('steps the Leslie off, chorale, tremolo with the button, the same as the setting', async () => {
+    // The button trigger starts uninitialized, so one block with the button
+    // up comes first.
+    const { engine } = await booker({ seconds: 0.01 })
+    const ref = await booker({ seconds: 0.01 })
+    expect(engine.settings()[LESLIE_SETTING]).toBe(TREMOLO)
+    for (const next of [OFF, CHORALE, TREMOLO]) {
+      press(engine, LESLIE)
+      ref.engine.setSetting(LESLIE_SETTING, next)
+      const a = render(engine, 0.3)
+      const b = render(ref.engine, 0.3)
+      expect(engine.settings()[LESLIE_SETTING]).toBe(next)
+      expect(worstDiff(a, b), `Leslie ${next}`).toBe(0)
+    }
+  })
+
+  it('shows the rotor on the LED: still with the Leslie off, slow dips in chorale, fast deep dips in tremolo', async () => {
+    // The rotor glides to its speed over about a second, so measure from 5 s
+    // to 7 s. The LED is read once per block, 375 times a second.
+    const led = async (leslie) => (await booker({ leslie, seconds: 7 })).lights.map((l) => l[0]).slice(1875)
+    const off = await led(OFF)
+    expect(off.every((v) => v === 1)).toBe(true)
+    const chorale = await led(CHORALE)
+    expect(Math.min(...chorale)).toBeGreaterThan(0.85)
+    expect(crossingsOfMean(chorale)).toBeLessThanOrEqual(2)
+    const tremolo = await led(TREMOLO)
+    expect(Math.min(...tremolo)).toBeLessThan(0.3)
+    // 5.66 rotor turns a second, over 2 s.
+    expect(Math.abs(crossingsOfMean(tremolo) - 11)).toBeLessThanOrEqual(1)
+  })
+
+  it('takes the rotor to tremolo while IN2 is high, but does not start a stopped rotor', async () => {
+    const pedal = ['voltage', { volts: 5 }]
+    const chorale = (await booker({ leslie: CHORALE, pedal })).out
+    const tremolo = (await booker({ leslie: TREMOLO })).out
+    expect(worstDiff(chorale, tremolo)).toBe(0)
+    const off = (await booker({ leslie: OFF, pedal })).out
+    const offAlone = (await booker({ leslie: OFF })).out
+    expect(worstDiff(off, offAlone)).toBe(0)
+    expect(worstDiff(chorale, offAlone)).toBeGreaterThan(0.01)
+  })
+
+  it('drones and ignores IN1 in the Drone setting, and plays notes from IN1 in the Gate setting', async () => {
+    const clock = ['clock', {}]
+    const droneAlone = (await booker({ key: DRONE })).out
+    const droneClock = (await booker({ key: DRONE, gate: clock })).out
+    expect(worstDiff(droneAlone, droneClock)).toBe(0)
+
+    // Gate with nothing on IN1: silence and a dark LED.
+    const silent = await booker({ key: GATED })
+    expect(silent.out.every((v) => v === 0)).toBe(true)
+    expect(silent.lights.every((l) => l[0] === 0)).toBe(true)
+
+    // The bench clock at 120 BPM: high from 0 to 0.25 s, low to 0.5 s. The
+    // key releases in 10 ms.
+    const { out } = await booker({ key: GATED, gate: clock })
+    expect(span(out.subarray(0.05 * SR, 0.2 * SR))).toBeGreaterThan(0.5)
+    expect(out.subarray(0.27 * SR, 0.5 * SR).every((v) => v === 0)).toBe(true)
+  })
+
+  it('starts the drone when the Key setting goes back to Drone with IN1 low', async () => {
+    const { engine } = await booker({ key: GATED, seconds: 0.05 })
+    engine.setSetting(KEY_SETTING, DRONE)
+    expect(span(render(engine, 0.1))).toBeGreaterThan(0.5)
+    engine.setSetting(KEY_SETTING, GATED)
+    const released = render(engine, 0.1)
+    expect(released.subarray(0.02 * SR).every((v) => v === 0)).toBe(true)
+  })
+
+  it('resets the voice and the Leslie on reset, and keeps the Key setting', async () => {
+    const gate = ['voltage', { volts: 10 }]
+    const { engine } = await booker({ key: GATED, gate, seconds: 0.2 })
+    press(engine, LESLIE)
+    render(engine, 0.2)
+    expect(engine.settings()[LESLIE_SETTING]).toBe(OFF)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([TREMOLO, GATED])
+    expect(engine.lights()[0]).toBe(0)
+    // After the reset the module plays as a new one with the same settings.
+    const after = render(engine, 0.3)
+    const fresh = (await booker({ key: GATED, gate, seconds: 0.3 })).out
+    expect(worstDiff(after, fresh)).toBe(0)
+  })
+
+  it('plays its default sound after a NaN on each knob', async () => {
+    const run = async (index) => {
+      const { engine } = await load(desc)
+      if (index !== null) engine.setControl(index, NaN)
+      return render(engine, 0.3)
+    }
+    const base = await run(null)
+    expect(span(base)).toBeGreaterThan(0.5)
+    for (const c of desc.controls.filter((x) => x.type === 'knob')) {
+      expect(worstDiff(await run(c.index), base), c.name).toBe(0)
+    }
+  })
+
+  it('recovers from a NaN on CV', async () => {
+    const { engine, out } = await booker({ cv: ['voltage', { volts: NaN }], seconds: 0.1 })
+    expect(out.every((v) => Number.isFinite(v))).toBe(true)
+    engine.setSource(CV, 'voltage', { volts: 0 })
+    const after = render(engine, 0.25)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(after)).toBeGreaterThan(0.5)
+  })
+
+  it('stays inside +/-5 V with no NaN at both ends of the pitch range', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      for (const [tune, volts] of [
+        [TUNE_SPAN, 10],
+        [0, -10],
+      ]) {
+        for (const reg of [FULL_ORGAN, SINE, 15]) {
+          const { out, lights } = await booker({ reg, vol: 1, tune, cv: ['voltage', { volts }], sampleRate })
+          const label = JSON.stringify({ sampleRate, tune, volts, reg })
+          expect(
+            out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+            label,
+          ).toBe(true)
+          expect(
+            lights.every((l) => l[0] >= 0 && l[0] <= 1),
+            label,
+          ).toBe(true)
+        }
+      }
+    }
+  })
+})
