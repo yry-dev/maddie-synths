@@ -56,7 +56,7 @@ enum InputId { F1_INPUT, INPUTS_LEN };
 enum OutputId { F2_OUTPUT, F3_OUTPUT, F4_OUTPUT, OUTPUTS_LEN };
 enum LightId { ENV_LIGHT, LIGHTS_LEN };
 
-sc::EgCore eg;
+sc::EgCore core;
 wm::SchmittTrigger inTrig;
 wm::BooleanTrigger btnTrig;
 
@@ -77,7 +77,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	eg.reset();
+	core.reset();
 	inTrig.reset();
 	btnTrig.reset();
 	lights[ENV_LIGHT] = 0.f;
@@ -125,16 +125,16 @@ void wm_process(int n) {
 		// Fire on a rising edge at F1 (above 1 V) or a button press. Same
 		// thresholds as the Rack module's SchmittTrigger.
 		const bool gate = inTrig.process(inputs[F1_INPUT][s], 0.1f, 1.f);
-		if (gate || button) eg.trigger();
+		if (gate || button) core.trigger();
 		button = false;
 
 		// Advance the envelope by one sample.
-		env = eg.process(dt, ep);
+		env = core.process(dt, ep);
 
 		// Scale to Rack voltages. EG: 0..1 -> 0..10 V. Inverted EG: mirrored.
 		outputs[F4_OUTPUT][s] = env * 10.f;
 		outputs[F3_OUTPUT][s] = (1.f - env) * 10.f;
-		outputs[F2_OUTPUT][s] = eg.eoc ? 10.f : 0.f;
+		outputs[F2_OUTPUT][s] = core.eoc ? 10.f : 0.f;
 	}
 
 	// LED brightness tracks the envelope level, read at the end of the block.

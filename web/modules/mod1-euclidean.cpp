@@ -85,7 +85,7 @@ float randomUniform() {
 	return (float) (rngState >> 8) * (1.f / 16777216.f);
 }
 
-sc::EuclideanCore euclid;
+sc::EuclideanCore core;
 wm::SchmittTrigger resetTrigger;
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger resetBtnTrigger;
@@ -108,7 +108,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	euclid.reset();
+	core.reset();
 	resetTrigger.reset();
 	clockTrigger.reset();
 	resetBtnTrigger.reset();
@@ -151,7 +151,7 @@ void wm_process(int n) {
 	for (int s = 0; s < n; s++) {
 		// Reset step on a rising edge of F1 or of the RESET button. Same
 		// thresholds as the Rack module's SchmittTrigger.
-		if (resetTrigger.process(inputs[F1_RESET_INPUT][s], 0.1f, 1.f) || buttonReset) euclid.reset();
+		if (resetTrigger.process(inputs[F1_RESET_INPUT][s], 0.1f, 1.f) || buttonReset) core.reset();
 		buttonReset = false;
 
 		// Clock: advance the sequencer on a rising edge of F2.
@@ -167,7 +167,7 @@ void wm_process(int n) {
 
 		// Step the sequencer with a fresh random value for the probability gate.
 		// Rack draws one on every sample, so this does too.
-		if (euclid.step(clockRose, randomUniform(), ep)) gatePulse.trigger(0.01f);  // 10 ms, the firmware's triggerTime
+		if (core.step(clockRose, randomUniform(), ep)) gatePulse.trigger(0.01f);  // 10 ms, the firmware's triggerTime
 
 		gateHigh = gatePulse.process(dt);
 		outputs[F4_GATE_OUTPUT][s] = gateHigh ? 10.f : 0.f;

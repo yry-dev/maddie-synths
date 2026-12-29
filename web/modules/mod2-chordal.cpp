@@ -62,7 +62,7 @@ enum LightId { WAVE_LIGHT, LIGHTS_LEN };
 constexpr float ROOT_MIN_HZ = 32.703f;
 constexpr float VOCT_SPAN = 8.3f * (33.0f / 55.0f);
 
-sc::ChordalCore voice;
+sc::ChordalCore core;
 wm::SchmittTrigger inversionTrigger;
 wm::BooleanTrigger waveButton;
 
@@ -89,7 +89,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	voice.reset();
+	core.reset();
 	inversionTrigger.reset();
 	waveButton.reset();
 	waveMode = sc::kChordalSquare;
@@ -137,9 +137,9 @@ void wm_process(int n) {
 	if (waveButton.process(controls[WAVE_CONTROL] > 0.5f))
 		waveMode = (waveMode + 1) % sc::kChordalWaveCount;
 
-	voice.chord = (uint8_t) clampi((int) roundf(controls[CHORD_CONTROL]), 0, sc::kChordalNumChords - 1);
-	voice.mix = controls[MIX_CONTROL];
-	voice.wave = (uint8_t) waveMode;
+	core.chord = (uint8_t) clampi((int) roundf(controls[CHORD_CONTROL]), 0, sc::kChordalNumChords - 1);
+	core.mix = controls[MIX_CONTROL];
+	core.wave = (uint8_t) waveMode;
 	const float knobOct = controls[PITCH_CONTROL] * VOCT_SPAN;
 
 	for (int s = 0; s < n; s++) {
@@ -147,7 +147,7 @@ void wm_process(int n) {
 		// thresholds as the Rack module's SchmittTrigger.
 		if (inversionTrigger.process(inputs[INVERSION_INPUT][s], 0.1f, 1.f))
 			inversion = (inversion + 1) % sc::kChordalNumInversions;
-		voice.inversion = (uint8_t) inversion;
+		core.inversion = (uint8_t) inversion;
 
 		// Root pitch: knob gives C0 up ~5 octaves, CV adds true 1 V/oct. The
 		// CV changes per sample, so this exp2f runs per sample, as in Rack.
@@ -158,10 +158,10 @@ void wm_process(int n) {
 		// NaN into the top of the range; do the same, so the voice recovers
 		// when the CV is a number again.
 		if (!sc::isFiniteF(freq)) freq = 20000.f;
-		voice.rootFreq = freq;
+		core.rootFreq = freq;
 
 		// One sample from the shared core: audio in -1..+1 -> +/-5 V.
-		outputs[AUDIO_OUTPUT][s] = voice.process(dt) * 5.f;
+		outputs[AUDIO_OUTPUT][s] = core.process(dt) * 5.f;
 	}
 
 	// LED tracks the wave mode, like the firmware (1/3, 2/3, full).

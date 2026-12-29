@@ -56,7 +56,7 @@ enum InputId { F1_INPUT, F2_INPUT, F3_INPUT, INPUTS_LEN };
 enum OutputId { F4_OUTPUT, OUTPUTS_LEN };
 enum LightId { LED_LIGHT, LIGHTS_LEN };
 
-sc::LfoCore lfo;
+sc::LfoCore core;
 
 // Defaults match the Rack module's config*() defaults: rate centered, sine,
 // full level, 1x range.
@@ -75,7 +75,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	lfo.reset();
+	core.reset();
 	lights[LED_LIGHT] = 0.f;
 }
 
@@ -121,7 +121,7 @@ void wm_process(int n) {
 		const float freq = sc::lfoMapFreq(rate01, freqRange);
 
 		float ledPhase = 0.f;
-		out = lfo.process(dt, freq, wave, levelNorm, ledPhase);
+		out = core.process(dt, freq, wave, levelNorm, ledPhase);
 
 		// Bipolar +/-5 V output (the firmware's 0..255 PWM centered at 127).
 		outputs[F4_OUTPUT][s] = out * 5.f;

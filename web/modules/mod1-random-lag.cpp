@@ -63,7 +63,7 @@ enum InputId { F1_INPUT, F3_INPUT, INPUTS_LEN };
 enum OutputId { F2_OUTPUT, F4_OUTPUT, OUTPUTS_LEN };
 enum LightId { WALK_LIGHT, LIGHTS_LEN };
 
-sc::RandomLagCore voice;
+sc::RandomLagCore core;
 
 // Defaults match the Rack module's config*() defaults: a slow rate, no
 // offset, medium chaos, gravity off. wm_set_control() puts a control back to
@@ -84,7 +84,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	voice.reset();
+	core.reset();
 	lights[WALK_LIGHT] = 0.f;
 }
 
@@ -118,7 +118,7 @@ void wm_process(int n) {
 	if (n > WM_BLOCK) n = WM_BLOCK;
 
 	// Gravity mode from the latch.
-	voice.gravityMode = controls[GRAV_CONTROL] > 0.5f;
+	core.gravityMode = controls[GRAV_CONTROL] > 0.5f;
 
 	float walk01 = 0.f;
 	for (int s = 0; s < n; s++) {
@@ -134,12 +134,12 @@ void wm_process(int n) {
 
 		// Advance one sample. The firmware has no reset trigger, so the walk
 		// runs freely.
-		voice.process(dt, /*trigRose=*/false, rp);
+		core.process(dt, /*trigRose=*/false, rp);
 
 		// Scale the 0..1 outputs to 0..10 V.
-		walk01 = voice.walkOut(rp.bias);
+		walk01 = core.walkOut(rp.bias);
 		outputs[F4_OUTPUT][s] = walk01 * 10.f;
-		outputs[F2_OUTPUT][s] = voice.laggedOut(rp.bias) * 10.f;
+		outputs[F2_OUTPUT][s] = core.laggedOut(rp.bias) * 10.f;
 	}
 
 	// The LED follows the main walk, read at the end of the block.

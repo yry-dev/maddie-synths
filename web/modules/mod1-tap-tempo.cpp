@@ -65,7 +65,7 @@ enum OutputId { F1_OUTPUT, F2_OUTPUT, F3_OUTPUT, F4_OUTPUT, OUTPUTS_LEN };
 enum LightId { BEAT_LIGHT, LIGHTS_LEN };
 
 // Timing state lives in the shared core (the same defaults as the firmware).
-sc::TapTempoCore clockCore;
+sc::TapTempoCore core;
 
 wm::BooleanTrigger tapButton;
 
@@ -90,7 +90,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	clockCore.reset();
+	core.reset();
 	tapButton.reset();
 	pulseF1.reset();
 	pulseF2.reset();
@@ -138,7 +138,7 @@ void wm_process(int n) {
 	for (int s = 0; s < n; s++) {
 		// Advance the shared engine; the knobs are in the same 0..1 domain as
 		// the firmware's adc/1023.
-		const sc::TapTempoEdges e = clockCore.process(
+		const sc::TapTempoEdges e = core.process(
 			dt, tapEdge, controls[MULT_CONTROL], controls[DIV1_CONTROL], controls[DIV2_CONTROL]);
 		tapEdge = false;
 
