@@ -29,10 +29,10 @@
 	There are no settings: the Rack module has no right-click menu items.
 
 	Loop emulation: as in the Rack module, the core runs whole firmware loop
-	iterations at LOOP_HZ (1 kHz), not one step per sample, because the
-	output smoothing and the SloMo odds are per-iteration quantities. This is
-	timing for the core, copied from the Rack module, not part of the
-	algorithm.
+	iterations at kTerrainLoopHz (1 kHz), not one step per sample, because the
+	output smoothing and the SloMo odds are per-iteration quantities. The
+	emulation is in the core (sc::TerrainLfoCore::process); this file calls it
+	once per sample.
 
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
@@ -44,8 +44,9 @@
 	  through the same series. The firmware seeds from analog noise and
 	  micros(), so the hardware makes new terrains at each power-up. The core
 	  draws everything else from its own generator, seeded by that value.
-	- wm_reset() also clears the GEN trigger, the loop accumulator and the
-	  LED timer. Rack's onReset() resets only the core and makes new terrains.
+	- wm_reset() also clears the GEN trigger and the LED timer. The core's
+	  reset() clears the loop accumulator. Rack's onReset() resets the core and
+	  makes new terrains, so it clears the accumulator too.
 	- Controls change once per block (128 samples, about 3 ms at 48 kHz), not
 	  once per sample, and the LED changes once per block too. The F1 jack is
 	  still read sample by sample. The Generate button acts on the first
@@ -69,9 +70,6 @@
 
 namespace {
 
-// Emulated Arduino loop rate, as in the Rack module.
-constexpr float LOOP_HZ = 1000.f;
-
 enum ControlId { SPEED_CONTROL, SLOMO_CONTROL, KNOTS_CONTROL, GEN_CONTROL, CONTROLS_LEN };
 enum InputId { F1_INPUT, INPUTS_LEN };
 enum OutputId { F2_OUTPUT, F3_OUTPUT, F4_OUTPUT, OUTPUTS_LEN };
@@ -91,8 +89,7 @@ uint32_t randomU32() {
 // Terrain state lives in the shared core (the same engine as the firmware).
 sc::TerrainLfoCore core;
 
-// Fractional loop-iteration accumulator and generate-LED timer.
-float loopAccum = 0.f;
+// Generate-LED timer.
 float blinkRemaining = 0.f;
 
 wm::SchmittTrigger genTrigger;
@@ -122,7 +119,6 @@ void wm_reset() {
 	core.reset();
 	core.regenerate((int) wm::clamp(3.f + controls[KNOTS_CONTROL] * 9.f, 3.f, 12.f), randomU32());
 	genTrigger.reset();
-	loopAccum = 0.f;
 	blinkRemaining = 0.f;
 	lights[GEN_LIGHT] = 0.f;
 }
@@ -168,19 +164,14 @@ void wm_process(int n) {
 		blinkRemaining = 0.2f;  // 200 ms, like the firmware's blinkDuration
 	}
 
-	const float fwDt = 1.f / LOOP_HZ;
 	for (int s = 0; s < n; s++) {
 		// F1: speed CV, 0..5 V -> 0..1 Hz. wm::clamp turns a NaN into the top
 		// of the range, as Rack's clamp() does.
 		const float cvHz = wm::clamp(inputs[F1_INPUT][s], 0.f, 5.f) / 5.f;
 
-		// Run whole loop iterations at LOOP_HZ, and keep the fraction.
-		loopAccum += LOOP_HZ * dt;
-		int iters = (int) loopAccum;
-		loopAccum -= (float) iters;
-		if (iters < 0) iters = 0;
-		if (iters > 64) iters = 64;
-		for (int i = 0; i < iters; i++) core.step(fwDt, tp.baseHz, cvHz, tp.intensity);
+		// The core runs whole loop iterations at its emulated loop rate and keeps
+		// the fraction itself.
+		core.process(dt, tp.baseHz, cvHz, tp.intensity);
 
 		// The terrains are 0..1 -> 0..10 V.
 		outputs[F2_OUTPUT][s] = wm::clamp(core.out[0] * 10.f, 0.f, 10.f);

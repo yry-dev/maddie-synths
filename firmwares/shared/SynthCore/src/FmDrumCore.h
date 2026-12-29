@@ -3,8 +3,12 @@
 // FM Drum percussion voice — the shared core of the FMDrum module.
 //
 // Used by:
-//   - firmwares/mod2-fm-drum/mod2-fm-drum.ino  (renders TABLE_SIZE samples/strike)
-//   - rack-plugins/src/FMDrum.cpp                    (renders live, one sample/process)
+//   - firmwares/hagiwo-mod2/mod2-fm-drum/mod2-fm-drum.ino  (renders TABLE_SIZE samples/strike)
+//   - rack-plugins/src/mod2-fm-drum.cpp                    (renders live, one sample/process)
+//   - web/modules/mod2-fm-drum.cpp                         (the web module, compiled to wasm)
+//
+// fmDrumMapParams() holds the knob ranges, so all three targets map the knobs
+// the same way. The accent rule (IN2) is in sc_dsp.h (drumAccentGain).
 //
 // A strike is a fixed-length window (kFmDrumNoteLen seconds) of a two-operator
 // FM tone (carrier + modulator phase accumulators), with a per-strike ratio
@@ -17,8 +21,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-fm-drum/mod2-fm-drum.ino, HAGIWO's CC0
-// 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-fm-drum/mod2-fm-drum.ino,
+// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 #include "sc_dsp.h"
@@ -47,14 +51,44 @@ struct FmDrumFrame {
   float env;
 };
 
+// The values a strike takes from the knobs and the index CV, in engine units.
+struct FmDrumParams {
+  float f0;         // carrier fundamental, 30..1200 Hz
+  float opRatio;    // modulator/carrier frequency ratio, 0.5..8
+  float modIndex;   // modulation index, 1..10
+  float decayRate;  // amplitude decay rate, 0.5..10
+  float ratioEnv;   // ratio-envelope depth, 0..1
+};
+
+// Map the controls to a strike. The caller passes the knobs as 0..1 with
+// clockwise = more, and the index CV in volts.
+//   pitch01    -> f0 30..1200 Hz
+//   ratio01    -> opRatio 0.5..8
+//   index01    -> modIndex 1..10; the CV adds its volts to the index, and the
+//                 sum is kept in 1..10
+//   decay01    -> decayRate 0.5..10
+//   ratioEnv01 -> ratioEnv 0..1
+// The firmware passes 0 V for the CV, because its index pot and CV share one
+// pin. It inverts the pot readings first where the hardware inverts them.
+inline FmDrumParams fmDrumMapParams(float pitch01, float ratio01, float index01,
+                                    float indexCvVolts, float decay01, float ratioEnv01) {
+  FmDrumParams p;
+  p.f0 = 30.0f + 1170.0f * pitch01;
+  p.opRatio = 0.5f + 7.5f * ratio01;
+  p.modIndex = clampNanHi(1.0f + 9.0f * index01 + indexCvVolts, 1.0f, 10.0f);
+  p.decayRate = 0.5f + 9.5f * decay01;
+  p.ratioEnv = ratioEnv01;
+  return p;
+}
+
 struct FmDrumCore {
   bool playing = false;
   float strikePhase = 0.0f;  // 0..1 across the strike window
   float phaseC = 0.0f;       // carrier phase (radians)
   float phaseM = 0.0f;       // modulator phase (radians)
 
-  // Synthesis parameters in engine units (set by the platform, which owns the
-  // knob/CV mapping). modIndex doubles as the tanh soft-clip drive.
+  // Synthesis parameters in engine units (the platform passes the values from
+  // fmDrumMapParams()). modIndex doubles as the tanh soft-clip drive.
   float f0 = 200.0f;          // carrier fundamental (Hz)
   float opRatio = 2.0f;       // modulator/carrier frequency ratio
   float modIndex = 1.0f;      // modulation index (1..10), also soft-clip drive

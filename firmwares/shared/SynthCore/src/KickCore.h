@@ -3,8 +3,11 @@
 // Kick drum voice — the shared core of the Kick module.
 //
 // Used by:
-//   - firmwares/mod2-kick/mod2-kick.ino  (renders a table per trigger)
-//   - rack-plugins/src/Kick.cpp               (renders live, one sample per process)
+//   - firmwares/hagiwo-mod2/mod2-kick/mod2-kick.ino  (renders a table per trigger)
+//   - rack-plugins/src/mod2-kick.cpp                 (renders live, one sample per process)
+//   - web/modules/mod2-kick.cpp                      (the web module, compiled to wasm)
+//
+// The accent rule (IN2) is in sc_dsp.h (drumAccentGain).
 //
 // A strike is a sine oscillator whose frequency sweeps exponentially from f0 to
 // f1 (shaped by a curve exponent), multiplied by an exponential-decay amplitude
@@ -29,8 +32,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-kick/mod2-kick.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-kick/mod2-kick.ino,
+// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 #include "sc_dsp.h"

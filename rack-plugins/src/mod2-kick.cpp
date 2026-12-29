@@ -4,7 +4,7 @@
 /*
 	Kick — sine-wave kick drum with an exponential pitch sweep.
 
-	Port of firmwares/mod2-kick/mod2-kick.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-kick/mod2-kick.ino (HAGIWO Mod2, RP2350).
 
 	The firmware multiplexes 3 pots across 2 button-selected modes (and persists
 	the 6 values in EEPROM). This port mirrors the Mod2 hardware: 3 knobs whose
@@ -28,7 +28,7 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-kick/mod2-kick.ino, HAGIWO's CC0 1.0 firmware;
+	Port of firmwares/hagiwo-mod2/mod2-kick/mod2-kick.ino, HAGIWO's CC0 1.0 firmware;
 	CC0 places no conditions on derivative works.
 */
 
@@ -104,7 +104,7 @@ struct Kick : Mod2Module {
 			params[CURVE_PARAM].getValue());
 
 		// Accent: IN2 high lowers the level by 50%, like the hardware.
-		const float reduceLevel = inputs[ACCENT_INPUT].getVoltage() > 1.f ? 0.5f : 1.f;
+		const float reduceLevel = sc::drumAccentGain(sc::drumAccentHigh(inputs[ACCENT_INPUT].getVoltage()));
 		core.strike(reduceLevel);
 	}
 

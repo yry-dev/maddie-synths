@@ -139,9 +139,8 @@ void wm_process(int n) {
 	const int steps = clampi((int) ceilf(simDelta / MAX_DT), 1, 64);
 	const float dt = simDelta / steps;
 
-	// LED blinks at the step rate (firmware: faster step -> faster blink). This
-	// is Rack's rescale(fwDt * 1e6, 50, 10000, 500, 50), then clamp.
-	const float blinkMs = sc::clampf(sc::mapf(lp.dt * 1e6f, 50.f, 10000.f, 500.f, 50.f), 50.f, 500.f);
+	// LED blinks at the step rate (firmware: faster step -> faster blink).
+	const float blinkMs = sc::lorenzBlinkMs(lp.dt);
 
 	for (int s = 0; s < n; s++) {
 		// F1: reset the attractor on a rising edge. Same thresholds as the Rack

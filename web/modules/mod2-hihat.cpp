@@ -105,19 +105,17 @@ float lights[LIGHTS_LEN];
 // Sample the knobs, the CV and the accent, and start a new strike (the Rack
 // module's strike(), the firmware's buildVoice() on a trigger).
 void strike(float cv, float accent) {
-	const float decayBase = 0.1f + 9.0f * controls[DECAY_CONTROL];
-	const float decayCurve = 0.2f + 5.0f * controls[CURVE_CONTROL];
-
-	// Frequency: knob 100..16000 Hz, CV (0..5 V) adds on top, not inverted.
-	const float freqNorm = wm::clamp(controls[FREQ_CONTROL] + cv / 5.f, 0.f, 1.f);
-	const float fc = 100.f + 15900.f * freqNorm;
+	// The knob ranges live in the core. Frequency: knob 100..16000 Hz, CV
+	// (0..5 V) adds on top, not inverted.
+	const sc::HihatParams p = sc::hihatMapParams(
+		controls[DECAY_CONTROL], controls[CURVE_CONTROL], controls[FREQ_CONTROL], cv);
 
 	const sc::HihatNoiseMode mode = controls[NOISE_CONTROL] > 0.5f ? sc::kHihatWhite : sc::kHihatBlue;
 
 	// Accent: IN2 high lowers the volume by 6 dB (captured at the strike).
-	accentGain = (accentTrigger.s == wm::SchmittTrigger::HIGH || accent > 1.f) ? 0.5f : 1.f;
+	accentGain = sc::drumAccentGain(accentTrigger.s == wm::SchmittTrigger::HIGH || sc::drumAccentHigh(accent));
 
-	core.strike(decayBase, decayCurve, fc, mode, sampleRate);
+	core.strike(p.decayBase, p.decayCurve, p.fcHz, mode, sampleRate);
 }
 
 int clampi(int x, int lo, int hi) {
@@ -183,7 +181,7 @@ void wm_process(int n) {
 
 	for (int s = 0; s < n; s++) {
 		// Track the accent gate level so strike() can read it.
-		accentTrigger.process(inputs[ACCENT_INPUT][s], 0.1f, 1.f);
+		accentTrigger.process(inputs[ACCENT_INPUT][s], 0.1f, sc::kDrumAccentThresholdV);
 
 		// One button: a short press strikes, a long press switches the noise
 		// type. The same per-sample timer as the Rack module.

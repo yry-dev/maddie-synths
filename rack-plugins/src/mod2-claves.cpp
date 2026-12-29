@@ -4,7 +4,7 @@
 /*
 	Claves — tunable claves / woodblock percussion voice.
 
-	Port of firmwares/mod2-claves/claves.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-claves/mod2-claves.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Claves firmware:
@@ -29,7 +29,7 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-claves/mod2-claves.ino, HAGIWO's CC0 1.0 firmware;
+	Port of firmwares/hagiwo-mod2/mod2-claves/mod2-claves.ino, HAGIWO's CC0 1.0 firmware;
 	CC0 places no conditions on derivative works.
 */
 
@@ -77,14 +77,13 @@ struct Claves : Mod2Module {
 
 	// Sample knobs/CV and start a new strike (firmware onTrigger()).
 	void strike() {
-		const float decayRate = 1.f + 9.f * params[DECAY_PARAM].getValue();
-		const float waveMorph = params[WAVE_PARAM].getValue();
+		// The knob ranges live in the core. Pitch: the knob sets 0..5 "volts" and
+		// the CV adds 1V/Oct on top.
+		const sc::ClavesParams p = sc::clavesMapParams(
+			params[DECAY_PARAM].getValue(), params[WAVE_PARAM].getValue(),
+			params[PITCH_PARAM].getValue(), inputs[CV_INPUT].getVoltage());
 
-		// Pitch: knob sets 0..5 "volts", CV adds 1V/Oct on top. f = 50 * 2^level.
-		const float level = params[PITCH_PARAM].getValue() * 5.f + inputs[CV_INPUT].getVoltage();
-		const float freq = clamp(50.f * std::pow(2.f, level), 1.f, 1500.f);
-
-		core.strike(decayRate, waveMorph, freq);
+		core.strike(p.decayRate, p.waveMorph, p.freq);
 	}
 
 	void onReset() override {

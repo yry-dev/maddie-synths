@@ -63,11 +63,6 @@ enum InputId { IN1_INPUT, IN2_INPUT, CV_INPUT, INPUTS_LEN };
 enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { OCT_LIGHT, LIGHTS_LEN };
 
-// Base tuning range, the same constants as the Rack module (the firmware's A1
-// pot range, 320..410 Hz).
-constexpr float TUNE_MIN_HZ = 320.0f;
-constexpr float TUNE_RANGE_HZ = 90.0f;
-
 sc::VcoCore core;
 wm::BooleanTrigger octButton;
 int octShift = 0;
@@ -125,7 +120,7 @@ void wm_process(int n) {
 	// Octave button: cycle 0 -> 1 -> 2 -> 3 (the firmware's button logic).
 	// Controls are constant across a block, so the edge test runs once per
 	// block.
-	if (octButton.process(controls[OCT_CONTROL] > 0.5f)) octShift = (octShift + 1) & 3;
+	if (octButton.process(controls[OCT_CONTROL] > 0.5f)) octShift = sc::vcoNextOctave(octShift);
 
 	// Wave select: the same 6 ADC thresholds as the firmware's A0 pot.
 	core.waveIndex = sc::vcoWaveSelect(controls[WAVE_CONTROL]);
@@ -135,8 +130,8 @@ void wm_process(int n) {
 	const sc::VcoPot3 pot3 = sc::vcoPot3(core.waveIndex, controls[FM_CONTROL]);
 	core.fmAmount = pot3.fmRad;
 
-	// Base frequency from the TUNE knob (the firmware's A1 range, 320..410 Hz).
-	const float baseFreq = TUNE_MIN_HZ + TUNE_RANGE_HZ * controls[TUNE_CONTROL];
+	// Base frequency from the TUNE knob (320..410 Hz; the core holds the range).
+	const float baseFreq = sc::vcoBaseFreq(controls[TUNE_CONTROL]);
 
 	for (int s = 0; s < n; s++) {
 		// 1 V/oct: standard non-inverted, as in the Rack module. The CV

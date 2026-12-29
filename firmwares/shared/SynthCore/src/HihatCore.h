@@ -3,8 +3,12 @@
 // Hi-hat percussion voice — shared core for the Hihat module.
 //
 // Used by:
-//   - firmwares/mod2-hihat/mod2-hihat.ino  (fills TABLE_SZ-sample table per strike)
-//   - rack-plugins/src/Hihat.cpp                (renders live, one sample per process)
+//   - firmwares/hagiwo-mod2/mod2-hihat/mod2-hihat.ino  (fills TABLE_SZ-sample table per strike)
+//   - rack-plugins/src/mod2-hihat.cpp                  (renders live, one sample per process)
+//   - web/modules/mod2-hihat.cpp                       (the web module, compiled to wasm)
+//
+// hihatMapParams() holds the knob ranges, so all three targets map the knobs the
+// same way. The accent rule (IN2) is in sc_dsp.h (drumAccentGain).
 //
 // A strike is a fixed-length noise burst (kHihatStrikeDuration seconds) of
 // band-pass filtered noise (sc::Biquad, Q=0.8) shaped by an exponential decay
@@ -23,8 +27,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-hihat/mod2-hihat.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-hihat/mod2-hihat.ino,
+// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_dsp.h"
 
@@ -55,6 +59,30 @@ struct HihatFrame {
     float env;
 };
 
+// The values a strike takes from the three knobs and the frequency CV.
+struct HihatParams {
+    float decayBase;   // 0.1..9.1
+    float decayCurve;  // 0.2..5.2
+    float fcHz;        // band-pass centre frequency, 100..16000 Hz
+};
+
+// Map the controls to a strike. The caller passes the knobs as 0..1 with
+// clockwise = more, and the CV in volts.
+//   decay01 -> decayBase 0.1..9.1
+//   curve01 -> decayCurve 0.2..5.2
+//   freq01  -> fcHz 100..16000, linear in Hz; the CV adds 0..5 V over the same
+//              full range, and the sum is kept in 0..1 first
+// The firmware passes 0 V for the CV, because its frequency pot and CV share
+// one pin. It inverts all three pot readings first, because the hardware
+// inverts them.
+inline HihatParams hihatMapParams(float decay01, float curve01, float freq01, float cvVolts) {
+    HihatParams p;
+    p.decayBase  = 0.1f + 9.0f * decay01;
+    p.decayCurve = 0.2f + 5.0f * curve01;
+    p.fcHz       = 100.0f + 15900.0f * clampNanHi(freq01 + cvVolts / 5.0f, 0.0f, 1.0f);
+    return p;
+}
+
 struct HihatCore {
     bool  playing     = false;
     float strikePhase = 0.0f;    // 0..1 across the full strike window
@@ -74,9 +102,7 @@ struct HihatCore {
 
     // Begin a new strike, capturing all parameters at this moment.
     //
-    // decayBase  : 0.1..9.1   maps pot0: 0.1 + 9*norm0
-    // decayCurve : 0.2..5.2   maps pot1: 0.2 + 5*norm1
-    // fcHz       : 100..16000  maps pot2: 100 + 15900*norm2 (BPF centre frequency)
+    // decayBase, decayCurve, fcHz : from hihatMapParams() (ranges there)
     // mode       : kHihatBlue or kHihatWhite
     // fs         : caller's sample rate in Hz; firmware passes AUDIO_FS (36621.09375)
     void strike(float decayBase, float decayCurve, float fcHz,

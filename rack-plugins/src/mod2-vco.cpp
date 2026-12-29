@@ -4,7 +4,7 @@
 /*
 	VCO — Six-waveform oscillator with PolyBLEP anti-aliasing.
 
-	Port of firmwares/mod2-vco/mod2-vco.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-vco/mod2-vco.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the VCO firmware:
@@ -40,7 +40,7 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-vco/mod2-vco.ino, HAGIWO's CC0 1.0 firmware;
+	Port of firmwares/hagiwo-mod2/mod2-vco/mod2-vco.ino, HAGIWO's CC0 1.0 firmware;
 	CC0 places no conditions on derivative works.
 */
 
@@ -66,10 +66,6 @@ struct VCO : Mod2Module {
 		OCT_LIGHT,
 		LIGHTS_LEN
 	};
-
-	// Base tuning range — matches firmware A1 pot (TUNE_MIN_HZ + TUNE_RANGE_HZ).
-	static constexpr float TUNE_MIN_HZ   = 320.0f;
-	static constexpr float TUNE_RANGE_HZ =  90.0f;
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
 	sc::VcoCore core;
@@ -98,9 +94,9 @@ struct VCO : Mod2Module {
 	}
 
 	void process(const ProcessArgs& args) override {
-		// Octave button: cycle 0 → 1 → 2 → 3 (matches firmware button logic).
+		// Octave button: cycle 0 → 1 → 2 → 3 (the core holds the rule, as in the firmware).
 		if (octButton.process(params[OCT_PARAM].getValue() > 0.5f))
-			octShift = (octShift + 1) & 3;
+			octShift = sc::vcoNextOctave(octShift);
 
 		// Wave select: same 6 ADC thresholds as the firmware A0 pot.
 		core.waveIndex = sc::vcoWaveSelect(params[WAVE_PARAM].getValue());
@@ -110,8 +106,8 @@ struct VCO : Mod2Module {
 		const sc::VcoPot3 pot3 = sc::vcoPot3(core.waveIndex, params[FM_PARAM].getValue());
 		core.fmAmount = pot3.fmRad;
 
-		// Base frequency from TUNE knob (matches firmware A1 range 320–410 Hz).
-		const float baseFreq = TUNE_MIN_HZ + TUNE_RANGE_HZ * params[TUNE_PARAM].getValue();
+		// Base frequency from TUNE knob (320–410 Hz; the core holds the range).
+		const float baseFreq = sc::vcoBaseFreq(params[TUNE_PARAM].getValue());
 
 		// 1V/Oct: standard non-inverted (firmware used negative slope due to hardware
 		// wiring; this port converges to standard so it tracks sequencers correctly).
