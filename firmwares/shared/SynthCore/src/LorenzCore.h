@@ -3,15 +3,19 @@
 // Lorenz-attractor voice — the shared core of the Butterfly module.
 //
 // Used by:
-//   - firmwares/mod1-butterfly/mod1-butterfly.ino  (one Euler step per loop)
-//   - rack-plugins/src/Butterfly.cpp                     (sub-stepped at audio rate)
+//   - firmwares/hagiwo-mod1/mod1-butterfly/mod1-butterfly.ino  (one Euler step per loop)
+//   - rack-plugins/src/mod1-butterfly.cpp                      (sub-stepped at audio rate)
+//   - web/modules/mod1-butterfly.cpp                           (the web module, compiled to wasm)
+//
+// The core holds the parameter map, the blink period and the Euler step. Each
+// caller keeps its own blink timer.
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //
 // License:
 // MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
 // Yeary — see LICENSE.md in this library. Derived from
-// firmwares/mod1-butterfly/mod1-butterfly.ino, itself
+// firmwares/hagiwo-mod1/mod1-butterfly/mod1-butterfly.ino, itself
 // forked from Robert Heel's MIT-licensed hgw-mod1-firmwares
 // (github.com/rob-scape/hgw-mod1-firmwares) — MIT to MIT, so both notices
 // above travel with this header.
@@ -46,6 +50,14 @@ inline LorenzParams lorenzMapParams(float pot1, float pot2, float pot3, bool slo
     p.dt = (stepMode == 0) ? 0.001f : (stepMode == 1) ? 0.005f : 0.01f;
   }
   return p;
+}
+
+// Blink period of the LED in ms for the step size `dt` (seconds). A bigger step
+// runs the attractor faster, so the LED blinks faster: 500 ms at a dt of 50 us
+// down to 50 ms at 10 ms. The result is not rounded. The firmware rounds it up to
+// a whole ms.
+inline float lorenzBlinkMs(float dt) {
+  return clampf(mapf(dt * 1e6f, 50.0f, 10000.0f, 500.0f, 50.0f), 50.0f, 500.0f);
 }
 
 // The attractor state. x/y are naturally bipolar (~+/-30), z is unipolar

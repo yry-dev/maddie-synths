@@ -3,7 +3,7 @@
 // Flanger — swept-comb flanger core.
 //
 // Used by:
-//   - firmwares/mod2-flanger/mod2-flanger.ino
+//   - firmwares/hagiwo-mod2/mod2-flanger/mod2-flanger.ino
 //   - rack-plugins/src/mod2-flanger.cpp
 //
 // Short modulated delay with feedback: a single fractional tap sweeps 0.2 -

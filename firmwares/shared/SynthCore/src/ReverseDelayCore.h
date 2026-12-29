@@ -3,7 +3,7 @@
 // Reverse Delay — chunked reverse-echo core (ambient swells / pre-echo trails).
 //
 // Used by:
-//   - firmwares/mod2-reverse-delay/mod2-reverse-delay.ino
+//   - firmwares/hagiwo-mod2/mod2-reverse-delay/mod2-reverse-delay.ino
 //   - rack-plugins/src/mod2-reverse-delay.cpp
 //
 // The write head runs forward into a caller-owned int16 circular buffer

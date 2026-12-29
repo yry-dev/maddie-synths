@@ -12,8 +12,8 @@
 // why a new delay setting takes a moment to settle.
 //
 // Used by:
-//   - firmwares/mod1-tardy/mod1-tardy.ino   (paced from the main loop)
-//   - rack-plugins/src/mod1-tardy.cpp       (per-sample at audio rate)
+//   - firmwares/hagiwo-mod1/mod1-tardy/mod1-tardy.ino  (paced from the main loop)
+//   - rack-plugins/src/mod1-tardy.cpp                  (per-sample at audio rate)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 // float only, no heap, no STL — must compile on AVR, RP2350 and desktop.
@@ -21,9 +21,9 @@
 // License:
 // Derived from the GRAINS `tardy` firmware (github.com/eclab/grains) under the
 // Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives at
-// firmwares/mod1-tardy/LICENSE.md and Apache 2.0 requires it to ship with any
-// copy of this header — the cores next to it come under other terms, so don't
-// fold this one into them.
+// firmwares/hagiwo-mod1/mod1-tardy/LICENSE.md and Apache 2.0 requires it to
+// ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 #include "sc_math.h"
 

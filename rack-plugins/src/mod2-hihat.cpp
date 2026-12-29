@@ -4,7 +4,7 @@
 /*
 	Hihat — white/blue-noise hi-hat percussion voice.
 
-	Port of firmwares/mod2-hihat/mod2-hihat.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-hihat/mod2-hihat.ino (HAGIWO Mod2, RP2350).
 
 	Band-pass filtered noise shaped by an exponential decay, rendered live at
 	Rack's sample rate by the shared sc::HihatCore (the firmware bakes the same
@@ -27,7 +27,7 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-hihat/mod2-hihat.ino, HAGIWO's CC0 1.0 firmware;
+	Port of firmwares/hagiwo-mod2/mod2-hihat/mod2-hihat.ino, HAGIWO's CC0 1.0 firmware;
 	CC0 places no conditions on derivative works.
 */
 
@@ -83,19 +83,18 @@ struct Hihat : Mod2Module {
 
 	// Sample knobs/CV and start a new strike (firmware buildVoice() on trigger).
 	void strike(float sampleRate) {
-		const float decayBase = 0.1f + 9.0f * params[DECAY_PARAM].getValue();
-		const float decayCurve = 0.2f + 5.0f * params[CURVE_PARAM].getValue();
-
-		// Frequency: knob 100..16000 Hz, CV (0..5V) adds on top, non-inverted.
-		const float freqNorm = clamp(params[FREQ_PARAM].getValue() + inputs[CV_INPUT].getVoltage() / 5.f, 0.f, 1.f);
-		const float fc = 100.f + 15900.f * freqNorm;
+		// The knob ranges live in the core. Frequency: knob 100..16000 Hz, CV
+		// (0..5V) adds on top, non-inverted.
+		const sc::HihatParams p = sc::hihatMapParams(
+			params[DECAY_PARAM].getValue(), params[CURVE_PARAM].getValue(),
+			params[FREQ_PARAM].getValue(), inputs[CV_INPUT].getVoltage());
 
 		const sc::HihatNoiseMode mode = params[NOISE_PARAM].getValue() > 0.5f ? sc::kHihatWhite : sc::kHihatBlue;
 
 		// Accent: IN2 high lowers volume by 6 dB (captured at the strike).
-		accentGain = (accentTrigger.isHigh() || inputs[ACCENT_INPUT].getVoltage() > 1.f) ? 0.5f : 1.f;
+		accentGain = sc::drumAccentGain(accentTrigger.isHigh() || sc::drumAccentHigh(inputs[ACCENT_INPUT].getVoltage()));
 
-		core.strike(decayBase, decayCurve, fc, mode, sampleRate);
+		core.strike(p.decayBase, p.decayCurve, p.fcHz, mode, sampleRate);
 	}
 
 	void onReset() override {
@@ -105,7 +104,7 @@ struct Hihat : Mod2Module {
 
 	void process(const ProcessArgs& args) override {
 		// Track the accent gate level so strike() can read it.
-		accentTrigger.process(inputs[ACCENT_INPUT].getVoltage(), 0.1f, 1.f);
+		accentTrigger.process(inputs[ACCENT_INPUT].getVoltage(), 0.1f, sc::kDrumAccentThresholdV);
 
 		// Single button: short press triggers, long press toggles noise type.
 		const bool btn = params[TRIG_PARAM].getValue() > 0.5f;

@@ -79,14 +79,12 @@ float lights[LIGHTS_LEN];
 // Sample the knobs and the CV and start a new strike (the Rack module's
 // strike(), the firmware's onTrigger()).
 void strike(float cv) {
-	const float decayRate = 1.f + 9.f * controls[DECAY_CONTROL];
-	const float waveMorph = controls[WAVE_CONTROL];
+	// The knob ranges live in the core. Pitch: the knob sets 0..5 "volts" and
+	// the CV adds 1 V/oct on top.
+	const sc::ClavesParams p = sc::clavesMapParams(
+		controls[DECAY_CONTROL], controls[WAVE_CONTROL], controls[PITCH_CONTROL], cv);
 
-	// Pitch: the knob sets 0..5 "volts", CV adds 1 V/oct on top. f = 50 * 2^level.
-	const float level = controls[PITCH_CONTROL] * 5.f + cv;
-	const float freq = wm::clamp(50.f * powf(2.f, level), 1.f, 1500.f);
-
-	core.strike(decayRate, waveMorph, freq);
+	core.strike(p.decayRate, p.waveMorph, p.freq);
 }
 
 }  // namespace

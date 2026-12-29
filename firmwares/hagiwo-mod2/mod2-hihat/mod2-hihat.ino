@@ -138,7 +138,7 @@ void on_pwm_wrap(){
 /********************  === ISRs ===  *****************************************************/
 // Trigger input ISR
 void triggerISR(){
-  volFactor = digitalRead(mod2::IN2_PIN) ? 0.5f : 1.0f; // Volume switch
+  volFactor = sc::drumAccentGain(digitalRead(mod2::IN2_PIN) == HIGH); // Volume switch
   reqTrig = true;
 }
 
@@ -160,7 +160,7 @@ void buttonISR(){
 
       if(pressDuration < LONG_PRESS_MS){
         // Short press - trigger sound
-        volFactor = digitalRead(mod2::IN2_PIN) ? 0.5f : 1.0f;
+        volFactor = sc::drumAccentGain(digitalRead(mod2::IN2_PIN) == HIGH);
         reqTrig = true;
       } else {
         // Long press - toggle noise mode
@@ -193,9 +193,12 @@ void loop(){
   float norm1 = 1.0f - (readADC(A1)/float(ADC_MAX_VAL));
   float norm2 = 1.0f - (readADC(A2)/float(ADC_MAX_VAL));
 
-  decayBase  = 0.1f +  9.0f * norm0;
-  decayCurve = 0.2f +  5.0f * norm1;
-  fc         = 100.0f + 15900.0f * norm2;
+  // The pot ranges live in the core. The Fc pot and the CV share pin A2, so the
+  // CV argument is 0 V.
+  const sc::HihatParams p = sc::hihatMapParams(norm0, norm1, norm2, 0.0f);
+  decayBase  = p.decayBase;
+  decayCurve = p.decayCurve;
+  fc         = p.fcHz;
 
   if(reqTrig){
     reqTrig=false;

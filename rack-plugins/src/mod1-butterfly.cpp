@@ -125,7 +125,7 @@ struct Butterfly : Module {
 		outputs[F4_OUTPUT].setVoltage(clamp(core.z / 50.f * 10.f, 0.f, 10.f));
 
 		// LED blinks at the step rate (firmware: faster step -> faster blink).
-		const float blinkMs = clamp(rescale(fwDt * 1e6f, 50.f, 10000.f, 500.f, 50.f), 50.f, 500.f);
+		const float blinkMs = sc::lorenzBlinkMs(fwDt);
 		blinkPhase += args.sampleTime;
 		if (blinkPhase >= blinkMs * 1e-3f) {
 			blinkPhase = 0.f;

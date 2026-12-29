@@ -8,7 +8,7 @@ on button press.
 
 The synthesis (sine + exponential pitch sweep + decay + soft-clip + tail fade)
 lives in the shared core firmwares/shared/SynthCore/src/KickCore.h, which the
-VCV Rack port (rack-plugins/src/Kick.cpp) also uses. This sketch keeps all hardware
+VCV Rack port (rack-plugins/src/mod2-kick.cpp) also uses. This sketch keeps all hardware
 I/O: the dual-mode pot multiplexing, EEPROM persistence, the PickupParam smooth
 transitions, the PWM audio path and the trigger ISR. On each trigger it renders
 the kick into a table at the audio rate (the Claves pattern) and the PWM-wrap
@@ -446,7 +446,7 @@ void onTrigger() {
      in the GPIO ISR with the audio IRQ disabled freezes output for the whole
      render. Deferring to loop() keeps the audio ISR live (mirrors clap/hihat). */
   reduce_state = digitalRead(mod2::IN2_PIN);
-  reqReduceLevel = 1.0f - (reduce_state * 0.5f);  // 1.0 or 0.5
+  reqReduceLevel = sc::drumAccentGain(reduce_state);  // 1.0 or 0.5
   reqKick = true;
 }
 

@@ -3,7 +3,7 @@
 // Wavefolder — digital West-Coast (Serge / Buchla-style) folder core.
 //
 // Used by:
-//   - firmwares/mod2-wavefolder/mod2-wavefolder.ino
+//   - firmwares/hagiwo-mod2/mod2-wavefolder/mod2-wavefolder.ino
 //   - rack-plugins/src/mod2-wavefolder.cpp
 //
 // A wavefolder drives a signal hard into a bounded, oscillatory transfer

@@ -3,7 +3,7 @@
 // Tape Echo — worn-tape delay core.
 //
 // Used by:
-//   - firmwares/mod2-tape-echo/mod2-tape-echo.ino
+//   - firmwares/hagiwo-mod2/mod2-tape-echo/mod2-tape-echo.ino
 //   - rack-plugins/src/mod2-tape-echo.cpp
 //
 // Same sc::DelayLine engine as DelayFxCore, but the read head is a tape

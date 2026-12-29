@@ -28,16 +28,17 @@
 // lock and division does not.
 //
 // Used by:
-//   - firmwares/mod1-divmult/mod1-divmult.ino   (loop-rate step(), digital outs)
-//   - rack-plugins/src/mod1-divmult.cpp         (audio-rate step(), 0/10 V outs)
+//   - firmwares/hagiwo-mod1/mod1-divmult/mod1-divmult.ino  (loop-rate step(), digital outs)
+//   - rack-plugins/src/mod1-divmult.cpp                    (audio-rate step(), 0/10 V outs)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //
 // Derived from the GRAINS `divvy` and `multiple` firmwares
 // (github.com/eclab/grains) under the Apache License 2.0, Copyright 2023 Sean
-// Luke. The upstream notice lives at firmwares/mod1-divmult/LICENSE.md and
-// Apache 2.0 requires it to ship with any copy of this header — the cores next
-// to it come under other terms, so don't fold this one into them.
+// Luke. The upstream notice lives at
+// firmwares/hagiwo-mod1/mod1-divmult/LICENSE.md and Apache 2.0 requires it to
+// ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 #include "sc_math.h"
 

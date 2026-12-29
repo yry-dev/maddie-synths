@@ -156,7 +156,7 @@ void on_pwm_wrap() {
 // envelopes, tanh soft-clip and anti-click fades, with the accent applied.
 void fillFinalTable() {
   core.setParams(f0, opRatio, modIndex, decayRate, ratioEnv, indexEnv,
-                    accentState ? 0.5f : 1.0f);  // −6 dB accent when HIGH
+                    sc::drumAccentGain(accentState));  // −6 dB accent when HIGH
   core.strike();
   for (int i = 0; i < TABLE_SIZE; ++i) {
     const sc::FmDrumFrame f = core.process(DT, NOTE_LEN);
@@ -309,51 +309,56 @@ void loop() {
   prevBtn = currBtn;
 
   // --- read potentiometers with pickup feature ----------------------------
+  // Read the three pots once. Both modes read all three on each pass.
+  const float pot1Val = pot1Smoother.read(A0);
+  const float pot2Val = pot2Smoother.read(A1);
+  const float pot3Val = pot3Smoother.read(A2);
+
+  // The pot ranges live in the core. The hardware inverts pot 3 (the index), the
+  // Mode 1 decay (pot 1) and the Mode 1 ratio envelope (pot 2). The index pot
+  // and the CV share one pin, so the CV argument is 0 V.
+  const sc::FmDrumParams p = sc::fmDrumMapParams(pot1Val, pot2Val, 1.0f - pot3Val,
+                                                 1.0f - pot1Val, 1.0f - pot2Val, 0.0f);
+
   if (!editMode) {  //  Mode 0 : Pitch / Ratio / Index
-    float pot1Val = pot1Smoother.read(A0);
     if (mod2::checkPickup(paramData.pitch, pot1Val, PICKUP_THRESHOLD)) {
-      f0 = 30.0f + 1170.0f * pot1Val;
+      f0 = p.f0;
       paramData.pitch.value = f0;
     } else {
       f0 = paramData.pitch.value;  // Use stored value
     }
 
-    float pot2Val = pot2Smoother.read(A1);
     if (mod2::checkPickup(paramData.operatorRatio, pot2Val, PICKUP_THRESHOLD)) {
-      opRatio = 0.5f + 7.5f * pot2Val;
+      opRatio = p.opRatio;
       paramData.operatorRatio.value = opRatio;
     } else {
       opRatio = paramData.operatorRatio.value;  // Use stored value
     }
 
-    float pot3Val = pot3Smoother.read(A2);
     if (mod2::checkPickup(paramData.modIndexM0, pot3Val, PICKUP_THRESHOLD)) {
-      modIndex = 1.0f + 9.0f * (1.0f - pot3Val);
+      modIndex = p.modIndex;
       paramData.modIndexM0.value = modIndex;
     } else {
       modIndex = paramData.modIndexM0.value;  // Use stored value
     }
 
   } else {  //  Mode 1 : Decay / RatioEnv / Index
-    float pot1Val = pot1Smoother.read(A0);
     if (mod2::checkPickup(paramData.decayTime, pot1Val, PICKUP_THRESHOLD)) {
-      decayRate = 0.5f + 9.5f * (1.0f - pot1Val);
+      decayRate = p.decayRate;
       paramData.decayTime.value = decayRate;
     } else {
       decayRate = paramData.decayTime.value;  // Use stored value
     }
 
-    float pot2Val = pot2Smoother.read(A1);
     if (mod2::checkPickup(paramData.ratioEnvelope, pot2Val, PICKUP_THRESHOLD)) {
-      ratioEnv = 1.0f - pot2Val;
+      ratioEnv = p.ratioEnv;
       paramData.ratioEnvelope.value = ratioEnv;
     } else {
       ratioEnv = paramData.ratioEnvelope.value;  // Use stored value
     }
 
-    float pot3Val = pot3Smoother.read(A2);
     if (mod2::checkPickup(paramData.modIndexM1, pot3Val, PICKUP_THRESHOLD)) {
-      modIndex = 1.0f + 9.0f * (1.0f - pot3Val);
+      modIndex = p.modIndex;
       paramData.modIndexM1.value = modIndex;
     } else {
       modIndex = paramData.modIndexM1.value;  // Use stored value

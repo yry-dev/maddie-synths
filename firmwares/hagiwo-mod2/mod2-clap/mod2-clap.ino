@@ -78,7 +78,7 @@ uint16_t envTbl[TABLE_SZ];           // Envelope values for LED brightness
 volatile bool     playingClap = false; // Playback state flag
 volatile uint32_t idxClap     = 0;     // Current playback index
 
-// Shared synthesis core (also used by rack-plugins/src/Clap.cpp)
+// Shared synthesis core (also used by rack-plugins/src/mod2-clap.cpp)
 sc::ClapCore core;
 
 volatile float    decayMs     = 110.0f; // 20-200 ms decay time (pot A1)
@@ -115,12 +115,12 @@ void on_pwm_wrap(){                      // Called at ≈36.6 kHz from sliceIRQ
 
 /**********************  === ISRs ===  *****************************************/
 void triggerISR(){
-  volFactor = digitalRead(mod2::IN2_PIN) ? 0.5f : 1.0f;
+  volFactor = sc::drumAccentGain(digitalRead(mod2::IN2_PIN) == HIGH);
   reqTrig   = true;
 }
 
 void manualButtonISR(){
-  volFactor = digitalRead(mod2::IN2_PIN) ? 0.5f : 1.0f;
+  volFactor = sc::drumAccentGain(digitalRead(mod2::IN2_PIN) == HIGH);
   reqTrig   = true;
 }
 
@@ -149,9 +149,12 @@ void loop(){
   float rawA1 = readADC(A1) / float(ADC_MAX_VAL);         // Decay time control
   float norm2 = 1.0f - (readADC(A2) / float(ADC_MAX_VAL));// Fc inverted mapping
 
-  bpfQ    = 0.5f + 3.5f * rawA0;                          // Map to 0.5-4.0
-  decayMs = 20.0f + 180.0f * rawA1;                       // 20-200 ms
-  fc      = 50.0f + 7950.0f * norm2;                      // 50 Hz-8 kHz
+  // The pot ranges live in the core. The Fc pot and the CV share pin A2, so the
+  // CV argument is 0 V.
+  const sc::ClapParams p = sc::clapMapParams(rawA1, rawA0, norm2, 0.0f);
+  bpfQ    = p.q;                                          // 0.5-4.0
+  decayMs = p.decayMs;                                    // 20-200 ms
+  fc      = p.fc;                                         // 50 Hz-8 kHz
 
   /* --- If any ISR requested a trigger, render & start playback --- */
   if(reqTrig){

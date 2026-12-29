@@ -99,20 +99,16 @@ float lights[LIGHTS_LEN];
 // Sample the knobs, the CV and the accent, and start a new strike (the Rack
 // module's strike()).
 void strike(float cv, float accent) {
-	// POT2: decay 20..200 ms.
-	const float decayMs = 20.f + 180.f * controls[DECAY_CONTROL];
-	// POT1: Q 0.5..4.0.
-	const float q = 0.5f + 3.5f * controls[TONE_CONTROL];
-	// POT3 + CV: band-pass centre 50..8000 Hz. The knob is not inverted; CV
-	// (0..5 V) adds over the same full range.
-	const float freqKnob = controls[FREQ_CONTROL];
-	const float freqCV = cv / 5.f;
-	const float fc = wm::clamp(50.f + 7950.f * (freqKnob + freqCV), 50.f, 8000.f);
+	// The knob ranges live in the core (decay 20..200 ms, Q 0.5..4.0, band-pass
+	// centre 50..8000 Hz). The Freq knob is not inverted; CV (0..5 V) adds over
+	// the same full range.
+	const sc::ClapParams p = sc::clapMapParams(
+		controls[DECAY_CONTROL], controls[TONE_CONTROL], controls[FREQ_CONTROL], cv);
 
 	// IN2 accent: above 1 V -> -6 dB (0.5x).
-	vol = accent > 1.f ? 0.5f : 1.f;
+	vol = sc::drumAccentGain(sc::drumAccentHigh(accent));
 
-	core.strike(decayMs, fc, q, sampleRate);
+	core.strike(p.decayMs, p.fc, p.q, sampleRate);
 }
 
 }  // namespace

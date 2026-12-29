@@ -73,10 +73,6 @@ const float AUDIO_FS = SYS_CLOCK / 4096.0f; // ≈36.6 kHz effective sample rate
 #define  ADC_MAX_VAL  ((1 << ADC_RES_BITS) - 1)  // 1023
 #define  ADC_AVG_CNT  16                         // Simple 16‑sample moving average
 
-const float CV_FULL_V    = 5.0f;            // CV range 0‑5 V (1 V/Oct assumed)
-const float PITCH_F0     = 50.0f;           // Base frequency at 5 V CV
-const float PITCH_MAX_HZ = 1500.0f;         // Absolute frequency limit
-
 /* ============================================================ */
 /* ★ Global variables                                           */
 /* ============================================================ */
@@ -138,18 +134,17 @@ void onTrigger() {
   /* ----- Allow CV to settle, then read knobs/CV ------------- */
   delay(5);   // Small wait to avoid ADC glitch (≈5 ms)
 
-  const float decayRate = 1.0f + 9.0f * (analogRead(A0) / 1023.0f);  // 1‑10 range
-  const float waveMorph =               analogRead(A1) / 1023.0f;    // 0‑1
-
-  uint16_t adc   = ADC_MAX_VAL - readAnalogAvg(A2);       // Invert: 0 V → high pitch
-  float cvV      = (adc / float(ADC_MAX_VAL)) * CV_FULL_V;
-  float baseFreq = PITCH_F0 * powf(2.0f, cvV);            // 1 V/Oct mapping
-  if (baseFreq > PITCH_MAX_HZ) baseFreq = PITCH_MAX_HZ;   // Clamp
+  // A2 is inverted by the hardware: 0 V → high pitch. The pitch pot and the CV
+  // share this pin, so the CV argument is 0 V.
+  const uint16_t adc = ADC_MAX_VAL - readAnalogAvg(A2);
+  const sc::ClavesParams p = sc::clavesMapParams(
+      analogRead(A0) / 1023.0f, analogRead(A1) / 1023.0f,
+      adc / float(ADC_MAX_VAL), 0.0f);
 
   /* ----- Generate sample table via the shared Claves core --- */
   // The core renders one strike sample per audio-rate tick; over TABLE_SZ ticks
   // its strike window (kClavesStrikeDuration) spans exactly the table length.
-  core.strike(decayRate, waveMorph, baseFreq);
+  core.strike(p.decayRate, p.waveMorph, p.freq);
   const float dt = 1.0f / AUDIO_FS;
   for (uint16_t i = 0; i < TABLE_SZ; ++i) {
     const sc::ClavesFrame f = core.process(dt);

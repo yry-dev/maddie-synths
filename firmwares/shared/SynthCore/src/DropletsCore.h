@@ -3,8 +3,8 @@
 // Droplets voice — a tinkling chord of sine "droplets", like a wind chime.
 //
 // Used by:
-//   - firmwares/mod2-droplets/mod2-droplets.ino  (one sample per PWM-wrap ISR)
-//   - rack-plugins/src/mod2-droplets.cpp         (one sample per process())
+//   - firmwares/hagiwo-mod2/mod2-droplets/mod2-droplets.ino  (one sample per PWM-wrap ISR)
+//   - rack-plugins/src/mod2-droplets.cpp                     (one sample per process())
 //
 // Ported from Sean Luke's GRAINS `droplets` firmware. Every trigger drops one
 // note: a sine oscillator is allocated round-robin from a pool of four, tuned to
@@ -57,9 +57,9 @@
 // License:
 // Derived from the GRAINS `droplets` firmware (github.com/eclab/grains) under
 // the Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives
-// at firmwares/mod2-droplets/LICENSE.md and Apache 2.0 requires it to ship with
-// any copy of this header — the cores next to it come under other terms, so
-// don't fold this one into them.
+// at firmwares/hagiwo-mod2/mod2-droplets/LICENSE.md and Apache 2.0 requires it
+// to ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 #include "sc_math.h"
 #include "sc_dsp.h"

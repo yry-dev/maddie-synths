@@ -9,7 +9,7 @@
 // "nicer" (float phase, interpolation, band-limiting) would destroy the sound.
 //
 // Used by:
-//   - firmwares/mod2-byte/mod2-byte.ino
+//   - firmwares/hagiwo-mod2/mod2-byte/mod2-byte.ino
 //   - rack-plugins/src/mod2-byte.cpp
 //
 // Pure C++: include only sc_math.h / sc_dsp.h. NO Arduino.h, rack.hpp, Pico SDK.
@@ -18,9 +18,9 @@
 // License:
 // Derived from the GRAINS `byte` firmware (github.com/eclab/grains) under the
 // Apache License 2.0, Copyright 2024 Sean Luke. The upstream notice lives at
-// firmwares/mod2-byte/LICENSE.md and Apache 2.0 requires it to ship with any
-// copy of this header — the cores next to it come under other terms, so don't
-// fold this one into them.
+// firmwares/hagiwo-mod2/mod2-byte/LICENSE.md and Apache 2.0 requires it to ship
+// with any copy of this header — the cores next to it come under other terms,
+// so don't fold this one into them.
 
 #include "sc_math.h"
 

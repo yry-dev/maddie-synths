@@ -76,10 +76,6 @@ constexpr int   PWM_WRAP_IRQ    = 4095;            // ≈36.6 kHz ISR rate
 constexpr float FULL_SCALE      = 1023.0f;         // 10-bit PWM top
 constexpr float MID_LEVEL       = FULL_SCALE / 2.0f;
 
-/* base tuning range (front-panel pot A1) */
-constexpr float TUNE_MIN_HZ     = 320.0f;          // 0 % of the pot
-constexpr float TUNE_RANGE_HZ   =  90.0f;          // span 320 → 410 Hz
-
 /* frequency-calibration factor (edit here after measuring) */
 const float     TUNE_CAL        = 0.992f;          // 1.000 = no correction
 
@@ -87,7 +83,7 @@ const float     TUNE_CAL        = 0.992f;          // 1.000 = no correction
 uint sliceAudio;  // PWM slice for audio out
 uint sliceIRQ;    // PWM slice that triggers the ISR
 
-float sampleRate  = 0.0f;  // ≈36.6 kHz, set in setup()
+float samplePeriod = 0.0f;  // seconds, set once in setup()
 
 /* -------------------- shared DSP core --------------------------------- */
 sc::VcoCore core;
@@ -109,7 +105,7 @@ void __isr onPwmWrap()
   core.fmAmount  = g_vcoFm;
 
   /* Render one sample (-1..+1) from the shared core. */
-  const float s = core.process(1.0f / sampleRate);
+  const float s = core.process(samplePeriod);
 
   /* Write the sample to the active audio backend (PWM here). Swapping this one
      line to mod2::dacWrite(0, s) is all a firmware needs to migrate to the DAC. */
@@ -130,11 +126,12 @@ void setup()
   pinMode(A2, INPUT);                             // POT3 + 1 V/Oct CV
   pinMode(mod2::BUTTON_PIN, INPUT_PULLUP);        // octave shift button
 
+  /* --- sample period from hardware constants. It comes first because the
+     interrupt reads it as soon as the PWM starts. ---------------------- */
+  samplePeriod = 1.0f / (SYS_CLK / (PWM_WRAP_IRQ + 1));
+
   /* --- audio PWM + ~36.6 kHz wrap-IRQ setup (shared) ---------------- */
   mod2::initAudioPwm(sliceAudio, sliceIRQ, onPwmWrap);
-
-  /* --- compute sample rate from hardware constants ------------------- */
-  sampleRate = SYS_CLK / (PWM_WRAP_IRQ + 1);
 }
 
 /* =======================================================================
@@ -145,9 +142,8 @@ void loop()
   /* --- A0 : wave select (thresholds match VcoCore::vcoWaveSelect) ---- */
   const uint8_t wave = sc::vcoWaveSelect(analogRead(A0) / 1023.0f);
 
-  /* --- A1 : base frequency 320–410 Hz -------------------------------- */
-  const float baseFreq =
-      TUNE_MIN_HZ + TUNE_RANGE_HZ * analogRead(A1) / 1023.0f;
+  /* --- A1 : base frequency 320–410 Hz (sc::vcoBaseFreq) -------------- */
+  const float baseFreq = sc::vcoBaseFreq(analogRead(A1) / 1023.0f);
 
   /* --- A2 : POT3 + CV. The hardware inverts this path, so invert the
      reading back: clockwise (and a higher CV) gives a higher pot3.
@@ -163,7 +159,7 @@ void loop()
   static uint8_t octShift = 0;
   const int btn = digitalRead(mod2::BUTTON_PIN);
   if (lastBtn == HIGH && btn == LOW)
-    octShift = (octShift + 1) & 3;
+    octShift = sc::vcoNextOctave(octShift);
   lastBtn = btn;
 
   /* --- final values → volatile shadows for the ISR ------------------ */

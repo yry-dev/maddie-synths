@@ -122,7 +122,7 @@ void strike(float accent) {
 		controls[CURVE_CONTROL]);
 
 	// Accent: IN2 high lowers the level by 50%, like the hardware.
-	const float reduceLevel = accent > 1.f ? 0.5f : 1.f;
+	const float reduceLevel = sc::drumAccentGain(sc::drumAccentHigh(accent));
 	core.strike(reduceLevel);
 }
 

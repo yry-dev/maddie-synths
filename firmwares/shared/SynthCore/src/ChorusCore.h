@@ -3,7 +3,7 @@
 // Chorus — Juno-style chorus + string-machine ensemble core.
 //
 // Used by:
-//   - firmwares/mod2-chorus/mod2-chorus.ino
+//   - firmwares/hagiwo-mod2/mod2-chorus/mod2-chorus.ino
 //   - rack-plugins/src/mod2-chorus.cpp
 //
 // Classic modulated short-delay thickening, mono-in mono-out (the Juno's

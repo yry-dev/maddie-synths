@@ -3,8 +3,9 @@
 // Dual attack-decay envelope voice — shared core of the DualADEnv module.
 //
 // Used by:
-//   - firmwares/mod1-dual-ad-env/mod1-dual-ad-env.ino
-//   - rack-plugins/src/DualADEnv.cpp
+//   - firmwares/hagiwo-mod1/mod1-dual-ad-env/mod1-dual-ad-env.ino
+//   - rack-plugins/src/mod1-dual-ad-env.cpp
+//   - web/modules/mod1-dual-ad-env.cpp  (per sample, dt from sample rate)
 //
 // The original firmware used two 1024-entry PROGMEM tables (kEnvelopeCurve and
 // kEnvelopePotAdjust from Mod1EnvelopeData). These are replaced here with
@@ -33,7 +34,7 @@
 // License:
 // MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
 // Yeary — see LICENSE.md in this library. Derived from
-// firmwares/mod1-dual-ad-env/mod1-dual-ad-env.ino, itself
+// firmwares/hagiwo-mod1/mod1-dual-ad-env/mod1-dual-ad-env.ino, itself
 // forked from Robert Heel's MIT-licensed hgw-mod1-firmwares
 // (github.com/rob-scape/hgw-mod1-firmwares) — MIT to MIT, so both notices
 // above travel with this header.

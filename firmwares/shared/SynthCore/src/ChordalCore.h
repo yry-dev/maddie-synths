@@ -4,8 +4,9 @@
 // between a sine and a square / saw / triangle of the same pitch.
 //
 // Used by:
-//   - firmwares/mod2-chordal/mod2-chordal.ino  (ISR-driven, ~36.6 kHz, RP2350)
-//   - rack-plugins/src/mod2-chordal.cpp        (host sample rate)
+//   - firmwares/hagiwo-mod2/mod2-chordal/mod2-chordal.ino  (ISR-driven, ~36.6 kHz, RP2350)
+//   - rack-plugins/src/mod2-chordal.cpp                    (host sample rate)
+//   - web/modules/mod2-chordal.cpp                         (per sample, dt from sample rate)
 //
 // The engine holds four note slots. Slot 0 is the fundamental; slots 1..3 are
 // the chord tones, tuned by the semitone offsets in the chord table and pushed
@@ -28,9 +29,9 @@
 // License:
 // Derived from the GRAINS `chordal` firmware (github.com/eclab/grains) under
 // the Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives
-// at firmwares/mod2-chordal/LICENSE.md and Apache 2.0 requires it to ship with
-// any copy of this header — the cores next to it come under other terms, so
-// don't fold this one into them.
+// at firmwares/hagiwo-mod2/mod2-chordal/LICENSE.md and Apache 2.0 requires it
+// to ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 #include "sc_math.h"
 

@@ -5,6 +5,7 @@
 // Used by:
 //   - firmwares/hagiwo-mod1/mod1-tap-tempo/mod1-tap-tempo.ino  (millis() taps -> digitalWrite outs)
 //   - rack-plugins/src/mod1-tap-tempo.cpp  (button/clock taps -> PulseGenerators)
+//   - web/modules/mod1-tap-tempo.cpp  (per sample, dt from sample rate)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK. float only,
 // header-only, no heap, AVR-friendly (~tiny RAM footprint).

@@ -3,7 +3,7 @@
 // FX Platform — multi-algorithm effects host (the "MOD2 FX" engine).
 //
 // Used by:
-//   - firmwares/mod2-fx/mod2-fx.ino
+//   - firmwares/hagiwo-mod2/mod2-fx/mod2-fx.ino
 //   - rack-plugins/src/mod2-fx.cpp
 //
 // One firmware, many effects: the MOD2 answer to an FX Aid / Pico DSP. This is

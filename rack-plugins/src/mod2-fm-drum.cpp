@@ -4,7 +4,7 @@
 /*
 	FMDrum — two-operator FM percussion voice.
 
-	Port of firmwares/mod2-fm-drum/mod2-fm-drum.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-fm-drum/mod2-fm-drum.ino (HAGIWO Mod2, RP2350).
 
 	Faithful to the Mod2 hardware: three pots multiplexed across two
 	button-selected modes (POT3 "mod index" is shared by both), matching the
@@ -41,7 +41,7 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-fm-drum/mod2-fm-drum.ino, HAGIWO's CC0 1.0 firmware;
+	Port of firmwares/hagiwo-mod2/mod2-fm-drum/mod2-fm-drum.ino, HAGIWO's CC0 1.0 firmware;
 	CC0 places no conditions on derivative works.
 */
 
@@ -127,15 +127,14 @@ struct FMDrum : Mod2Module {
 
 	// Sample knobs/CV/accent and start a new strike (firmware onTrigger() bake).
 	void strike() {
-		const float f0 = 30.f + 1170.f * knob1.a;                              // 30..1200 Hz (Pitch)
-		const float opRatio = 0.5f + 7.5f * knob2.a;                           // 0.5..8 (Op ratio)
-		const float modIndex = clamp(1.f + 9.f * params[KNOB3_PARAM].getValue()
-		                             + inputs[INDEX_CV_INPUT].getVoltage(), 1.f, 10.f);
-		const float decayRate = 0.5f + 9.5f * knob1.b;                         // 0.5..10 (Decay)
-		const float ratioEnv = knob2.b;                                        // 0..1 (Ratio env)
-		const float accentLevel = inputs[ACCENT_INPUT].getVoltage() > 1.f ? 0.5f : 1.f;
+		// The knob ranges live in the core. Mode 0 holds Pitch and Op ratio (knob*.a),
+		// Mode 1 holds Decay and Ratio env (knob*.b).
+		const sc::FmDrumParams p = sc::fmDrumMapParams(
+			knob1.a, knob2.a, params[KNOB3_PARAM].getValue(), knob1.b, knob2.b,
+			inputs[INDEX_CV_INPUT].getVoltage());
+		const float accentLevel = sc::drumAccentGain(sc::drumAccentHigh(inputs[ACCENT_INPUT].getVoltage()));
 
-		core.setParams(f0, opRatio, modIndex, decayRate, ratioEnv,
+		core.setParams(p.f0, p.opRatio, p.modIndex, p.decayRate, p.ratioEnv,
 		                sc::kFmDrumIndexEnv, accentLevel);
 		core.strike();
 	}

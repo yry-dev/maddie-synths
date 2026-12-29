@@ -3,7 +3,7 @@
 // Acid303 — generative 303-style bass voice + Turing-machine sequencer.
 //
 // Shared core of the Acid303 module. Ported from
-// firmwares/mod2-acid303/mod2-acid303.ino (HAGIWO Mod2, RP2350).
+// firmwares/hagiwo-mod2/mod2-acid303/mod2-acid303.ino (HAGIWO Mod2, RP2350).
 //
 // One struct holds BOTH halves of the firmware:
 //   - the sequencer (pattern generation, per-step probabilistic mutation, the
@@ -37,9 +37,10 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-acid303/mod2-acid303.ino, which is
-// based on MOD303 "ACIDWALK303" from the modulove MOD2 firmware collection
-// (github.com/modulove/MOD2, Firmware/mod303). See that folder's LICENSE.md.
+// library. Derived from firmwares/hagiwo-mod2/mod2-acid303/mod2-acid303.ino,
+// which is based on MOD303 "ACIDWALK303" from the modulove MOD2 firmware
+// collection (github.com/modulove/MOD2, Firmware/mod303). See that folder's
+// LICENSE.md.
 
 #include "sc_math.h"
 #include "sc_dsp.h"

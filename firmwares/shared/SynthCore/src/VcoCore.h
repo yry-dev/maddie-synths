@@ -11,8 +11,9 @@
 // PolyBLEP corrects the Square and Saw discontinuities. FM uses sinf for
 // both modulator and carrier (closed-form; no table required).
 //
-// vcoPot3() maps POT3 to a pitch offset or an FM depth, by wave; all three
-// targets call it.
+// The core file also holds the rules the three targets share: vcoPot3() maps
+// POT3 to a pitch offset or an FM depth, by wave; vcoBaseFreq() maps POT2 to the
+// base pitch; vcoNextOctave() steps the button's octave shift.
 //
 // Caller sets `freq`, `waveIndex`, `fmAmount`, then calls process(dt) once
 // per sample where dt is 1/sampleRate. Phase is internally normalised to
@@ -22,8 +23,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-vco/mod2-vco.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-vco/mod2-vco.ino,
+// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 
@@ -77,6 +78,20 @@ inline VcoPot3 vcoPot3(uint8_t waveIndex, float pot01) {
     return r;
 }
 
+// The tune pot (POT2) sets the base pitch: kVcoTuneMinHz at pot 0 up to
+// kVcoTuneMinHz + kVcoTuneRangeHz at pot 1 (a 0..1 control, clockwise = higher).
+constexpr float kVcoTuneMinHz   = 320.0f;
+constexpr float kVcoTuneRangeHz = 90.0f;
+
+inline float vcoBaseFreq(float tune01) {
+    return kVcoTuneMinHz + kVcoTuneRangeHz * tune01;
+}
+
+// The button steps the octave shift 0, +1, +2, +3 and then back to 0.
+inline uint8_t vcoNextOctave(uint8_t octShift) {
+    return (octShift + 1) & 3;
+}
+
 // PolyBLEP discontinuity residual. t and dt are both normalised (0..1 per
 // period). Matches the firmware's inline polyBLEP helper.
 inline float polyBLEP(float t, float dt) {
@@ -98,7 +113,7 @@ struct VcoCore {
     }
 
     // Render one sample and advance by dt seconds. Returns audio in -1..+1.
-    // Firmware: call with dt = 1.0f / sampleRate (computed once in setup).
+    // Firmware: call with dt = the sample period in seconds (computed once in setup).
     // VCV Rack: call with args.sampleTime.
     float process(float dt) {
         const float t  = phase;       // normalised phase 0..1

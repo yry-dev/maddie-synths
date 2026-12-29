@@ -3,8 +3,12 @@
 // TR-808-style clap percussion voice — shared core for the Clap module.
 //
 // Used by:
-//   firmwares/mod2-clap/mod2-clap.ino  (fills TABLE_SZ-sample buffer per strike)
-//   rack-plugins/src/Clap.cpp               (renders live, one sample per process call)
+//   firmwares/hagiwo-mod2/mod2-clap/mod2-clap.ino  (fills TABLE_SZ-sample buffer per strike)
+//   rack-plugins/src/mod2-clap.cpp                 (renders live, one sample per process call)
+//   web/modules/mod2-clap.cpp                      (the web module, compiled to wasm)
+//
+// clapMapParams() holds the knob ranges, so all three targets map the knobs the
+// same way. The accent rule (IN2) is in sc_dsp.h (drumAccentGain).
 //
 // Three noise bursts (0 ms, 15 ms, 30 ms from trigger): the first two are
 // 4 ms gates; the third launches an exponential tail whose length is set by
@@ -20,8 +24,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-clap/mod2-clap.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-clap/mod2-clap.ino,
+// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_dsp.h"
 
@@ -31,6 +35,29 @@ struct ClapFrame {
     float audio;  // -1..+1
     float env;    // 0..1  (LED brightness follows envelope)
 };
+
+// The values a strike takes from the three knobs and the frequency CV.
+struct ClapParams {
+    float decayMs;  // tail decay time constant, 20..200 ms
+    float fc;       // band-pass centre frequency, 50..8000 Hz
+    float q;        // band-pass Q, 0.5..4.0
+};
+
+// Map the controls to a strike. The caller passes the knobs as 0..1 with
+// clockwise = more, and the CV in volts.
+//   decay01 -> decayMs 20..200
+//   q01     -> q 0.5..4.0
+//   freq01  -> fc 50..8000 Hz, linear in Hz; the CV adds 0..5 V over the same
+//              full range, and the result is kept in 50..8000 Hz
+// The firmware passes 0 V for the CV, because its frequency pot and CV share
+// one pin. It inverts that reading first, because the hardware inverts the pot.
+inline ClapParams clapMapParams(float decay01, float q01, float freq01, float cvVolts) {
+    ClapParams p;
+    p.decayMs = 20.0f + 180.0f * decay01;
+    p.q       = 0.5f + 3.5f * q01;
+    p.fc      = clampNanHi(50.0f + 7950.0f * (freq01 + cvVolts / 5.0f), 50.0f, 8000.0f);
+    return p;
+}
 
 struct ClapCore {
     // ---- Firmware-matching constants ----------------------------------------

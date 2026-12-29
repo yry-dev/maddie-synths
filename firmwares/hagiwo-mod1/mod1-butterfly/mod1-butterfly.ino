@@ -147,8 +147,9 @@ void loop() {
   OCR2A = pwmZ; // F4 - D11
 
   // LED blink on D3
-  unsigned long blinkInterval = map(dt * 1000000, 50, 10000, 500, 50);  // microseconds to milliseconds
-  blinkInterval = constrain(blinkInterval, 50, 500);  // clamp to a sane range
+  // The core gives the period in ms as a float. ceilf keeps the whole-ms period
+  // that Arduino's integer map() gave here before.
+  const unsigned long blinkInterval = (unsigned long)ceilf(sc::lorenzBlinkMs(dt));
 
   unsigned long now = millis();
   if (now - lastBlinkTime > blinkInterval) {

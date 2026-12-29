@@ -3,7 +3,7 @@
 // Comb — tuned feedforward / feedback comb filter core.
 //
 // Used by:
-//   - firmwares/mod2-comb/mod2-comb.ino
+//   - firmwares/hagiwo-mod2/mod2-comb/mod2-comb.ino
 //   - rack-plugins/src/mod2-comb.cpp
 //
 // A single, precise, performable comb filter — the simplest way to make any

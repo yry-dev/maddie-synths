@@ -149,14 +149,13 @@ void setMode(bool m) {
 // Sample the knobs, the CV and the accent, and start a new strike (the Rack
 // module's strike(), the firmware's onTrigger()).
 void strike(float cv, float accent) {
-	const float f0 = 30.f + 1170.f * knob1.a;     // 30..1200 Hz (Pitch)
-	const float opRatio = 0.5f + 7.5f * knob2.a;  // 0.5..8 (Op ratio)
-	const float modIndex = wm::clamp(1.f + 9.f * controls[KNOB3_CONTROL] + cv, 1.f, 10.f);
-	const float decayRate = 0.5f + 9.5f * knob1.b;  // 0.5..10 (Decay)
-	const float ratioEnv = knob2.b;                 // 0..1 (Ratio env)
-	const float accentLevel = accent > 1.f ? 0.5f : 1.f;
+	// The knob ranges live in the core. Mode 0 holds Pitch and Op ratio (knob*.a),
+	// Mode 1 holds Decay and Ratio env (knob*.b).
+	const sc::FmDrumParams p = sc::fmDrumMapParams(
+		knob1.a, knob2.a, controls[KNOB3_CONTROL], knob1.b, knob2.b, cv);
+	const float accentLevel = sc::drumAccentGain(sc::drumAccentHigh(accent));
 
-	core.setParams(f0, opRatio, modIndex, decayRate, ratioEnv, sc::kFmDrumIndexEnv, accentLevel);
+	core.setParams(p.f0, p.opRatio, p.modIndex, p.decayRate, p.ratioEnv, sc::kFmDrumIndexEnv, accentLevel);
 	core.strike();
 }
 

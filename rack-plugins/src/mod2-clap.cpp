@@ -4,7 +4,7 @@
 /*
 	Clap — TR-808-style hand-clap percussion voice.
 
-	Port of firmwares/mod2-clap/mod2-clap.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-clap/mod2-clap.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Clap firmware:
@@ -30,7 +30,7 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-clap/mod2-clap.ino, HAGIWO's CC0 1.0 firmware;
+	Port of firmwares/hagiwo-mod2/mod2-clap/mod2-clap.ino, HAGIWO's CC0 1.0 firmware;
 	CC0 places no conditions on derivative works.
 */
 
@@ -83,22 +83,18 @@ struct Clap : Mod2Module {
 
 	// Sample knobs/CV and fire a new strike (mirrors firmware onTrigger logic).
 	void strike() {
-		// POT2 A1: decay 20–200 ms
-		const float decayMs = 20.f + 180.f * params[DECAY_PARAM].getValue();
-		// POT1 A0: Q 0.5–4.0
-		const float q = 0.5f + 3.5f * params[TONE_PARAM].getValue();
-		// POT3 A2 (+ CV): BPF centre 50–8000 Hz.
-		// Knob is non-inverted (CCW=50 Hz, CW=8 kHz) — more intuitive than the
-		// hardware's inverted wiring.  CV (0–5 V) modulates additively over the
-		// same full range.
-		const float freqKnob = params[FREQ_PARAM].getValue();
-		const float freqCV   = inputs[CV_INPUT].getNormalVoltage(0.f) / 5.f;
-		const float fc = clamp(50.f + 7950.f * (freqKnob + freqCV), 50.f, 8000.f);
+		// The knob ranges live in the core (decay 20–200 ms, Q 0.5–4.0, BPF
+		// centre 50–8000 Hz). The Freq knob is non-inverted (CCW=50 Hz, CW=8 kHz),
+		// more intuitive than the hardware's inverted wiring. CV (0–5 V)
+		// modulates additively over the same full range.
+		const sc::ClapParams p = sc::clapMapParams(
+			params[DECAY_PARAM].getValue(), params[TONE_PARAM].getValue(),
+			params[FREQ_PARAM].getValue(), inputs[CV_INPUT].getNormalVoltage(0.f));
 
 		// IN2 accent: >1 V → −6 dB (0.5×)
-		vol = inputs[IN2_INPUT].getVoltage() > 1.f ? 0.5f : 1.f;
+		vol = sc::drumAccentGain(sc::drumAccentHigh(inputs[IN2_INPUT].getVoltage()));
 
-		core.strike(decayMs, fc, q, sampleRate);
+		core.strike(p.decayMs, p.fc, p.q, sampleRate);
 	}
 
 	void onReset() override {

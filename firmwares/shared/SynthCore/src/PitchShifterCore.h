@@ -3,7 +3,7 @@
 // Pitch Shifter — classic delay-line "harmonizer" pitch shift core.
 //
 // Used by:
-//   - firmwares/mod2-pitch-shifter/mod2-pitch-shifter.ino
+//   - firmwares/hagiwo-mod2/mod2-pitch-shifter/mod2-pitch-shifter.ino
 //   - rack-plugins/src/mod2-pitch-shifter.cpp
 //
 // Real-time pitch shift of a mono input with no heap and no FFT: the standard

@@ -26,6 +26,13 @@ inline float clampf(float x, float lo, float hi) {
   return x < lo ? lo : (x > hi ? hi : x);
 }
 
+// Like clampf, but a NaN gives hi. Rack's clamp() (and wm::clamp in
+// web/modules/web_module.h) do the same. Use it for a value that includes a CV,
+// so a NaN on a jack cannot reach a core.
+inline float clampNanHi(float x, float lo, float hi) {
+  return fmaxf(fminf(x, hi), lo);
+}
+
 // Linear interpolation: returns a at t=0, b at t=1 (t is not clamped).
 inline float lerpf(float a, float b, float t) {
   return a + (b - a) * t;

@@ -3,7 +3,7 @@
 // Freeze — buffer capture & seamless loop core.
 //
 // Used by:
-//   - firmwares/mod2-freeze/mod2-freeze.ino
+//   - firmwares/hagiwo-mod2/mod2-freeze/mod2-freeze.ino
 //   - rack-plugins/src/mod2-freeze.cpp
 //
 // The simplest "deep" effect: an always-recording circular buffer captures the

@@ -3,7 +3,7 @@
 // Bitcrusher — bit-depth & sample-rate reduction core.
 //
 // Used by:
-//   - firmwares/mod2-bitcrusher/mod2-bitcrusher.ino
+//   - firmwares/hagiwo-mod2/mod2-bitcrusher/mod2-bitcrusher.ino
 //   - rack-plugins/src/mod2-bitcrusher.cpp
 //
 // Classic digital degradation: a phase-accumulator sample-and-hold reduces the

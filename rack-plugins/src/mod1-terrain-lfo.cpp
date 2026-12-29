@@ -24,9 +24,11 @@
 	On the Nano the engine advanced once per Arduino loop iteration. The terrain
 	read-speed is purely time-driven (loop-rate independent), but the 0.9/0.1
 	output smoothing and the SloMo trigger odds are *per-iteration* quantities, so
-	we emulate the loop at LOOP_HZ and run whole loop iterations (accumulating
-	fractional ones), rather than sub-dividing a single iteration as the Lorenz
-	port can. dt is fixed at 1/LOOP_HZ for stability and sample-rate independence.
+	the loop emulation lives in the core (sc::TerrainLfoCore::process). It runs
+	whole loop iterations at kTerrainLoopHz and accumulates the fractional ones,
+	rather than sub-dividing a single iteration as the Lorenz port can. Its dt is
+	fixed at 1/kTerrainLoopHz for stability and sample-rate independence. onReset()
+	clears the accumulator too, through core.reset().
 
 	License:
 	MIT License, Copyright (c) 2025 Robert Heel, Copyright (c) 2026 Madelyn
@@ -36,11 +38,6 @@
 	https://github.com/rob-scape/hgw-mod1-firmwares/; MIT requires the
 	copyright and permission notice to travel with every copy.
 */
-
-// Emulated Arduino loop rate. The Nano loop (3 analogReads + pow + 3 table reads)
-// runs at roughly this rate; it sets the output smoothing cutoff and the SloMo
-// event rate (the read speed itself is independent of it).
-static const float LOOP_HZ = 1000.f;
 
 struct TerrainLFO : Module {
 	enum ParamId {
@@ -68,8 +65,7 @@ struct TerrainLFO : Module {
 	// Terrain state lives in the shared core (same engine as the firmware).
 	sc::TerrainLfoCore core;
 
-	// Fractional loop-iteration accumulator and generate-LED timer.
-	float loopAccum = 0.f;
+	// Generate-LED timer.
 	float blinkRemaining = 0.f;
 
 	dsp::SchmittTrigger genTrigger;
@@ -113,14 +109,9 @@ struct TerrainLFO : Module {
 		// F1: speed CV, 0..5V -> 0..1 Hz offset (same as the firmware's ADC map).
 		const float cvHz = clamp(inputs[F1_INPUT].getVoltage(), 0.f, 5.f) / 5.f;
 
-		// Emulate whole loop iterations at LOOP_HZ, accumulating fractional ones.
-		loopAccum += LOOP_HZ * args.sampleTime;
-		int iters = (int) loopAccum;
-		loopAccum -= (float) iters;
-		iters = clamp(iters, 0, 64);
-		const float fwDt = 1.f / LOOP_HZ;
-		for (int i = 0; i < iters; i++)
-			core.step(fwDt, tp.baseHz, cvHz, tp.intensity);
+		// The core runs whole loop iterations at its emulated loop rate and keeps
+		// the fraction itself.
+		core.process(args.sampleTime, tp.baseHz, cvHz, tp.intensity);
 
 		// The terrains are unipolar (0..1) -> 0..10V, same source range as the
 		// firmware's 0..255 PWM outputs.

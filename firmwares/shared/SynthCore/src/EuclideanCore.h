@@ -4,8 +4,9 @@
 // and the VCV Rack Euclidean module.
 //
 // Used by:
-//   - firmwares/mod1-euclidean/mod1-euclidean.ino  (one step per clock edge)
-//   - rack-plugins/src/Euclidean.cpp                     (audio-rate process loop)
+//   - firmwares/hagiwo-mod1/mod1-euclidean/mod1-euclidean.ino  (one step per clock edge)
+//   - rack-plugins/src/mod1-euclidean.cpp                      (audio-rate process loop)
+//   - web/modules/mod1-euclidean.cpp                           (per sample, one step per clock edge)
 //
 // Algorithm: on-the-fly Bjorklund/Bresenham. No lookup tables, no heap,
 // O(1) per step query. Verified to match the PROGMEM tables
@@ -17,8 +18,9 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod1-euclidean/mod1-euclidean.ino, HAGIWO's
-// CC0 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from
+// firmwares/hagiwo-mod1/mod1-euclidean/mod1-euclidean.ino, HAGIWO's CC0 1.0
+// firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 

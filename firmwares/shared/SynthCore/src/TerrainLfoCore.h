@@ -3,8 +3,12 @@
 // Terrain LFO voice — the shared core of the TerrainLFO module.
 //
 // Used by:
-//   - firmwares/hagiwo-mod1/mod1-terrain-lfo/mod1-terrain-lfo.ino  (one loop iteration / step)
-//   - rack-plugins/src/mod1-terrain-lfo.cpp  (LOOP_HZ-emulated steps)
+//   - firmwares/hagiwo-mod1/mod1-terrain-lfo/mod1-terrain-lfo.ino  (one step() per loop)
+//   - rack-plugins/src/mod1-terrain-lfo.cpp                        (process() once per sample)
+//   - web/modules/mod1-terrain-lfo.cpp                             (the web module, compiled to wasm)
+//
+// The core also holds the loop emulation: process() runs whole firmware loop
+// iterations at kTerrainLoopHz for each audio sample.
 //
 // Procedurally generated triple-wavetable LFO. On regenerate(), three independent
 // "terrain" wavetables are built from a handful of random knots (seamless loop,
@@ -32,6 +36,10 @@ namespace sc {
 static const int kTerrainTableSize = 256;
 // Upper bound on knots-per-waveform (firmware maps POT3 to 3..12).
 static const int kTerrainMaxKnots = 16;
+// Emulated Arduino loop rate. The Nano loop (3 analogReads + pow + 3 table reads)
+// runs at roughly this rate; it sets the output smoothing cutoff and the SloMo
+// event rate (the read speed itself is independent of it).
+static const float kTerrainLoopHz = 1000.0f;
 
 // Parameters mapped from the three panel pots. baseHz/intensity drive every
 // step(); knots is only consumed by regenerate().
@@ -95,13 +103,15 @@ struct TerrainLfoCore {
   float out[3];                          // smoothed output, 0..1
   TerrainSlowMo slow[3];
   TerrainRng rng;
+  float loopAccum;                       // fractional loop iterations left over (process())
 
   TerrainLfoCore() { reset(); }
 
   // Restore the firmware's power-on state: phases at 0, outputs at mid-scale,
-  // no active SloMo. Leaves the generated terrains intact (call regenerate() to
-  // build new ones).
+  // no active SloMo, no loop iterations left over. Leaves the generated terrains
+  // intact (call regenerate() to build new ones).
   void reset() {
+    loopAccum = 0.0f;
     for (int c = 0; c < 3; ++c) {
       phase[c] = 0.0f;
       out[c] = 0.5f; // firmware seeded lastPwm at mid (128/255)
@@ -195,8 +205,8 @@ struct TerrainLfoCore {
   // `intensity` (0..1) the per-iteration SloMo trigger probability. Updates
   // out[0..2] (smoothed, 0..1). The 0.9/0.1 smoothing and the SloMo trigger odds
   // are per-iteration quantities — the firmware ran them once per loop, so this
-  // must be stepped at the loop rate (see TerrainLFO.cpp's LOOP_HZ), not per
-  // audio sample.
+  // must be stepped at the loop rate (kTerrainLoopHz), not per audio sample. The
+  // firmware calls step() once per loop. Rack and the web module call process().
   void step(float dt, float baseHz, float cvHz, float intensity) {
     float tableHz = baseHz + cvHz;
     if (tableHz < 0.0f) tableHz = 0.0f;
@@ -230,6 +240,21 @@ struct TerrainLfoCore {
       float v = readTerrain(c);
       out[c] = out[c] * 0.9f + v * 0.1f; // one-pole anti-zipper smoothing
     }
+  }
+
+  // Advance by `dt` seconds of audio time (one audio sample). Runs whole loop
+  // iterations at kTerrainLoopHz and keeps the fraction in loopAccum, so the
+  // smoothing and the SloMo odds match the firmware at any sample rate. At most
+  // 64 iterations run per call, so a huge dt cannot stall the caller. Rack and
+  // the web module call this once per sample; the firmware calls step().
+  void process(float dt, float baseHz, float cvHz, float intensity) {
+    loopAccum += kTerrainLoopHz * dt;
+    int iters = (int) loopAccum;
+    loopAccum -= (float) iters;
+    if (iters < 0) iters = 0;
+    if (iters > 64) iters = 64;
+    for (int i = 0; i < iters; i++)
+      step(1.0f / kTerrainLoopHz, baseHz, cvHz, intensity);
   }
 };
 

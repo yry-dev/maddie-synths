@@ -179,6 +179,22 @@ struct DelayLine {
   }
 };
 
+// --------------------------------------------------
+// Drum accent (IN2), shared by kick, clap, hihat and fm-drum. A level above
+// the threshold is "high", and a high accent cuts the output by 6 dB. The
+// firmwares read IN2 as a digital pin, so they call only drumAccentGain.
+// --------------------------------------------------
+constexpr float kDrumAccentThresholdV = 1.0f;
+constexpr float kDrumAccentGain = 0.5f;  // -6 dB
+
+inline bool drumAccentHigh(float volts) {
+  return volts > kDrumAccentThresholdV;
+}
+
+inline float drumAccentGain(bool high) {
+  return high ? kDrumAccentGain : 1.0f;
+}
+
 // One-pole low-pass coefficient for cutoff `fc` (Hz) at timestep `dt`:
 // y += (x - y) * onePoleCoef(fc, dt). Cheap and stable for fc*dt << 1.
 inline float onePoleCoef(float fc, float dt) {

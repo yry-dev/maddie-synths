@@ -3,8 +3,12 @@
 // Claves percussion voice — the shared core of the Claves module.
 //
 // Used by:
-//   - firmwares/mod2-claves/mod2-claves.ino  (renders TABLE_SZ samples per strike)
-//   - rack-plugins/src/Claves.cpp                  (renders live, one sample per process)
+//   - firmwares/hagiwo-mod2/mod2-claves/mod2-claves.ino  (renders TABLE_SZ samples per strike)
+//   - rack-plugins/src/mod2-claves.cpp                   (renders live, one sample per process)
+//   - web/modules/mod2-claves.cpp                        (the web module, compiled to wasm)
+//
+// clavesMapParams() holds the knob ranges, so all three targets map the knobs
+// the same way.
 //
 // A strike is a fixed-length window (kStrikeDuration seconds) of a sine<->triangle
 // morph multiplied by an exponential-decay envelope, with a raised-cosine fade
@@ -15,8 +19,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-claves/mod2-claves.ino, HAGIWO's CC0
-// 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-claves/mod2-claves.ino,
+// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 
@@ -48,6 +52,30 @@ struct ClavesFrame {
   float audio;
   float env;
 };
+
+// The values a strike takes from the three knobs and the pitch CV.
+struct ClavesParams {
+  float decayRate;  // envelope decay, 1..10
+  float waveMorph;  // 0 = sine, 1 = triangle
+  float freq;       // oscillator frequency (Hz), 1..1500
+};
+
+// Map the controls to a strike. The caller passes the knobs as 0..1 with
+// clockwise = more, and the pitch CV in volts.
+//   decay01 -> decayRate 1..10
+//   wave01  -> waveMorph 0..1
+//   pitch01 -> 0..5 "volts" of pitch; the CV adds 1 V/oct on top, and
+//              freq = 50 Hz * 2^level, kept in 1..1500 Hz
+// The firmware passes 0 V for the CV, because its pitch pot and CV share one
+// pin. It inverts that reading first, because the hardware inverts the pot.
+inline ClavesParams clavesMapParams(float decay01, float wave01, float pitch01, float cvVolts) {
+  ClavesParams p;
+  p.decayRate = 1.0f + 9.0f * decay01;
+  p.waveMorph = wave01;
+  const float level = pitch01 * 5.0f + cvVolts;
+  p.freq = clampNanHi(50.0f * powf(2.0f, level), 1.0f, 1500.0f);
+  return p;
+}
 
 struct ClavesCore {
   bool playing = false;

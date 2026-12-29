@@ -3,7 +3,7 @@
 // Delay FX — clean/dirty mono digital delay core.
 //
 // Used by:
-//   - firmwares/mod2-delay/mod2-delay.ino
+//   - firmwares/hagiwo-mod2/mod2-delay/mod2-delay.ino
 //   - rack-plugins/src/mod2-delay.cpp
 //
 // Bread-and-butter delay over sc::DelayLine (caller-provided int16 buffer).

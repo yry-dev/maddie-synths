@@ -25,6 +25,7 @@ set -l repo_root (cd (dirname (status -f)); pwd)/..
 set -l vcv "$repo_root/rack-plugins"
 set -l core_dir "$repo_root/firmwares/shared/SynthCore/src"
 set -l fw_dir "$repo_root/firmwares"
+set -lx PYTHONDONTWRITEBYTECODE 1  # keep python3 from leaving scripts/__pycache__/ behind
 set -l fails 0
 set -l skips 0
 
