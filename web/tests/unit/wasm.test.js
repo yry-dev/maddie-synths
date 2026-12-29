@@ -2594,9 +2594,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fm-drum'))('mod2-fm-drum beh
   const MODE_SETTING = 0
   // kFmDrumNoteLen (FmDrumCore.h).
   const NOTE_LEN = f(0.3)
-  // The Rack module's kept values at reset: knob 1 (pitch, decay) and knob 2
-  // (op ratio, ratio env).
-  const KEPT = { a1: 0.15, b1: 0.5, a2: 0.2, b2: 0 }
+  // The Rack module's kept values at reset: knob 1 (pitch, decay), knob 2
+  // (op ratio, ratio env) and knob 3 (the index in Mode 0 and in Mode 1).
+  const KEPT = { a1: 0.15, b1: 0.5, a2: 0.2, b2: 0, a3: 0.3, b3: 0.3 }
 
   // Set a control and run one block, so the glue sees it.
   function turn(engine, index, value) {
@@ -2612,24 +2612,28 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fm-drum'))('mod2-fm-drum beh
     engine.process()
   }
 
-  // Bring the four kept values to `kept` the way a reader does on the page:
+  // Bring the six kept values to `kept` the way a reader does on the page:
   // turn each knob through the value it keeps, then to the new value, in
-  // both modes. Ends in Mode 0 with the knobs on a1 and a2.
+  // both modes. Ends in Mode 0 with the knobs on a1, a2 and a3.
   function setKept(engine, kept) {
     turn(engine, KNOB1, kept.a1)
     turn(engine, KNOB2, kept.a2)
+    turn(engine, KNOB3, kept.a3)
     press(engine)
     turn(engine, KNOB1, KEPT.b1)
     turn(engine, KNOB1, kept.b1)
     turn(engine, KNOB2, KEPT.b2)
     turn(engine, KNOB2, kept.b2)
+    turn(engine, KNOB3, KEPT.b3)
+    turn(engine, KNOB3, kept.b3)
     press(engine)
     turn(engine, KNOB1, kept.a1)
     turn(engine, KNOB2, kept.a2)
+    turn(engine, KNOB3, kept.a3)
   }
 
   async function fmDrum({
-    kept = KEPT,
+    kept = {},
     index = 0.3,
     trig = ['clock'],
     accent = null,
@@ -2640,8 +2644,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fm-drum'))('mod2-fm-drum beh
   } = {}) {
     const { engine } = await load(desc, sampleRate)
     engine.setBpm(bpm)
-    engine.setControl(KNOB3, index)
-    setKept(engine, { ...KEPT, ...kept })
+    // `index` is the Mode 0 index, the one a strike in Mode 0 uses.
+    setKept(engine, { ...KEPT, a3: index, ...kept })
     if (trig) engine.setSource(IN1, trig[0], trig[1])
     if (accent) engine.setSource(IN2, accent[0], accent[1])
     if (cv) engine.setSource(CV, cv[0], cv[1])
@@ -2765,35 +2769,136 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fm-drum'))('mod2-fm-drum beh
     expect([engine.settings()[MODE_SETTING], engine.lights()[0]]).toEqual([1, 1])
   })
 
-  it('picks up a paged knob only when it reaches or crosses the kept value, so a mode change never jumps', async () => {
+  // A JS copy of the firmware's pickup: mod2::PickupParam and
+  // mod2::checkPickup (Mod2Common), with PICKUP_THRESHOLD 0.05 from the
+  // sketch. Math.fround makes each sum and test the same as in float32.
+  const PICKUP_THRESHOLD = f(0.05)
+  function checkPickup(p, knob) {
+    if (!p.active) return true
+    const below = f(p.target - PICKUP_THRESHOLD)
+    const above = f(p.target + PICKUP_THRESHOLD)
+    const fromBelow = p.last < below && knob >= below
+    const fromAbove = p.last > above && knob <= above
+    if (fromBelow || fromAbove || Math.abs(f(knob - p.target)) < PICKUP_THRESHOLD) {
+      p.active = false
+      return true
+    }
+    p.last = knob
+    return false
+  }
+
+  // The six kept values of the firmware (three knobs, two modes), each with
+  // its own pickup, run once per block as the glue runs them. block() takes
+  // the three knob positions and whether the button went down in that block.
+  function pickupModel() {
+    const kept = [KEPT.a1, KEPT.b1, KEPT.a2, KEPT.b2, KEPT.a3, KEPT.b3].map((v) => ({
+      value: f(v),
+      target: 0,
+      active: false,
+      last: 0,
+    }))
+    const model = { mode: 0, holds: 0, takeovers: 0 }
+    model.value = (knob, mode = model.mode) => kept[2 * knob + mode].value
+    model.block = (knobs, pressed) => {
+      if (pressed) {
+        model.mode ^= 1
+        for (let k = 0; k < 3; k++) {
+          const p = kept[2 * k + model.mode]
+          p.target = p.value
+          p.active = true
+        }
+      }
+      knobs.forEach((knob, k) => {
+        const p = kept[2 * k + model.mode]
+        const waited = p.active
+        if (checkPickup(p, knob)) {
+          p.value = knob
+          if (waited) model.takeovers++
+        } else model.holds++
+      })
+    }
+    return model
+  }
+
+  // A small seeded generator (mulberry32), so a failure repeats.
+  function seeded(seed) {
+    let a = seed >>> 0
+    return () => {
+      a = (a + 0x6d2b79f5) >>> 0
+      let t = a
+      t = Math.imul(t ^ (t >>> 15), t | 1)
+      t ^= t + Math.imul(t ^ (t >>> 7), t | 61)
+      return ((t ^ (t >>> 14)) >>> 0) / 4294967296
+    }
+  }
+
+  it('takes over a paged knob within 0.05 of its kept value, and holds it outside that window', async () => {
+    const { engine } = await fmDrum({ trig: ['trigger'], seconds: 0.01 })
+    const before = strike(engine)
+    // Mode 1 keeps decay 0.5, so the window is 0.45..0.55. Knob 1 moves up
+    // from 0.15. At 0.3 and 0.44 it is below the window: the decay stays.
+    press(engine)
+    turn(engine, KNOB1, 0.3)
+    turn(engine, KNOB1, 0.44)
+    expect(worstDiff(strike(engine), before)).toBe(0)
+    // 0.46 is 0.04 from 0.5, inside the window, so the knob takes over.
+    turn(engine, KNOB1, 0.46)
+    const fresh = await fmDrum({ kept: { b1: 0.46 }, trig: ['trigger'], seconds: 0.01 })
+    expect(worstDiff(strike(engine), strike(fresh.engine))).toBe(0)
+  })
+
+  it('takes over on the first read after a mode change if the knob moved past the kept value since that value last took over', async () => {
     const { engine } = await fmDrum({ trig: ['trigger'], seconds: 0.01 })
     const pitch15 = strike(engine)
-    // Mode 1 keeps decay 0.5. Knob 1 moves from 0.15 to 0.3 and 0.4: it
-    // neither reaches nor crosses 0.5, so it changes nothing.
+    // Mode 1 keeps decay 0.5. Knob 1 moves from 0.15 to 0.3 and 0.4, below
+    // the window, so it changes nothing.
     press(engine)
     turn(engine, KNOB1, 0.3)
     turn(engine, KNOB1, 0.4)
-    // Back to Mode 0, which keeps pitch 0.15. The knob at 0.4 moves to 0.3:
-    // still above 0.15, so the strike sounds the same as before.
+    expect(worstDiff(strike(engine), pitch15)).toBe(0)
+    // Back to Mode 0, which keeps pitch 0.15. The last reading for the pitch
+    // is still the start value 0: in fmDrum() its pickup took over on its
+    // first read, so no reading was kept. From 0 to 0.4 crosses the window
+    // (0.1..0.2), so the knob takes over at once and 0.3 sets the pitch.
     press(engine)
     turn(engine, KNOB1, 0.3)
-    expect(worstDiff(strike(engine), pitch15)).toBe(0)
-    // A jump from 0.3 to 0.05 crosses 0.15, so the knob takes over; then
-    // 0.6 raises the pitch.
-    turn(engine, KNOB1, 0.05)
-    turn(engine, KNOB1, 0.6)
-    const pitch60 = strike(engine)
-    expect(risingZeroCrossings(pitch60)).toBeGreaterThan(2 * risingZeroCrossings(pitch15))
-    // The decay kept 0.5 the whole time: the same as a fresh module at those
-    // values.
-    const fresh = await fmDrum({ kept: { a1: 0.6 }, trig: ['trigger'], seconds: 0.01 })
-    expect(worstDiff(strike(fresh.engine), pitch60)).toBe(0)
+    const fresh = await fmDrum({ kept: { a1: 0.3 }, trig: ['trigger'], seconds: 0.01 })
+    expect(worstDiff(strike(engine), strike(fresh.engine))).toBe(0)
+  })
+
+  it('holds a knob that jumps across the kept value with the mode change, if its last reading lies inside the window', async () => {
+    const { engine } = await fmDrum({ trig: ['trigger'], seconds: 0.01 })
+    // Mode 1 keeps decay 0.5. The knob at 0.15 waits (0.15 becomes the last
+    // reading for the decay); 0.5 takes over, and 0.17 sets the decay.
+    press(engine)
+    turn(engine, KNOB1, 0.5)
+    turn(engine, KNOB1, 0.17)
+    // In Mode 0 the knob takes over the pitch, and 0.9 sets it.
+    press(engine)
+    turn(engine, KNOB1, 0.9)
+    // The button and a jump to 0.1 land in one block. The window for the
+    // decay is 0.12..0.22, and the last reading, 0.15, is inside it. So
+    // neither edge test sees a crossing, and 0.1 is 0.07 from 0.17: the
+    // knob holds.
+    pressButton(engine, MODE)
+    engine.setControl(KNOB1, 0.1)
+    engine.process()
+    engine.process()
+    expect(engine.settings()[MODE_SETTING]).toBe(1)
+    const held = await fmDrum({ kept: { a1: 0.9, b1: 0.17 }, trig: ['trigger'], seconds: 0.01 })
+    expect(worstDiff(strike(engine), strike(held.engine))).toBe(0)
+    // Now the last reading is 0.1, below the window. A move to 0.3 crosses
+    // the near edge (0.12), so the knob takes over.
+    turn(engine, KNOB1, 0.3)
+    const taken = await fmDrum({ kept: { a1: 0.9, b1: 0.3 }, trig: ['trigger'], seconds: 0.01 })
+    expect(worstDiff(strike(engine), strike(taken.engine))).toBe(0)
   })
 
   it('takes over when a knob jumps from below the kept value to above it in one move', async () => {
     const { engine } = await fmDrum({ trig: ['trigger'], seconds: 0.01 })
     // Mode 1 keeps decay 0.5; knob 1 sits at 0.15, below it. One jump to
-    // 0.9, as Page Up or a fast drag makes, passes 0.5 between two reads.
+    // 0.9, as Page Up or a fast drag makes, crosses the near edge of the
+    // window (0.45) between two reads.
     press(engine)
     turn(engine, KNOB1, 0.9)
     const jumped = strike(engine)
@@ -2803,33 +2908,88 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fm-drum'))('mod2-fm-drum beh
     expect(worstDiff(jumped, strike(kept.engine))).toBeGreaterThan(0.5)
   })
 
-  it('does not see a crossing on the first block after Start, when Mode and knob 1 are set before it', async () => {
-    // Mode chosen before Start, or Stop then Start in Mode 1: the page sends
-    // knob 1 at 0.8 and Mode 1 before the first block. The kept decay (0.5)
-    // must stay, because the knob never moved past it.
+  it('takes over on the first block after Start if knob 1 lies above the kept value, because the last reading starts at 0', async () => {
+    // The page sends knob 1 at 0.8 and Mode 1 before the first block. The
+    // last reading for the decay starts at 0, as in the firmware, so 0.8
+    // crosses the window (0.45..0.55) and takes over.
     const { engine } = await load(desc)
     engine.setControl(KNOB1, 0.8)
     engine.setSetting(MODE_SETTING, 1)
     engine.setSource(IN1, 'trigger')
     engine.process()
     const out = strike(engine)
-    const fresh = await fmDrum({ trig: ['trigger'], seconds: 0.01 })
+    const fresh = await fmDrum({ kept: { b1: 0.8 }, trig: ['trigger'], seconds: 0.01 })
     expect(worstDiff(out, strike(fresh.engine))).toBe(0)
   })
 
-  it('takes over when a knob that sits exactly on the kept value jumps away', async () => {
-    // Mode 0 with knob 1 on 0.5, the same as the decay that Mode 1 keeps.
-    // The button press and a jump to 0.9 land in one block: the knob was on
-    // the kept value before the jump, so it takes over.
-    const { engine } = await fmDrum({ kept: { a1: 0.5 }, trig: ['trigger'], seconds: 0.01 })
-    pressButton(engine, MODE)
-    engine.setControl(KNOB1, 0.9)
-    engine.process()
-    engine.process()
-    expect(engine.settings()[MODE_SETTING]).toBe(1)
-    const out = strike(engine)
-    const fresh = await fmDrum({ kept: { a1: 0.5, b1: 0.9 }, trig: ['trigger'], seconds: 0.01 })
-    expect(worstDiff(out, strike(fresh.engine))).toBe(0)
+  it('keeps one index per mode, with a pickup after a mode change, and strikes with the index of the active mode', async () => {
+    const withIndex = async (index) => strike((await fmDrum({ index, trig: ['trigger'], seconds: 0.01 })).engine)
+    const { engine } = await fmDrum({ index: 0.2, kept: { b3: 0.9 }, trig: ['trigger'], seconds: 0.01 })
+    expect(worstDiff(strike(engine), await withIndex(0.2))).toBe(0)
+    // Mode 1 keeps index 0.9. Knob 3 at 0.2, then 0.5, stays below the
+    // window (0.85..0.95), so the strike uses 0.9.
+    press(engine)
+    expect(worstDiff(strike(engine), await withIndex(0.9))).toBe(0)
+    turn(engine, KNOB3, 0.5)
+    expect(worstDiff(strike(engine), await withIndex(0.9))).toBe(0)
+    // 0.95 takes over, and 0.1 sets the Mode 1 index.
+    turn(engine, KNOB3, 0.95)
+    turn(engine, KNOB3, 0.1)
+    expect(worstDiff(strike(engine), await withIndex(0.1))).toBe(0)
+    // Mode 0 still keeps 0.2. The knob at 0.1 is outside its window
+    // (0.15..0.25), so it holds.
+    press(engine)
+    expect(worstDiff(strike(engine), await withIndex(0.2))).toBe(0)
+    // Mode 1 still keeps 0.1, and the knob is on it.
+    press(engine)
+    expect(worstDiff(strike(engine), await withIndex(0.1))).toBe(0)
+  })
+
+  it('takes over on the same reads as a JS copy of mod2::checkPickup, for random knob moves and mode changes', async () => {
+    const strikeBlocks = Math.ceil((0.35 * SR) / BLOCK)
+    let [holds, takeovers] = [0, 0]
+    for (let seed = 1; seed <= 6; seed++) {
+      const random = seeded(seed)
+      const { engine } = await load(desc)
+      engine.setSource(IN1, 'trigger')
+      const model = pickupModel()
+      const knobs = [KEPT.a1, KEPT.a2, KEPT.a3].map(f)
+      let pressedLast = false
+      for (let segment = 0; segment < 8; segment++) {
+        for (let b = 0; b < 40; b++) {
+          // No press in two blocks in a row: the release must reach the wasm
+          // before the next press is an edge.
+          const pressed = !pressedLast && random() < 0.15
+          if (pressed) pressButton(engine, MODE)
+          for (let k = 0; k < 3; k++) {
+            if (random() >= 0.4) continue
+            // Half the moves are small steps, so knobs often reach a window;
+            // half are jumps.
+            const v = random() < 0.5 ? knobs[k] + (random() - 0.5) * 0.2 : random()
+            knobs[k] = f(Math.min(1, Math.max(0, v)))
+            engine.setControl([KNOB1, KNOB2, KNOB3][k], knobs[k])
+          }
+          engine.process()
+          model.block(knobs, pressed)
+          pressedLast = pressed
+        }
+        // Strike with the knobs held still, and compare with the Rack
+        // reference at the model's kept values.
+        engine.fire(IN1)
+        const r = renderBlocks(engine, 0.35)
+        for (let b = 0; b < strikeBlocks; b++) model.block(knobs, false)
+        pressedLast = false
+        expect(engine.settings()[MODE_SETTING]).toBe(model.mode)
+        const kept = { a1: model.value(0, 0), b1: model.value(0, 1), a2: model.value(1, 0), b2: model.value(1, 1) }
+        const ref = rackReference({ kept, index: model.value(2), ins: r.ins, sampleRate: SR })
+        expect(worstDiff(r.outs[0], ref), `seed ${seed}, segment ${segment}`).toBeLessThan(1e-3)
+      }
+      holds += model.holds
+      takeovers += model.takeovers
+    }
+    // The moves must exercise the pickup, not only free knobs.
+    expect(holds).toBeGreaterThan(100)
+    expect(takeovers).toBeGreaterThan(20)
   })
 
   it('takes a Mode setting sent before the first block, and arms the pickup', async () => {

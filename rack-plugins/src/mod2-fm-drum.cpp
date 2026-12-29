@@ -6,34 +6,45 @@
 
 	Port of firmwares/hagiwo-mod2/mod2-fm-drum/mod2-fm-drum.ino (HAGIWO Mod2, RP2350).
 
-	Faithful to the Mod2 hardware: three pots multiplexed across two
-	button-selected modes (POT3 "mod index" is shared by both), matching the
+	Faithful to the Mod2 hardware: the button pages all three pots between two
+	modes, and each mode keeps its own value for each pot. This matches the
 	panel (3 pots, 1 button, 1 LED, 4 jacks):
 
-		Mode 0  POT1 -> Pitch        POT2 -> Op ratio     POT3 -> Mod index
-		Mode 1  POT1 -> Decay        POT2 -> Ratio env    POT3 -> Mod index
+		Mode 0  POT1 -> Pitch        POT2 -> Op ratio     POT3 -> Mod index (Mode 0)
+		Mode 1  POT1 -> Decay        POT2 -> Ratio env    POT3 -> Mod index (Mode 1)
 
 		BUTTON -> toggle Mode 0 / Mode 1
 		LED    -> on in Mode 1 (off in Mode 0)
 		IN1    -> trigger          IN2 -> accent (HIGH cuts -6 dB)
-		CV     -> mod index (shared with POT3 on hardware)
+		CV     -> adds to the active mode's index (shares a pin with POT3 on hardware)
 		OUT    -> audio
 
-	The mode switch uses a "pickup" like the firmware's: when you toggle modes
-	the two multiplexed knobs do not jump. Each takes over its stored value only
-	when the knob comes within 0.02 of it, or crosses it between two reads (so
-	a fast turn or a jump past the value still takes over). Both modes' values
-	persist (saved in the patch). The active mode is also selectable in the
+	Pickup: after a mode change, a knob does nothing until it takes over the
+	value that the new mode keeps, so the sound never jumps. The rule is a copy
+	of the firmware's mod2::checkPickup (Mod2Common), with its window of 0.05.
+	A waiting knob takes over on the first reading that meets one of these
+	tests:
+	- the last reading was below (kept value - 0.05) and this reading is at or
+	  above it (a move up across the near edge of the window);
+	- the last reading was above (kept value + 0.05) and this reading is at or
+	  below it (a move down across the near edge of the window);
+	- this reading is less than 0.05 from the kept value.
+	Each kept value has its own last reading. It starts at 0, and it changes
+	only on a reading that does not take over. A mode change does not change
+	it. So a knob can take over on the first reading after a mode change, if
+	it moved past the new kept value since that value's last pickup. The
+	firmware does the same. A Rack knob is not inverted, so the kept value is
+	the knob position itself. The active mode is also selectable in the
 	right-click menu.
 
-	Pickup differences from the firmware (mod2::checkPickup in Mod2Common):
-	- The firmware's threshold is 0.05; here it is 0.02.
-	- The firmware also pages POT3, keeping one mod index per mode; this port
-	  keeps a single mod index knob for both modes.
-	- The firmware detects a crossing at the edges of its threshold band, not
-	  at the kept value, and tests "near" with < rather than <=.
-	- The firmware refreshes its last pot value only while a pickup waits;
-	  this port refreshes it on every update.
+	Two pickup differences from the firmware stay on purpose:
+	- Both indexes persist. The firmware writes only the Mode 0 index to flash
+	  and copies it to Mode 1 at boot. Rack saves both in the patch, because a
+	  copy of the firmware here would throw away a value that the user set.
+	- The CV is outside the pickup. On the hardware, POT3 and the CV jack share
+	  pin A2, so the CV takes part in the pickup. In Rack the CV is a separate
+	  input that adds to the index after the knob. CV in the pickup would
+	  freeze the CV while a pickup waits.
 
 	Deviation: knob directions are non-inverted (CW = more); the firmware inverts
 	some pots. The FM synthesis is the shared sc::FmDrumCore core, identical to
@@ -45,45 +56,66 @@
 	CC0 places no conditions on derivative works.
 */
 
-// One physical knob that stores two values (Mode 0 = a, Mode 1 = b) and uses
-// pickup so toggling modes never jumps the parameter.
-struct DualKnob {
-	float a, b;          // stored value per mode
+// One kept value with its pickup: a copy of the firmware's mod2::PickupParam
+// (Mod2Common), with the value kept as the knob position.
+struct Pickup {
+	float value;         // kept value, as a knob position 0..1
 	float target = 0.f;  // value to pick up after a mode change
-	bool picked = true;  // true once the knob has grabbed the active value
-	// Knob position at the previous update(). It starts as NaN, so the first
-	// update() after construction, a patch load or a reset cannot report a
-	// crossing: every comparison with NaN is false. Otherwise a Mode change
-	// from the menu before the first process() call (for example while the
-	// module is bypassed) would compare the knob with a value it never had.
-	float last = NAN;
+	bool active = false; // true while the pickup waits
+	float last = 0.f;    // last knob reading while the pickup waited
+
+	Pickup(float v) : value(v) {}
+};
+
+// The firmware's PICKUP_THRESHOLD.
+static const float kPickupThreshold = 0.05f;
+
+// A copy of the firmware's mod2::checkPickup (Mod2Common). Mod2Common
+// includes Arduino.h, so this module cannot include it. Returns true when
+// the knob may set the value.
+static bool checkPickup(Pickup& p, float knob, float threshold) {
+	if (!p.active) return true;
+	const bool fromBelow = (p.last < p.target - threshold) && (knob >= p.target - threshold);
+	const bool fromAbove = (p.last > p.target + threshold) && (knob <= p.target + threshold);
+	if (fromBelow || fromAbove || std::fabs(knob - p.target) < threshold) {
+		p.active = false;
+		return true;
+	}
+	p.last = knob;
+	return false;
+}
+
+// One physical knob that keeps two values (Mode 0 = a, Mode 1 = b), each with
+// its own pickup, so toggling modes never jumps the parameter.
+struct DualKnob {
+	Pickup a, b;
 
 	DualKnob(float a0 = 0.5f, float b0 = 0.5f) : a(a0), b(b0) {}
 
-	// Arm pickup for the mode just switched to.
-	void arm(bool mode1) { picked = false; target = mode1 ? b : a; }
-
-	// Feed the live knob position; stores into the active mode once picked up.
-	// The knob picks up when it is within 0.02 of the target, or when it has
-	// crossed the target since the previous update (a jump past it).
-	void update(float knob, bool mode1) {
-		const float prev = last;
-		last = knob;
-		if (!picked) {
-			const bool isNear = std::fabs(knob - target) <= 0.02f;
-			const bool hasCrossed = (prev <= target && knob > target) || (prev >= target && knob < target);
-			if (isNear || hasCrossed) picked = true;
-			else return; // hold stored values until the knob reaches them
-		}
-		if (mode1) b = knob; else a = knob;
+	// Arm the pickup of the mode just switched to. As in the firmware, this
+	// sets only the target and the active flag; the last reading stays.
+	void arm(bool mode1) {
+		Pickup& p = mode1 ? b : a;
+		p.target = p.value;
+		p.active = true;
 	}
+
+	// Feed the live knob position. The active mode's value follows the knob
+	// once its pickup takes over.
+	void update(float knob, bool mode1) {
+		Pickup& p = mode1 ? b : a;
+		if (checkPickup(p, knob, kPickupThreshold)) p.value = knob;
+	}
+
+	// Take over both pickups (after a patch load).
+	void takeOver() { a.active = b.active = false; }
 };
 
 struct FMDrum : Mod2Module {
 	enum ParamId {
 		KNOB1_PARAM,  // Pitch (Mode 0) / Decay (Mode 1)
 		KNOB2_PARAM,  // Op ratio (Mode 0) / Ratio env (Mode 1)
-		KNOB3_PARAM,  // Mod index (both modes)
+		KNOB3_PARAM,  // Mod index (Mode 0) / Mod index (Mode 1)
 		MODE_PARAM,   // button — toggles mode
 		PARAMS_LEN
 	};
@@ -111,12 +143,13 @@ struct FMDrum : Mod2Module {
 	bool mode1 = false;                  // false = Mode 0, true = Mode 1
 	DualKnob knob1{0.15f, 0.5f};         // pitch / decay
 	DualKnob knob2{0.2f, 0.f};           // op ratio / ratio env
+	DualKnob knob3{0.3f, 0.3f};          // mod index / mod index
 
 	FMDrum() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		configParam(KNOB1_PARAM, 0.f, 1.f, 0.15f, "Pitch / Decay");
 		configParam(KNOB2_PARAM, 0.f, 1.f, 0.2f, "Op ratio / Ratio env");
-		configParam(KNOB3_PARAM, 0.f, 1.f, 0.3f, "Modulation index");
+		configParam(KNOB3_PARAM, 0.f, 1.f, 0.3f, "Modulation index (one value per mode)");
 		configButton(MODE_PARAM, "Mode (off = Pitch/Ratio/Index, on = Decay/RatioEnv/Index)");
 
 		configInput(TRIG_INPUT, "IN1 trigger");
@@ -128,9 +161,11 @@ struct FMDrum : Mod2Module {
 	// Sample knobs/CV/accent and start a new strike (firmware onTrigger() bake).
 	void strike() {
 		// The knob ranges live in the core. Mode 0 holds Pitch and Op ratio (knob*.a),
-		// Mode 1 holds Decay and Ratio env (knob*.b).
+		// Mode 1 holds Decay and Ratio env (knob*.b). Each mode keeps its own index
+		// (knob3), and the strike uses the index of the active mode.
+		const float index = mode1 ? knob3.b.value : knob3.a.value;
 		const sc::FmDrumParams p = sc::fmDrumMapParams(
-			knob1.a, knob2.a, params[KNOB3_PARAM].getValue(), knob1.b, knob2.b,
+			knob1.a.value, knob2.a.value, index, knob1.b.value, knob2.b.value,
 			inputs[INDEX_CV_INPUT].getVoltage());
 		const float accentLevel = sc::drumAccentGain(sc::drumAccentHigh(inputs[ACCENT_INPUT].getVoltage()));
 
@@ -144,6 +179,7 @@ struct FMDrum : Mod2Module {
 		mode1 = false;
 		knob1 = DualKnob{0.15f, 0.5f};
 		knob2 = DualKnob{0.2f, 0.f};
+		knob3 = DualKnob{0.3f, 0.3f};
 	}
 
 	void setMode(bool m) {
@@ -151,6 +187,7 @@ struct FMDrum : Mod2Module {
 		mode1 = m;
 		knob1.arm(mode1);
 		knob2.arm(mode1);
+		knob3.arm(mode1);
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -160,6 +197,7 @@ struct FMDrum : Mod2Module {
 
 		knob1.update(params[KNOB1_PARAM].getValue(), mode1);
 		knob2.update(params[KNOB2_PARAM].getValue(), mode1);
+		knob3.update(params[KNOB3_PARAM].getValue(), mode1);
 		lights[MODE_LIGHT].setBrightness(mode1 ? 1.f : 0.f);
 
 		// Fire on IN1 rising edge (the button is the mode toggle, not a trigger).
@@ -174,23 +212,37 @@ struct FMDrum : Mod2Module {
 	json_t* dataToJson() override {
 		json_t* root = json_object();
 		json_object_set_new(root, "mode1", json_boolean(mode1));
-		json_object_set_new(root, "pitch", json_real(knob1.a));
-		json_object_set_new(root, "decay", json_real(knob1.b));
-		json_object_set_new(root, "opRatio", json_real(knob2.a));
-		json_object_set_new(root, "ratioEnv", json_real(knob2.b));
+		json_object_set_new(root, "pitch", json_real(knob1.a.value));
+		json_object_set_new(root, "decay", json_real(knob1.b.value));
+		json_object_set_new(root, "opRatio", json_real(knob2.a.value));
+		json_object_set_new(root, "ratioEnv", json_real(knob2.b.value));
+		json_object_set_new(root, "modIndexM0", json_real(knob3.a.value));
+		json_object_set_new(root, "modIndexM1", json_real(knob3.b.value));
 		mod2WritePanelStyle(root, panelStyle);
 		return root;
 	}
 
 	void dataFromJson(json_t* root) override {
 		if (json_t* j = json_object_get(root, "mode1")) mode1 = json_boolean_value(j);
-		if (json_t* j = json_object_get(root, "pitch")) knob1.a = json_number_value(j);
-		if (json_t* j = json_object_get(root, "decay")) knob1.b = json_number_value(j);
-		if (json_t* j = json_object_get(root, "opRatio")) knob2.a = json_number_value(j);
-		if (json_t* j = json_object_get(root, "ratioEnv")) knob2.b = json_number_value(j);
+		if (json_t* j = json_object_get(root, "pitch")) knob1.a.value = json_number_value(j);
+		if (json_t* j = json_object_get(root, "decay")) knob1.b.value = json_number_value(j);
+		if (json_t* j = json_object_get(root, "opRatio")) knob2.a.value = json_number_value(j);
+		if (json_t* j = json_object_get(root, "ratioEnv")) knob2.b.value = json_number_value(j);
+		// A patch saved before the index had one value per mode has no index
+		// keys. Its one index is the saved KNOB3_PARAM value: Rack's
+		// Module::fromJson() loads the params before it calls dataFromJson().
+		// So that value goes into each mode that has no key, and an old patch
+		// sounds the same in both modes.
+		const float savedIndex = params[KNOB3_PARAM].getValue();
+		json_t* m0 = json_object_get(root, "modIndexM0");
+		json_t* m1 = json_object_get(root, "modIndexM1");
+		knob3.a.value = m0 ? (float)json_number_value(m0) : savedIndex;
+		knob3.b.value = m1 ? (float)json_number_value(m1) : savedIndex;
 		mod2ReadPanelStyle(root, panelStyle);
-		// Knob positions reflect the active mode; pickup is satisfied on load.
-		knob1.picked = knob2.picked = true;
+		// Knob positions reflect the active mode; every pickup takes over on load.
+		knob1.takeOver();
+		knob2.takeOver();
+		knob3.takeOver();
 	}
 };
 

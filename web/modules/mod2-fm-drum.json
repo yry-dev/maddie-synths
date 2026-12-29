@@ -1,7 +1,7 @@
 {
   "slug": "mod2-fm-drum",
   "name": "FM Drum",
-  "description": "Two-operator FM drum. The bench clock on IN1 strikes it. The button switches the top two knobs between pitch and ratio (Mode 0) and decay and ratio envelope (Mode 1); after a switch, a knob acts only once you turn it to or past its kept value. IN2 makes a strike 6 dB softer.",
+  "description": "Two-operator FM drum. The bench clock on IN1 strikes it. The button switches all three knobs between pitch, ratio and index (Mode 0) and decay, ratio envelope and index (Mode 1); each mode keeps its own index. After a switch, a knob acts only once you turn it to or past its kept value. IN2 makes a strike 6 dB softer.",
   "panel": {
     "svg": "mod2-fm-drum.svg",
     "width": 19.8,
@@ -30,7 +30,7 @@
     },
     {
       "index": 2,
-      "name": "Modulation index (1–10)",
+      "name": "Modulation index, 1–10 (one value per mode)",
       "type": "knob",
       "x": 10.04,
       "y": 58.42,
