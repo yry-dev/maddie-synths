@@ -197,6 +197,9 @@ struct RingModCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN would go to the output, where the platform clamp makes it full
+    // scale (see audioIn in sc_math.h).
+    in = audioIn(in);
     if (mode == RINGMOD_TRACK) tracker.push(in);
 
     // Carrier frequency by mode, slewed (phase stays continuous anyway,

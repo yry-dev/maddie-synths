@@ -16072,6 +16072,9 @@ describe('effects recover from a NaN on the audio input', () => {
         engine.setSource(jack, 'voltage', { volts })
         const bad = render(engine, 0.1)
         expect(bad.every(Number.isFinite), `${volts} V`).toBe(true)
+        // A bad sample counts as silence. The output clamp turns a NaN into
+        // +5 V, so an effect that passed the NaN on would sit at the clamp.
+        expect(shareAbove(bad.subarray(bad.length / 2), 4.9), `${volts} V`).toBeLessThan(0.01)
         engine.setSource(jack, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
         render(engine, 0.5)
         const out = render(engine, 0.5)

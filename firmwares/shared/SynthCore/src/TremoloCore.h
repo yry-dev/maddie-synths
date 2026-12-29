@@ -129,6 +129,9 @@ struct TremoloCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN would go to the output, where the platform clamp makes it full
+    // scale (see audioIn in sc_math.h).
+    in = audioIn(in);
     // Smooth the user params so knob moves never zipper the gain.
     const float pc = onePoleCoef(kParamSmoothHz, dt);
     rateSm += (rateHz - rateSm) * pc;
