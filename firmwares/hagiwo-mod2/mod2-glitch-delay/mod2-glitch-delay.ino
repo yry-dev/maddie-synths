@@ -97,7 +97,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // 293 KB int16 arena in SRAM = 4.0 s at ~36.6 kHz (RP2350 has 520 KB).
 static int16_t glitchArena[(uint32_t)(MAX_DELAY_SEC * mod2::AUDIO_FS) + 16];  // +16 matches the Rack port's arena
-sc::GlitchDelayCore glitchFx;
+sc::GlitchDelayCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-delay). */
@@ -136,13 +136,13 @@ void __isr onPwmWrap()
   isrLastIn1 = in1;
 
   /* --- glitch delay --------------------------------------------------- */
-  glitchFx.timeSec  = g_timeSec;
-  glitchFx.chaos    = g_chaos;
-  glitchFx.feedback = sc::glitchDelayFeedback(g_feedback);  // raw pot -> 0..0.98
-  glitchFx.wet      = g_wet;
-  glitchFx.palette  = g_palette;
-  glitchFx.force    = digitalRead(mod2::IN2_PIN) == HIGH;  // force-glitch gate
-  float out = glitchFx.process(in, 1.0f / mod2::AUDIO_FS);
+  core.timeSec  = g_timeSec;
+  core.chaos    = g_chaos;
+  core.feedback = sc::glitchDelayFeedback(g_feedback);  // raw pot -> 0..0.98
+  core.wet      = g_wet;
+  core.palette  = g_palette;
+  core.force    = digitalRead(mod2::IN2_PIN) == HIGH;  // force-glitch gate
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -153,7 +153,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(glitchFx.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -194,7 +194,7 @@ void setup()
     g_palette = s.palette < sc::GLITCH_PALETTE_COUNT ? s.palette : sc::GLITCH_ALL;
   }
 
-  glitchFx.init(glitchArena, sizeof(glitchArena) / sizeof(glitchArena[0]));
+  core.init(glitchArena, sizeof(glitchArena) / sizeof(glitchArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

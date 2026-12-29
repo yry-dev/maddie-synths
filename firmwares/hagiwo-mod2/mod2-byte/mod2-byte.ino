@@ -101,7 +101,7 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include <ByteCore.h>    // Shared bytebeat engine (also used by the VCV Rack port)
 
 // ── Shared engine ───────────────────────────────────────────────────────────
-static sc::ByteCore voice;
+static sc::ByteCore core;
 
 // The ISR renders one sample per tick; the core is rate-independent, so we hand
 // it the MOD2 audio path's fixed dt (~36.6 kHz) and it clocks the bytebeat at
@@ -135,7 +135,7 @@ static void onResetRise() {
 // loop(); a torn float here would cost at most one wrong LED frame.
 static volatile float ledLevel = 0.0f;
 
-// Restart request from loop(). voice.restart() zeroes `t` while the ISR does
+// Restart request from loop(). core.restart() zeroes `t` while the ISR does
 // `t += increment` every sample — calling it from loop() risks the ISR's
 // in-flight increment overwriting the reset (a lost update, so an occasional
 // reset pulse would silently do nothing). Deferring the restart into the ISR
@@ -147,11 +147,11 @@ void on_pwm_wrap() {
   pwm_clear_irq(sliceTimer);
 
   if (reqRestart) {
-    voice.restart();
+    core.restart();
     reqRestart = false;
   }
 
-  const sc::ByteFrame f = voice.process(AUDIO_DT);
+  const sc::ByteFrame f = core.process(AUDIO_DT);
 
   float pwmF = (f.audio * 0.5f + 0.5f) * mod2::PWM_AUDIO_WRAP;
   pwmF = sc::clampf(pwmF, 0.0f, (float)mod2::PWM_AUDIO_WRAP);
@@ -196,10 +196,10 @@ static void handleButton() {
   else if (!down && wasDown) {
     wasDown = false;
     if (!longFired && (now - btnDownMs) > 30) {
-      voice.setRateIndex((voice.rateIndex + 1) % sc::kByteNumRates);
+      core.setRateIndex((core.rateIndex + 1) % sc::kByteNumRates);
       eeDirty = true;
       eeDirtyMs = now;
-      blinkRate(voice.rateIndex);  // 1..4 flashes = 8000 / 11025 / 16384 / 22050
+      blinkRate(core.rateIndex);  // 1..4 flashes = 8000 / 11025 / 16384 / 22050
     }
   }
 }
@@ -212,13 +212,13 @@ void setup() {
 
   analogReadResolution(10);
 
-  voice.reset();
+  core.reset();
 
   // Restore the saved base rate; anything out of range means unwritten flash.
   EEPROM.begin(64);
   int savedRate = 0;
   EEPROM.get(EE_ADDR_RATE, savedRate);
-  voice.setRateIndex((savedRate >= 0 && savedRate < sc::kByteNumRates)
+  core.setRateIndex((savedRate >= 0 && savedRate < sc::kByteNumRates)
                          ? savedRate
                          : sc::kByteDefaultRate);
 
@@ -233,15 +233,15 @@ void setup() {
 void loop() {
   handleButton();
 
-  voice.setPitch(analogRead(mod2::POT1_PIN) / 1023.0f);
-  voice.setLevel(analogRead(mod2::POT2_PIN) / 1023.0f);
+  core.setPitch(analogRead(mod2::POT1_PIN) / 1023.0f);
+  core.setLevel(analogRead(mod2::POT2_PIN) / 1023.0f);
   // POT3/A2 is physically shared with the CV jack, so one ADC read already
   // carries the summed formula selection.
-  voice.setExpression(analogRead(mod2::POT3_PIN) / 1023.0f);
+  core.setExpression(analogRead(mod2::POT3_PIN) / 1023.0f);
 
   // Upstream's IN3 is a continuous CV for `x`; GPIO0 has no ADC, so it is a
   // gate here — the two values `x` can take are its endpoints.
-  voice.setAux(digitalRead(mod2::IN2_PIN) == HIGH ? 1.0f : 0.0f);
+  core.setAux(digitalRead(mod2::IN2_PIN) == HIGH ? 1.0f : 0.0f);
 
   if (resetEdge) {
     noInterrupts();
@@ -256,7 +256,7 @@ void loop() {
 
   // Commit the rate once the button has been still for a moment.
   if (eeDirty && (millis() - eeDirtyMs) > EE_SETTLE_MS) {
-    const int rate = voice.rateIndex;
+    const int rate = core.rateIndex;
     EEPROM.put(EE_ADDR_RATE, rate);
     EEPROM.commit();
     eeDirty = false;

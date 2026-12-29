@@ -87,7 +87,7 @@ volatile bool  playing  = false;     // Playback state flag
 volatile uint16_t tblIdx = 0;        // Current playback index
 
 // Shared synthesis core: renders the sine/triangle morph + decay envelope.
-sc::ClavesCore clavesVoice;
+sc::ClavesCore core;
 
 uint sliceAudio, sliceIRQ, sliceLED;           // PWM slice numbers
 
@@ -149,10 +149,10 @@ void onTrigger() {
   /* ----- Generate sample table via the shared Claves core --- */
   // The core renders one strike sample per audio-rate tick; over TABLE_SZ ticks
   // its strike window (kClavesStrikeDuration) spans exactly the table length.
-  clavesVoice.strike(decayRate, waveMorph, baseFreq);
+  core.strike(decayRate, waveMorph, baseFreq);
   const float dt = 1.0f / AUDIO_FS;
   for (uint16_t i = 0; i < TABLE_SZ; ++i) {
-    const sc::ClavesFrame f = clavesVoice.process(dt);
+    const sc::ClavesFrame f = core.process(dt);
     finalTbl[i] = uint16_t((f.audio + 1.0f) * (PWM_FS / 2.0f));  // −1..+1 → 0..1023
     envTbl[i]   = uint16_t(f.env * PWM_FS);                      // 0..1   → 0..1023
   }

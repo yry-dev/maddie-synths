@@ -110,7 +110,7 @@ struct RabidClk : Module {
 	};
 
 	// Shared engine + UI helpers, all from ClkCore.h.
-	sc::ClkCore clk;
+	sc::ClkCore core;
 	sc::ClkTapTempo tapTempo;
 	sc::ClkPauseState pauseState;
 	// Whichever parameter the encoder last moved owns the display for 1.5 s,
@@ -161,13 +161,13 @@ struct RabidClk : Module {
 		// expired (begin() seeds it past its own timeout) so the first frame shows
 		// the live tempo rather than the "mid-edit" base value -- they are the
 		// same 120 here, but only because nothing has touched the CV input yet.
-		clk.loadSettings(sc::kClkDefaults);
+		core.loadSettings(sc::kClkDefaults);
 		showChange.begin(1.5f);
 	}
 
 	void onReset() override {
-		clk.loadSettings(sc::kClkDefaults);
-		clk.reset();
+		core.loadSettings(sc::kClkDefaults);
+		core.reset();
 		tapTempo.cancel();
 		pauseState.reset();
 		wasPaused = false;
@@ -192,18 +192,18 @@ struct RabidClk : Module {
 		if (detents == 0) return;
 		switch (encoderTarget()) {
 			case 1: {
-				const int8_t v = clk.incrementSubdivisions(detents);
+				const int8_t v = core.incrementSubdivisions(detents);
 				params[DIV_PARAM].setValue((float)subdivIndexOf(v));
 				break;
 			}
 			case 2: {
 				// Swing moves three points per detent, as on the hardware.
-				const int8_t v = clk.incrementSwing((int16_t)(3 * detents));
+				const int8_t v = core.incrementSwing((int16_t)(3 * detents));
 				params[SWING_PARAM].setValue((float)v);
 				break;
 			}
 			default: {
-				const uint16_t v = clk.incrementBaseBPM((int16_t)detents);
+				const uint16_t v = core.incrementBaseBPM((int16_t)detents);
 				params[BPM_PARAM].setValue((float)v);
 				break;
 			}
@@ -222,14 +222,14 @@ struct RabidClk : Module {
 		// with preset loads, undo and the right-click menu.
 		const int divIdx = clamp((int)std::round(params[DIV_PARAM].getValue()),
 		                         0, kSubdivCount - 1);
-		clk.setSubdivisions(kSubdivValues[divIdx]);
-		clk.setSwing((int8_t)std::round(params[SWING_PARAM].getValue()));
-		clk.setBaseBPM((uint16_t)std::round(params[BPM_PARAM].getValue()));
+		core.setSubdivisions(kSubdivValues[divIdx]);
+		core.setSwing((int8_t)std::round(params[SWING_PARAM].getValue()));
+		core.setBaseBPM((uint16_t)std::round(params[BPM_PARAM].getValue()));
 
 		// CV: the firmware reads a 10-bit ADC and divides by 4, giving 0..255 BPM
 		// on top of the dialled tempo. 0..10 V maps onto the same range.
 		const float cv = clamp(inputs[CV_INPUT].getVoltage(), 0.f, 10.f);
-		clk.setBPMOffset((uint16_t)(cv * (1023.f / 10.f) / 4.f));
+		core.setBPMOffset((uint16_t)(cv * (1023.f / 10.f) / 4.f));
 
 		// ── Encoder click -> a short gate, so the shared tap core sees the same
 		// press/release edge pair the hardware button produces.
@@ -254,19 +254,19 @@ struct RabidClk : Module {
 			if (paused) {
 				// Freeze at the start of the bar so the next run begins on a
 				// downbeat, as the firmware does by resetting every loop.
-				clk.reset();
+				core.reset();
 				tapTempo.cancel();
 			}
 			wasPaused = paused;
 		}
-		clk.setEnabled(!paused);
+		core.setEnabled(!paused);
 		if (paused && tapEdge) {
 			// Rewind first, so a single step always fires BEAT and DIV together.
 			// That is the gesture's whole purpose ("restart a sequencer on its
 			// downbeat"), and it is what the firmware gets for free by calling
 			// reset() on every loop it spends paused.
-			clk.reset();
-			clk.singleTick();
+			core.reset();
+			core.singleTick();
 		}
 
 		// Tap tempo has to see every sample, not just the ones where TAP is down.
@@ -278,12 +278,12 @@ struct RabidClk : Module {
 		}
 
 		// ── Run the clock ──────────────────────────────────────────────────
-		clk.step(dt);
+		core.step(dt);
 
-		outputs[BEAT_OUTPUT].setVoltage(clk.beatOut() ? 10.f : 0.f);
-		outputs[DIV_OUTPUT].setVoltage(clk.divOut() ? 10.f : 0.f);
-		lights[BEAT_LIGHT].setBrightnessSmooth(clk.beatOut() ? 1.f : 0.f, dt);
-		lights[DIV_LIGHT].setBrightnessSmooth(clk.divOut() ? 1.f : 0.f, dt);
+		outputs[BEAT_OUTPUT].setVoltage(core.beatOut() ? 10.f : 0.f);
+		outputs[DIV_OUTPUT].setVoltage(core.divOut() ? 10.f : 0.f);
+		lights[BEAT_LIGHT].setBrightnessSmooth(core.beatOut() ? 1.f : 0.f, dt);
+		lights[DIV_LIGHT].setBrightnessSmooth(core.divOut() ? 1.f : 0.f, dt);
 
 		// ── Display ────────────────────────────────────────────────────────
 		showChange.tick(dt);
@@ -292,18 +292,18 @@ struct RabidClk : Module {
 			sc::clkFormatPaused(digits);
 		}
 		else if (target == 2) {
-			sc::clkFormatNumber(digits, (int16_t)clk.swing);
+			sc::clkFormatNumber(digits, (int16_t)core.swing);
 		}
 		else if (target == 1) {
-			sc::clkFormatSubdiv(digits, clk.subdivisions);
+			sc::clkFormatSubdiv(digits, core.subdivisions);
 		}
 		else if (showChange.isChanging()) {
 			// Mid-edit: the tempo being dialled in, without the CV offset.
-			sc::clkFormatNumber(digits, (int16_t)clk.baseBPM);
+			sc::clkFormatNumber(digits, (int16_t)core.baseBPM);
 		}
 		else {
 			// Settled: the rate actually coming out of the BEAT jack.
-			sc::clkFormatNumber(digits, (int16_t)clk.bpm());
+			sc::clkFormatNumber(digits, (int16_t)core.bpm());
 		}
 	}
 };

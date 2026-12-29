@@ -103,7 +103,7 @@ volatile uint16_t tableLen = 0;        // Valid samples in finalTable
 volatile uint16_t playIdx = 0;         // Current playback index
 
 /* Shared synthesis core (sine sweep + decay + soft-clip + tail fade) */
-sc::KickCore kickVoice;
+sc::KickCore core;
 
 /* --------------------------------------------------
    PWM slice numbers (filled in at runtime)
@@ -456,17 +456,17 @@ void onTrigger() {
 void bakeKick() {
   kickPlaying = false;  // silence THIS voice during the rebuild (no table tearing)
 
-  kickVoice.setParams(pitchMultiplier, softClipRate, decayRate,
+  core.setParams(pitchMultiplier, softClipRate, decayRate,
                       f0, f1, curveExponent(selectedCurve));
-  kickVoice.strike(reqReduceLevel);
+  core.strike(reqReduceLevel);
 
   const float dt = 1.0f / AUDIO_FS;
   uint16_t n = 0;
   while (n < MAX_TABLE) {
-    sc::KickFrame fr = kickVoice.process(dt);
+    sc::KickFrame fr = core.process(dt);
     finalTable[n] = (uint16_t)((fr.audio + 1.0f) * (FULL_SCALE / 2.0f));  // −1..+1 → 0..1023
     n++;
-    if (!kickVoice.playing) break;
+    if (!core.playing) break;
   }
   tableLen = n;
 

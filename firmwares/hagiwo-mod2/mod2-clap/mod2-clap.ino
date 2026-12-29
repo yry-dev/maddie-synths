@@ -79,7 +79,7 @@ volatile bool     playingClap = false; // Playback state flag
 volatile uint32_t idxClap     = 0;     // Current playback index
 
 // Shared synthesis core (also used by rack-plugins/src/Clap.cpp)
-sc::ClapCore clapCore;
+sc::ClapCore core;
 
 volatile float    decayMs     = 110.0f; // 20-200 ms decay time (pot A1)
 volatile float    bpfQ        = 2.25f;  // 0.5-4.0 BPF Q factor (pot A0)
@@ -161,10 +161,10 @@ void loop(){
     // The core generates noise internally (xorshift32) and applies BPF +
     // burst/tail envelopes. volFactor (accent) scales the audio output.
     float vol = volFactor;
-    clapCore.strike(decayMs, fc, bpfQ, AUDIO_FS);
+    core.strike(decayMs, fc, bpfQ, AUDIO_FS);
     const float dt = 1.0f / AUDIO_FS;
     for(uint32_t i = 0; i < TABLE_SZ; ++i){
-      sc::ClapFrame f = clapCore.process(dt);
+      sc::ClapFrame f = core.process(dt);
       finalTbl[i] = uint16_t((f.audio * vol + 1.0f) * PWM_MID);
       envTbl[i]   = uint16_t(f.env * PWM_FS);
     }

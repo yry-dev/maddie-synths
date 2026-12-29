@@ -93,7 +93,7 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::SpectralFreezeCore freezeCore;   // ~34 KB of tables + STFT buffers
+sc::SpectralFreezeCore core;   // ~34 KB of tables + STFT buffers
 sc::DcBlocker dcBlock;               // removes the ADC's unipolar bias
 
 /* Lock-free SPSC rings decouple the audio ISR (core 0) from the heavy FFT
@@ -191,11 +191,11 @@ void setup()
   EEPROM.get(0, s);
   if (s.magic == SETTINGS_MAGIC) {
     g_wet = sc::clampf(s.wet, 0.0f, 1.0f);
-    freezeCore.attackSec = sc::clampf(s.attack, 0.005f, 2.0f);
+    core.attackSec = sc::clampf(s.attack, 0.005f, 2.0f);
     g_mode = s.mode < sc::SPFREEZE_MODE_COUNT ? s.mode : sc::SPFREEZE_SINGLE;
   }
 
-  freezeCore.init();
+  core.init();
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);
@@ -254,7 +254,7 @@ static void scanPanel()
     lastChangeMs = now;
   }
   if (pressed && adjustingAttack) {
-    freezeCore.attackSec = sc::spectralAttackSec(pot2);
+    core.attackSec = sc::spectralAttackSec(pot2);
     dirty = true;
     lastChangeMs = now;
   }
@@ -286,10 +286,10 @@ static void scanPanel()
   /* --- POT1 -> shimmer, POT2 -> tilt (unless shifted / in pickup) ----- */
   if (!pressed) {
     if (mod2::checkPickup(shimmerPickup, pot1))
-      freezeCore.shimmer = sc::spectralShimmerRad(pot1);
+      core.shimmer = sc::spectralShimmerRad(pot1);
     shimmerPickup.lastPotValue = pot1;
     if (mod2::checkPickup(tiltPickup, pot2))
-      freezeCore.tiltSlope = sc::spectralTiltSlope(pot2);
+      core.tiltSlope = sc::spectralTiltSlope(pot2);
     tiltPickup.lastPotValue = pot2;
   }
 
@@ -303,12 +303,12 @@ static void scanPanel()
       if (blinkPhasesLeft == 0) g_ledForceActive = false;
     }
   } else {
-    g_ledLevel = (int16_t)(freezeCore.ledLevel() * mod2::PWM_FS);
+    g_ledLevel = (int16_t)(core.ledLevel() * mod2::PWM_FS);
   }
 
   /* --- debounced flash save ------------------------------------------ */
   if (dirty && !pressed && now - lastChangeMs > SAVE_DELAY_MS) {
-    Settings s = {SETTINGS_MAGIC, g_wet, freezeCore.attackSec, g_mode};
+    Settings s = {SETTINGS_MAGIC, g_wet, core.attackSec, g_mode};
     EEPROM.put(0, s);
     EEPROM.commit();
     dirty = false;
@@ -327,15 +327,15 @@ void loop()
   /* --- pump every buffered input sample through the core -------------- */
   while (g_inTail != g_inHead) {
     // Latch shared controls once per sample.
-    freezeCore.wet = g_wet;
-    freezeCore.mode = g_mode;
-    freezeCore.freeze = g_freezeGate;
-    if (g_captureReq) { freezeCore.triggerCapture(); g_captureReq = false; }
+    core.wet = g_wet;
+    core.mode = g_mode;
+    core.freeze = g_freezeGate;
+    if (g_captureReq) { core.triggerCapture(); g_captureReq = false; }
 
     const float in = g_inRing[g_inTail];
     g_inTail = (g_inTail + 1) & RING_MASK;
 
-    const float out = freezeCore.process(in, dt);
+    const float out = core.process(in, dt);
 
     const uint32_t outNext = (g_outHead + 1) & RING_MASK;
     if (outNext != g_outTail) {       // push if the output ring has room

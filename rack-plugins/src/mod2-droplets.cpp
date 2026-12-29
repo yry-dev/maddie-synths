@@ -97,7 +97,7 @@ struct Droplets : Mod2Module {
 	enum LightId { ENV_LIGHT, LIGHTS_LEN };
 
 	// The whole model lives in the shared core (same code as the firmware).
-	sc::DropletsCore voice;
+	sc::DropletsCore core;
 
 	dsp::SchmittTrigger gateTrigger;
 
@@ -141,7 +141,7 @@ struct Droplets : Mod2Module {
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 		octShift = 0;
 		btnHeld = 0.f;
 		btnFired = false;
@@ -151,7 +151,7 @@ struct Droplets : Mod2Module {
 	// firmware samples IN2 at the trigger edge for the same reason).
 	void strike() {
 		const float level = inputs[ACCENT_INPUT].getVoltage() > 1.f ? ACCENT_LEVEL : 1.f;
-		voice.strike(level);
+		core.strike(level);
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -175,15 +175,15 @@ struct Droplets : Mod2Module {
 		// (and the same 7.5-octave ceiling) the firmware uses.
 		const float octaves = params[ROOT_PARAM].getValue() * ROOT_POT_OCTAVES +
 		                      inputs[CV_INPUT].getVoltage() + (float) octShift;
-		voice.maxHz = args.sampleRate * 0.5f;
-		voice.setParams(params[CHORD_PARAM].getValue(), params[RANGE_PARAM].getValue(),
+		core.maxHz = args.sampleRate * 0.5f;
+		core.setParams(params[CHORD_PARAM].getValue(), params[RANGE_PARAM].getValue(),
 		                sc::dropletsRootFreq(octaves));
 
 		if (gateTrigger.process(inputs[TRIG_INPUT].getVoltage(), 0.1f, 1.f))
 			strike();
 
 		// One sample from the shared core: audio in -1..+1 → ±5 V (Vpp 10 V).
-		const sc::DropletsFrame f = voice.process(args.sampleTime);
+		const sc::DropletsFrame f = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(f.audio * 5.f);
 
 		// LED: droplet envelope over a resting glow that shows the transpose,

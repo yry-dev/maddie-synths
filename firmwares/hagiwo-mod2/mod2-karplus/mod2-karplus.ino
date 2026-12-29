@@ -92,7 +92,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // One delay segment: a full period at the lowest pitch (~1.3 KB in SRAM).
 static int16_t karplusArena[(uint32_t)(mod2::AUDIO_FS / sc::kKarplusBaseHz) + 8];
-sc::KarplusCore karplus;
+sc::KarplusCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-resonator). */
@@ -119,19 +119,19 @@ void __isr onPwmWrap()
   /* --- IN1: pluck trigger (sample-accurate edge detect) -------------- */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
   if ((in1 && !isrLastIn1) || g_pluck) {
-    karplus.pluck();
+    core.pluck();
     g_pluck = false;
   }
   isrLastIn1 = in1;
 
   /* --- pluck / bow the string ---------------------------------------- */
-  karplus.pitchHz  = g_pitchHz;
-  karplus.damping  = g_damping;
-  karplus.colour   = g_colour;
-  karplus.mode     = g_mode;
-  karplus.wet      = g_wet;
-  karplus.dampGate = digitalRead(mod2::IN2_PIN) == HIGH;
-  float out = karplus.process(in, 1.0f / mod2::AUDIO_FS);
+  core.pitchHz  = g_pitchHz;
+  core.damping  = g_damping;
+  core.colour   = g_colour;
+  core.mode     = g_mode;
+  core.wet      = g_wet;
+  core.dampGate = digitalRead(mod2::IN2_PIN) == HIGH;
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -141,7 +141,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(karplus.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -182,7 +182,7 @@ void setup()
     g_mode = s.mode < sc::KARPLUS_MODE_COUNT ? s.mode : sc::KARPLUS_PLUCK;
   }
 
-  karplus.init(karplusArena, sizeof(karplusArena) / sizeof(karplusArena[0]));
+  core.init(karplusArena, sizeof(karplusArena) / sizeof(karplusArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

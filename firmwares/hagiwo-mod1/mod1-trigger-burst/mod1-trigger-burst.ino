@@ -67,7 +67,7 @@ const int pinButton          = mod1::PIN_BUTTON;
 const int pinExternalClock   = mod1::PIN_F1;
 
 // Burst voice (shared core)
-sc::TriggerBurstCore burst;
+sc::TriggerBurstCore core;
 
 // Trigger input edge detection
 int lastTriggerInState = LOW;
@@ -159,7 +159,7 @@ void loop() {
   bool btnFell = buttonDebounce.fell();
 
   // 7) Advance burst core
-  sc::TriggerBurstResult r = burst.process(
+  sc::TriggerBurstResult r = core.process(
     dt, trigRose || btnFell,
     p.numTriggers, p.divRatio, clockPeriodSec
   );

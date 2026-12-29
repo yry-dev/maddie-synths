@@ -143,7 +143,7 @@ mod2::PotSmoother<POT_SMOOTH_SAMPLES> pot2Smoother;
 mod2::PotSmoother<POT_SMOOTH_SAMPLES> pot3Smoother;
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::ChordalCore voice;
+sc::ChordalCore core;
 
 /* Volatile shadows: loop() writes, the ISR reads (the mod2-vco pattern). */
 volatile float g_rootFreq = ROOT_MIN_HZ;
@@ -159,13 +159,13 @@ volatile bool g_stepInversion = false;
  *  PWM interrupt service routine — one sample per wrap
  * ==================================================================== */
 void __isr onPwmWrap() {
-  voice.rootFreq = g_rootFreq;
-  voice.chord = g_chord;
-  voice.mix = g_mix;
-  voice.inversion = g_inversion;
-  voice.wave = g_wave;
+  core.rootFreq = g_rootFreq;
+  core.chord = g_chord;
+  core.mix = g_mix;
+  core.inversion = g_inversion;
+  core.wave = g_wave;
 
-  const float s = voice.process(DT);
+  const float s = core.process(DT);
 
   /* Map -1..+1 -> 0..1023 for the 10-bit PWM DAC. */
   const uint16_t pwmSample =

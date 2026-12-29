@@ -55,7 +55,7 @@ struct RandomCV : Module {
 		LIGHTS_LEN
 	};
 
-	sc::RandomCvCore voice;
+	sc::RandomCvCore core;
 	dsp::SchmittTrigger clockTrig;
 	dsp::SchmittTrigger reseedInputTrig;
 	dsp::BooleanTrigger reseedParamTrig;
@@ -74,7 +74,7 @@ struct RandomCV : Module {
 	}
 
 	void onReset() override {
-		voice.seed(0xDEADBEEFu);
+		core.seed(0xDEADBEEFu);
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -85,13 +85,13 @@ struct RandomCV : Module {
 
 		// Reseed: rising edge on F2 input or front-panel button press.
 		if (reseedInputTrig.process(inputs[RESEED_INPUT].getVoltage(), 0.1f, 1.f))
-			voice.randomize();
+			core.randomize();
 		if (reseedParamTrig.process(params[RESEED_PARAM].getValue() > 0.5f))
-			voice.randomize();
+			core.randomize();
 
 		// Clock: advance the sequencer on a rising edge.
 		const bool clockRose = clockTrig.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
-		const sc::RandomCvFrame frame = voice.step(clockRose, p);
+		const sc::RandomCvFrame frame = core.step(clockRose, p);
 
 		// Gate: 2 ms pulse on steps that fire (matches firmware 2 ms pulse width).
 		if (clockRose && frame.gate)

@@ -98,7 +98,7 @@ uint sliceLed;    // PWM slice for LED brightness
 // One ~2.5 s int16 arena, reused by whichever algorithm runs (see
 // FxPlatformCore's memory note). Sized from the audio rate at compile time.
 static int16_t fxArena[(uint32_t)(sc::kFxArenaSec * mod2::AUDIO_FS) + 64];
-sc::FxPlatformCore fx;
+sc::FxPlatformCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -117,7 +117,7 @@ volatile bool    g_actionReq = false;
  *  PWM interrupt service routine (~36.6 kHz)
  *  All DSP + core-state mutation happens here so loop() only ever writes the
  *  volatile shadows above; the algorithm swap (arena clear) is performed by
- *  fx.process() while it is muted, so the long clear never clicks.
+ *  core.process() while it is muted, so the long clear never clicks.
  * ==================================================================== */
 void __isr onPwmWrap()
 {
@@ -126,21 +126,21 @@ void __isr onPwmWrap()
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
 
   /* --- consume loop() requests --------------------------------------- */
-  if (g_algoReq)   { g_algoReq = false;   fx.requestAlgorithm(g_algoReqTo); }
-  if (g_actionReq) { g_actionReq = false; fx.action(); }
+  if (g_algoReq)   { g_algoReq = false;   core.requestAlgorithm(g_algoReqTo); }
+  if (g_actionReq) { g_actionReq = false; core.action(); }
 
   /* --- IN1 rising edge: clock / tap / trigger (per algorithm) --------- */
   static bool lastIn1 = false;
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
-  if (in1 && !lastIn1) fx.onClock();
+  if (in1 && !lastIn1) core.onClock();
   lastIn1 = in1;
 
   /* --- IN2 level: gate action (per algorithm) ------------------------- */
-  fx.setGate(digitalRead(mod2::IN2_PIN) == HIGH);
+  core.setGate(digitalRead(mod2::IN2_PIN) == HIGH);
 
   /* --- controls + run the active algorithm --------------------------- */
-  fx.setControls(g_main, g_char, g_wet);
-  float out = fx.process(in, 1.0f / mod2::AUDIO_FS);
+  core.setControls(g_main, g_char, g_wet);
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -150,7 +150,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(fx.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -181,7 +181,7 @@ void setup()
   pinMode(mod2::BUTTON_PIN, INPUT_PULLUP);  // algorithm / action / shift button
   analogReadResolution(10);
 
-  fx.init(fxArena, sizeof(fxArena) / sizeof(fxArena[0]));
+  core.init(fxArena, sizeof(fxArena) / sizeof(fxArena[0]));
 
   /* --- persisted settings -------------------------------------------- */
   EEPROM.begin(256);
@@ -192,11 +192,11 @@ void setup()
     uint8_t a = s.algorithm < sc::FX_ALGO_COUNT ? s.algorithm : 0;
     for (uint8_t i = 0; i < sc::FX_ALGO_COUNT; i++) {
       uint8_t cnt = sc::fxModeCount(i);
-      fx.modeOf[i] = (cnt && s.modeOf[i] < cnt) ? s.modeOf[i] : 0;
+      core.modeOf[i] = (cnt && s.modeOf[i] < cnt) ? s.modeOf[i] : 0;
     }
     // Snap directly to the saved algorithm (no fade at boot).
-    fx.algo = fx.pendingAlgo = a;
-    fx.initActive();
+    core.algo = core.pendingAlgo = a;
+    core.initActive();
   }
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
@@ -210,7 +210,7 @@ void setup()
 void loop()
 {
   /* --- control-rate hook (ring-mod pitch tracker; no-op otherwise) ---- */
-  fx.analyze(mod2::AUDIO_FS);
+  core.analyze(mod2::AUDIO_FS);
 
   /* --- pots, one-pole smoothed ---------------------------------------- */
   static float pot1 = 0.0f, pot2 = 0.0f;
@@ -260,7 +260,7 @@ void loop()
   /* Long press (still held, not shifting) fires the per-algorithm action once. */
   if (pressed && !adjustingWet && !actionFired &&
       now - pressStartMs >= LONG_PRESS_MS) {
-    g_actionReq = true;   // ISR calls fx.action()
+    g_actionReq = true;   // ISR calls core.action()
     actionFired = true;
     dirty = true;
     lastChangeMs = now;
@@ -274,7 +274,7 @@ void loop()
       mainPickup.pickupActive = true;
     } else if (!actionFired && now - pressStartMs < SHORT_PRESS_MS) {
       /* Short press = next algorithm. */
-      uint8_t next = (uint8_t)((fx.algorithm() + 1) % sc::FX_ALGO_COUNT);
+      uint8_t next = (uint8_t)((core.algorithm() + 1) % sc::FX_ALGO_COUNT);
       g_algoReqTo = next;
       g_algoReq = true;
       dirty = true;
@@ -308,9 +308,9 @@ void loop()
   if (dirty && !pressed && now - lastChangeMs > SAVE_DELAY_MS) {
     Settings s;
     s.magic = SETTINGS_MAGIC;
-    s.algorithm = fx.algorithm();
+    s.algorithm = core.algorithm();
     s.wet = g_wet;
-    for (uint8_t i = 0; i < sc::FX_ALGO_COUNT; i++) s.modeOf[i] = fx.modeOf[i];
+    for (uint8_t i = 0; i < sc::FX_ALGO_COUNT; i++) s.modeOf[i] = core.modeOf[i];
     EEPROM.put(0, s);
     EEPROM.commit();
     dirty = false;

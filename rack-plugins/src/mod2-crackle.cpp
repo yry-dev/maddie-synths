@@ -78,7 +78,7 @@ struct Crackle : Mod2Module {
 	enum LightId { CRACKLE_LIGHT, LIGHTS_LEN };
 
 	// The whole model lives in the shared core (same code as the firmware).
-	sc::CrackleCore voice;
+	sc::CrackleCore core;
 
 	dsp::SchmittTrigger gateTrigger;
 
@@ -102,26 +102,26 @@ struct Crackle : Mod2Module {
 		configInput(CV_INPUT, "Density CV");
 		configOutput(AUDIO_OUTPUT, "Audio");
 
-		voice.reset();
+		core.reset();
 	}
 
-	void onReset() override { voice.reset(); }
+	void onReset() override { core.reset(); }
 
 	void process(const ProcessArgs& args) override {
 		const bool digital = params[MODE_PARAM].getValue() > 0.5f;
-		voice.setDigital(digital);
+		core.setDigital(digital);
 
 		// +/-5 V of CV sweeps the whole density range on top of the knob, which
 		// is the closest Rack equivalent of GRAINS summing its rate CV into POT1.
 		const float density = clamp(params[DENSITY_PARAM].getValue() +
 		                                inputs[CV_INPUT].getVoltage() * 0.2f,
 		                            0.f, 1.f);
-		voice.setParams(density, params[GAIN_PARAM].getValue(),
+		core.setParams(density, params[GAIN_PARAM].getValue(),
 		                params[LENGTH_PARAM].getValue());
 
 		// IN2 is a level gate on the hardware, so treat it as one here too
 		// (>1 V, the accent threshold the other Mod2 drum ports use).
-		voice.setAccent(inputs[ACCENT_INPUT].getVoltage() > 1.f);
+		core.setAccent(inputs[ACCENT_INPUT].getVoltage() > 1.f);
 
 		// Button: hold = manual pop, click = swap output mode.
 		const bool btn = params[TRIG_PARAM].getValue() > 0.5f;
@@ -142,9 +142,9 @@ struct Crackle : Mod2Module {
 		btnPrev = btn;
 
 		if (gateTrigger.process(inputs[TRIG_INPUT].getVoltage(), 0.1f, 1.f) || buttonTrig)
-			voice.trigger();
+			core.trigger();
 
-		const sc::CrackleFrame f = voice.process(args.sampleTime);
+		const sc::CrackleFrame f = core.process(args.sampleTime);
 		// Analog crackles are bipolar audio; digital pops keep upstream's
 		// unipolar gate shape, so they read as 0..+10 V rather than +/-5 V.
 		outputs[AUDIO_OUTPUT].setVoltage(digital ? f.audio * 10.f : f.audio * 5.f);

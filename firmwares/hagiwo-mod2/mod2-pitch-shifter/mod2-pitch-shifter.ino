@@ -88,7 +88,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // ~110 ms int16 arena in SRAM — holds the 100 ms max grain plus headroom.
 static int16_t pitchArena[(uint32_t)(sc::kPitchBufferSec * mod2::AUDIO_FS) + 16];
-sc::PitchShifterCore pitch;
+sc::PitchShifterCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -110,12 +110,12 @@ void __isr onPwmWrap()
 
   /* --- IN2: latch an octave-down while the gate is HIGH -------------- */
   const bool octDownLatch = digitalRead(mod2::IN2_PIN) == HIGH;
-  pitch.mode      = octDownLatch ? (uint8_t)sc::PITCH_OCT_DOWN : g_mode;
-  pitch.semitones = g_semitones;
-  pitch.grainSec  = g_grainSec;
-  pitch.wet       = g_wet;
-  pitch.feedback  = g_feedback;
-  float out = pitch.process(in, 1.0f / mod2::AUDIO_FS);
+  core.mode      = octDownLatch ? (uint8_t)sc::PITCH_OCT_DOWN : g_mode;
+  core.semitones = g_semitones;
+  core.grainSec  = g_grainSec;
+  core.wet       = g_wet;
+  core.feedback  = g_feedback;
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -125,7 +125,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(pitch.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -165,7 +165,7 @@ void setup()
     g_mode = s.mode < sc::PITCH_MODE_COUNT ? s.mode : sc::PITCH_FREE;
   }
 
-  pitch.init(pitchArena, sizeof(pitchArena) / sizeof(pitchArena[0]));
+  core.init(pitchArena, sizeof(pitchArena) / sizeof(pitchArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

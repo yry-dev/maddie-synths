@@ -123,7 +123,7 @@ const unsigned long kGateDelayMs =
 const uint8_t kInversionCount = 4;   // button cycles 0..3
 const int kEepromInversionAddr = 0;  // one byte
 
-sc::ArpCore arp;
+sc::ArpCore core;
 sc::ArpPitchFilter pitchFilter;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
@@ -181,7 +181,7 @@ void setup() {
   // Seed the random styles from a floating ADC, as upstream seeded from A5.
   uint32_t s = ((uint32_t)analogRead(mod1::PIN_CV3) << 16) ^
                (uint32_t)analogRead(mod1::PIN_CV2);
-  arp.seed(s);
+  core.seed(s);
 
   pitchFilter.reset((uint16_t)analogRead(mod1::PIN_POT1));
   chordSmooth = (uint16_t)analogRead(mod1::PIN_POT2);
@@ -202,7 +202,7 @@ void loop() {
   if (!buttonHeld && buttonDebounce.state() == LOW &&
       (currentMillis - buttonDownMillis) >= kHoldMs) {
     buttonHeld = true;
-    arp.reset();
+    core.reset();
   }
   if (buttonDebounce.rose() && !buttonHeld) {
     inversion = (uint8_t)((inversion + 1) % kInversionCount);
@@ -214,9 +214,9 @@ void loop() {
   // — which is what makes it safe to drive an envelope from.
   clockEdge.update((uint8_t)digitalRead(mod1::PIN_F1));
   if (clockEdge.rose()) {
-    arp.step(sc::arpSelectChord(chordSmooth / 1023.0f),
+    core.step(sc::arpSelectChord(chordSmooth / 1023.0f),
              sc::arpSelectStyle(styleSmooth / 1023.0f), inversion);
-    writePitchCv(arp.pitchCv(rootSemitone));
+    writePitchCv(core.pitchCv(rootSemitone));
     gateDueMillis = currentMillis + kGateDelayMs;
     gatePending = true;
   } else if (clockEdge.fell()) {
@@ -245,6 +245,6 @@ void loop() {
     // moving the CV) transposes what is already sounding rather than waiting
     // for the next clock. Upstream got this for free by rebuilding its output
     // at the audio rate.
-    writePitchCv(arp.pitchCv(rootSemitone));
+    writePitchCv(core.pitchCv(rootSemitone));
   }
 }

@@ -82,12 +82,12 @@ struct Quant : Module {
 		LIGHTS_LEN
 	};
 
-	sc::QuantCore quant;
+	sc::QuantCore core;
 	dsp::PulseGenerator notePulse;
 
 	Quant();
 
-	void onReset() override { quant.reset(); }
+	void onReset() override { core.reset(); }
 
 	void process(const ProcessArgs& args) override {
 		// Pitch CV sums into TUNE in ADC counts, exactly as the firmware's
@@ -100,12 +100,12 @@ struct Quant : Module {
 		const uint8_t scale = sc::quantSelectScale(params[BANK_PARAM].getValue() / 2.f,
 		                                           params[SCALE_PARAM].getValue());
 
-		if (quant.step(args.sampleTime, adc, scale))
+		if (core.step(args.sampleTime, adc, scale))
 			notePulse.trigger(0.01f);  // 10 ms, the firmware's trigger width
 
 		const bool pulseHigh = notePulse.process(args.sampleTime);
 
-		outputs[F3_OUTPUT].setVoltage(quant.volts());
+		outputs[F3_OUTPUT].setVoltage(core.volts());
 		outputs[F4_OUTPUT].setVoltage(pulseHigh ? 10.f : 0.f);
 
 		// Same flash level the firmware writes to the LED (200/255).
@@ -143,7 +143,7 @@ Quant::Quant() {
 
 	// The engine is a plain aggregate; the firmware resets it in setup(), so
 	// mirror that here — Rack only calls onReset() for an explicit Initialize.
-	quant.reset();
+	core.reset();
 }
 
 struct QuantWidget : ModuleWidget {

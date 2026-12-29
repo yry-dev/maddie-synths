@@ -96,7 +96,7 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::BitcrusherCore crusher;
+sc::BitcrusherCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-vco). */
@@ -134,12 +134,12 @@ void __isr onPwmWrap()
   const bool useExt = samplesSinceTick < EXT_CLOCK_WINDOW;
 
   /* --- crush ---------------------------------------------------------- */
-  crusher.rateHz = g_rateHz;
-  crusher.bits   = g_bits;
-  crusher.mode   = g_mode;
-  crusher.drive  = g_drive;
-  crusher.wet    = g_wet;
-  float out = crusher.process(in, 1.0f / mod2::AUDIO_FS, useExt, tick);
+  core.rateHz = g_rateHz;
+  core.bits   = g_bits;
+  core.mode   = g_mode;
+  core.drive  = g_drive;
+  core.wet    = g_wet;
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS, useExt, tick);
 
   /* --- IN2: bypass gate (HIGH = pass the dry input) ------------------- */
   if (digitalRead(mod2::IN2_PIN) == HIGH)

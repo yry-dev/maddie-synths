@@ -90,7 +90,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // One period at the lowest tuned frequency (~3.7 KB int16 arena in SRAM).
 static int16_t combArena[(uint32_t)(mod2::AUDIO_FS / sc::kCombMinFreq) + 16];
-sc::CombCore comb;
+sc::CombCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -112,13 +112,13 @@ void __isr onPwmWrap()
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
 
   /* --- comb ----------------------------------------------------------- */
-  comb.freqHz   = g_freqHz;
-  comb.feedback = g_feedback;
-  comb.damping  = g_damping;
-  comb.mode     = g_mode;
-  comb.wet      = g_wet;
-  comb.fbKill   = digitalRead(mod2::IN2_PIN) == HIGH;  // choke the ring while high
-  float out = comb.process(in, 1.0f / mod2::AUDIO_FS);
+  core.freqHz   = g_freqHz;
+  core.feedback = g_feedback;
+  core.damping  = g_damping;
+  core.mode     = g_mode;
+  core.wet      = g_wet;
+  core.fbKill   = digitalRead(mod2::IN2_PIN) == HIGH;  // choke the ring while high
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -128,7 +128,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(comb.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -171,7 +171,7 @@ void setup()
     quantize = s.quantize != 0;
   }
 
-  comb.init(combArena, sizeof(combArena) / sizeof(combArena[0]));
+  core.init(combArena, sizeof(combArena) / sizeof(combArena[0]));
 
   g_quantize = quantize;
 

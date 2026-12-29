@@ -89,7 +89,7 @@ uint sliceIRQ;
 float sampleRateInv = 0.0f;
 
 // Shared synthesis core (renders every mode; same DSP as the VCV Rack port).
-sc::SpiralCore spiral;
+sc::SpiralCore core;
 
 volatile uint8_t currentMode = 0;
 volatile bool    directionUp = true;
@@ -101,7 +101,7 @@ volatile bool    directionUp = true;
 
 void __isr onPwmWrap()
 {
-  float sample = spiral.process(sampleRateInv);
+  float sample = core.process(sampleRateInv);
 
   float output = MID_LEVEL + MID_LEVEL * sample;
   if (output < 0.0f) output = 0.0f;
@@ -118,7 +118,7 @@ void __isr onPwmWrap()
 
 void setup()
 {
-  spiral.reset();
+  core.reset();
 
   pinMode(A0, INPUT);
   pinMode(A1, INPUT);
@@ -187,9 +187,9 @@ void loop()
   float speed     = analogRead(A1) / 1023.0f;
   float aux       = analogRead(A2) / 1023.0f;
 
-  spiral.setMode(currentMode);
-  spiral.setDirection(directionUp);
-  spiral.setParams(centerOct, speed, aux);
+  core.setMode(currentMode);
+  core.setDirection(directionUp);
+  core.setParams(centerOct, speed, aux);
 
   delay(1);
 }

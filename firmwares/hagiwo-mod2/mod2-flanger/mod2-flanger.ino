@@ -87,7 +87,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // ~20 ms int16 arena in SRAM — the tap never reaches past kFlangerBufferSec.
 static int16_t flangerArena[(uint32_t)(sc::kFlangerBufferSec * mod2::AUDIO_FS) + 16];
-sc::FlangerCore flanger;
+sc::FlangerCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-bitcrusher). */
@@ -115,18 +115,18 @@ void __isr onPwmWrap()
   /* --- IN1: LFO retrigger (sample-accurate edge detect) --------------- */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
   if (in1 && !isrLastIn1)
-    flanger.retrigger();
+    core.retrigger();
   isrLastIn1 = in1;
 
   /* --- flange ---------------------------------------------------------- */
-  flanger.rateHz    = g_rateHz;
-  flanger.manual    = g_manual;
-  flanger.manualPos = g_manualPos;
-  flanger.feedback  = g_feedback;
-  flanger.depth     = g_depth;
-  flanger.shape     = g_shape;
-  flanger.wet       = g_wet;
-  float out = flanger.process(in, 1.0f / mod2::AUDIO_FS);
+  core.rateHz    = g_rateHz;
+  core.manual    = g_manual;
+  core.manualPos = g_manualPos;
+  core.feedback  = g_feedback;
+  core.depth     = g_depth;
+  core.shape     = g_shape;
+  core.wet       = g_wet;
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   /* --- IN2: bypass gate (HIGH = pass the dry input) ------------------- */
   if (digitalRead(mod2::IN2_PIN) == HIGH)
@@ -140,7 +140,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(flanger.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -181,7 +181,7 @@ void setup()
     g_shape = s.shape < sc::FLANGER_SHAPE_COUNT ? s.shape : sc::FLANGER_TRI;
   }
 
-  flanger.init(flangerArena, sizeof(flangerArena) / sizeof(flangerArena[0]));
+  core.init(flangerArena, sizeof(flangerArena) / sizeof(flangerArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

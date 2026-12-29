@@ -90,7 +90,7 @@ uint sliceAudio;
 uint sliceIRQ;
 
 // Shared synthesis core (all DSP for the seven modes lives here).
-sc::FluxCore flux;
+sc::FluxCore core;
 
 
 /* ═══════════════════════════════════════════════════════════════════════════
@@ -99,7 +99,7 @@ sc::FluxCore flux;
 
 void __isr onPwmWrap()
 {
-  const float sample = flux.process(AUDIO_DT);  // -1..+1, output stage applied
+  const float sample = core.process(AUDIO_DT);  // -1..+1, output stage applied
 
   float output = MID_LEVEL + MID_LEVEL * sample;
   if (output < 0.0f) output = 0.0f;
@@ -122,7 +122,7 @@ void setup()
   pinMode(mod2::BUTTON_PIN, INPUT_PULLUP);
   pinMode(mod2::LED_PIN, OUTPUT);
 
-  flux.reset();
+  core.reset();
 
   // Audio PWM + ~36.6 kHz wrap-IRQ setup (shared).
   mod2::initAudioPwm(sliceAudio, sliceIRQ, onPwmWrap);
@@ -154,14 +154,14 @@ void loop()
   // Long press: manual trigger / pluck.
   if (btn == LOW && !btnHandled && (now - btnDownTime >= LONG_PRESS_MS))
   {
-    flux.trigger();
+    core.trigger();
     btnHandled = true;
   }
 
   // Short press (release): cycle mode.
   if (lastBtn == LOW && btn == HIGH && !btnHandled && (now - btnDownTime >= DEBOUNCE_MS))
   {
-    flux.setMode((flux.mode + 1) % sc::kFluxNumModes);
+    core.setMode((core.mode + 1) % sc::kFluxNumModes);
   }
 
   lastBtn = btn;
@@ -174,10 +174,10 @@ void loop()
 
   const float speed = analogRead(A1) / 1023.0f;
   const float aux   = analogRead(A2) / 1023.0f;
-  flux.setParams(centerFreq, speed, aux);
+  core.setParams(centerFreq, speed, aux);
 
   // LED: brief blink whenever the core fires a trigger (auto or manual).
-  if (flux.consumeFired())
+  if (core.consumeFired())
   {
     digitalWrite(mod2::LED_PIN, HIGH);
     ledOffTime = now + LED_BLINK_MS;

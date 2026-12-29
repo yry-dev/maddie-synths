@@ -97,32 +97,32 @@ struct DivMult : Module {
 		LIGHTS_LEN
 	};
 
-	sc::DivMultCore engine;
+	sc::DivMultCore core;
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger resetBtnTrigger;
 
 	DivMult();
 
-	void onReset() override { engine.reset(); }
+	void onReset() override { core.reset(); }
 
 	void process(const ProcessArgs& args) override {
 		if (resetBtnTrigger.process(params[RESET_PARAM].getValue() > 0.5f))
-			engine.reset();
+			core.reset();
 
 		// Ratios and width, mapped by the same helpers the firmware uses. The
 		// engine applies the selector hysteresis and debounces a ratio change
 		// itself (upstream's OPTION_WAIT).
-		engine.setRatioPot(0, params[RATIO_A_PARAM].getValue());
-		engine.setRatioPot(1, params[RATIO_B_PARAM].getValue());
-		engine.setOption(2, sc::kDivMultUnity);  // F4 is always the x1 thru
-		engine.setPulseWidth(params[WIDTH_PARAM].getValue());
+		core.setRatioPot(0, params[RATIO_A_PARAM].getValue());
+		core.setRatioPot(1, params[RATIO_B_PARAM].getValue());
+		core.setOption(2, sc::kDivMultUnity);  // F4 is always the x1 thru
+		core.setPulseWidth(params[WIDTH_PARAM].getValue());
 
 		const bool clockRose = clockTrigger.process(inputs[F1_CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
-		engine.step(args.sampleTime, clockRose);
+		core.step(args.sampleTime, clockRose);
 
-		const bool a    = engine.out(0);
-		const bool b    = engine.out(1);
-		const bool thru = engine.out(2);
+		const bool a    = core.out(0);
+		const bool b    = core.out(1);
+		const bool thru = core.out(2);
 
 		outputs[F2_A_OUTPUT].setVoltage(a ? 10.f : 0.f);
 		outputs[F3_B_OUTPUT].setVoltage(b ? 10.f : 0.f);
@@ -145,7 +145,7 @@ struct DivMultRatioQuantity : ParamQuantity {
 		DivMult* m = dynamic_cast<DivMult*>(module);
 		if (!m)
 			return sc::divMultRatioName(sc::divMultOptionFromPot(getValue()));
-		return sc::divMultRatioName(m->engine.tracks[track].option);
+		return sc::divMultRatioName(m->core.tracks[track].option);
 	}
 };
 

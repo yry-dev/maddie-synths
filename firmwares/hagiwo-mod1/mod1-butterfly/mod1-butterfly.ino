@@ -72,7 +72,7 @@ mod1::DebouncedInput buttonDebounce(50, HIGH);
 mod1::EdgeInput triggerEdge(LOW);
 
 // Lorenz state lives in the shared core; dt is kept for the LED blink timing.
-sc::LorenzCore lorenz;
+sc::LorenzCore core;
 float dt = 0.01;
 
 void setup() {
@@ -124,7 +124,7 @@ void loop() {
   triggerEdge.update((uint8_t)digitalRead(triggerPin));
   if (triggerEdge.rose()) {
     // Rising edge detected — reset attractor
-    lorenz.reset();
+    core.reset();
   }
 
   // Read pots (normalised 0..1) and map to Lorenz parameters via the shared
@@ -134,12 +134,12 @@ void loop() {
   const float pot3 = analogRead(potBetaPin) / 1023.0f;
   const sc::LorenzParams lp = sc::lorenzMapParams(pot1, pot2, pot3, slowMode);
   dt = lp.dt;
-  lorenz.step(lp.sigma, lp.rho, lp.beta, lp.dt);
+  core.step(lp.sigma, lp.rho, lp.beta, lp.dt);
 
   // Map Lorenz outputs to PWM range
-  int pwmX = constrain(mapFloat(lorenz.x, -30, 30, 0, 255), 0, 255);
-  int pwmY = constrain(mapFloat(lorenz.y, -30, 30, 0, 255), 0, 255);
-  int pwmZ = constrain(mapFloat(lorenz.z, 0, 50, 0, 255), 0, 255);
+  int pwmX = constrain(mapFloat(core.x, -30, 30, 0, 255), 0, 255);
+  int pwmY = constrain(mapFloat(core.y, -30, 30, 0, 255), 0, 255);
+  int pwmZ = constrain(mapFloat(core.z, 0, 50, 0, 255), 0, 255);
 
   // Output PWM signals
   OCR1A = pwmX; // F2 - D9

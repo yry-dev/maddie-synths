@@ -59,7 +59,7 @@ struct TapTempo : Module {
 	};
 
 	// Timing state lives in the shared core (same defaults as the firmware).
-	sc::TapTempoCore clockCore;
+	sc::TapTempoCore core;
 
 	dsp::BooleanTrigger tapButton;
 
@@ -83,7 +83,7 @@ struct TapTempo : Module {
 	}
 
 	void onReset() override {
-		clockCore.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -91,7 +91,7 @@ struct TapTempo : Module {
 		const bool tapEdge = tapButton.process(params[TAP_PARAM].getValue() > 0.5f);
 
 		// Advance the shared engine; pots are the same 0..1 domain as adc/1023.
-		const sc::TapTempoEdges e = clockCore.process(
+		const sc::TapTempoEdges e = core.process(
 			args.sampleTime,
 			tapEdge,
 			params[MULT_PARAM].getValue(),

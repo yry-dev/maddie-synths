@@ -57,7 +57,7 @@ struct Claves : Mod2Module {
 	};
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::ClavesCore voice;
+	sc::ClavesCore core;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::BooleanTrigger buttonTrigger;
@@ -84,11 +84,11 @@ struct Claves : Mod2Module {
 		const float level = params[PITCH_PARAM].getValue() * 5.f + inputs[CV_INPUT].getVoltage();
 		const float freq = clamp(50.f * std::pow(2.f, level), 1.f, 1500.f);
 
-		voice.strike(decayRate, waveMorph, freq);
+		core.strike(decayRate, waveMorph, freq);
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -99,7 +99,7 @@ struct Claves : Mod2Module {
 			strike();
 
 		// One sample from the shared core: audio in -1..1, envelope in 0..1.
-		const sc::ClavesFrame f = voice.process(args.sampleTime);
+		const sc::ClavesFrame f = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(f.audio * 5.f); // -1..1 -> +/-5V (Vpp 10V)
 		lights[ENV_LIGHT].setBrightnessSmooth(f.env, args.sampleTime);
 	}

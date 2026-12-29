@@ -422,7 +422,7 @@ class SettingsStore {
 };
 
 // ── Globals ────────────────────────────────────────────────────────────────
-sc::ClkCore clk;
+sc::ClkCore core;
 sc::ClkTapTempo tapTempo;
 sc::ClkPauseState pauseState;
 sc::ClkChangeTimeout bpmChange;
@@ -462,39 +462,39 @@ inline uint16_t compareFor(float intervalSec) {
 }
 
 // Which physical pin carries the fast line depends on the ratio's direction.
-inline uint8_t fastPin() { return clk.superdivision() ? PIN_BEAT : PIN_DIV; }
-inline uint8_t slowPin() { return clk.superdivision() ? PIN_DIV : PIN_BEAT; }
+inline uint8_t fastPin() { return core.superdivision() ? PIN_BEAT : PIN_DIV; }
+inline uint8_t slowPin() { return core.superdivision() ? PIN_DIV : PIN_BEAT; }
 
 // The jacks belong to the ISRs while the timer is running: if the main loop also
 // wrote them it could clobber a pulse the ISR had just raised (or hold one open),
 // so it only ever mirrors the levels onto the LEDs. This split is the original's
 // too -- its loop wrote LED_A / LED_B and nothing else.
 inline void writeLeds() {
-  digitalWrite(PIN_LED_BEAT, clk.beatOut() ? HIGH : LOW);
-  digitalWrite(PIN_LED_DIV, clk.divOut() ? HIGH : LOW);
+  digitalWrite(PIN_LED_BEAT, core.beatOut() ? HIGH : LOW);
+  digitalWrite(PIN_LED_DIV, core.divOut() ? HIGH : LOW);
 }
 
 // Drive the jacks directly. Only safe with the timer interrupts disabled, i.e.
 // while paused -- which is the one place the loop has to move them itself.
 inline void writeJacks() {
-  digitalWrite(PIN_BEAT, clk.beatOut() ? HIGH : LOW);
-  digitalWrite(PIN_DIV, clk.divOut() ? HIGH : LOW);
+  digitalWrite(PIN_BEAT, core.beatOut() ? HIGH : LOW);
+  digitalWrite(PIN_DIV, core.divOut() ? HIGH : LOW);
   writeLeds();
 }
 
 // Restart the bar and re-arm Timer1 on the engine's first interval.
 void resetTimer() {
   CLK_ATOMIC {
-    clk.reset();
-    OCR1A = compareFor(clk.firstIntervalSec());
+    core.reset();
+    OCR1A = compareFor(core.firstIntervalSec());
     TCNT1 = 0;
   }
   writeJacks();
 }
 
 void setTimerEnabled(bool on) {
-  if (on == clk.enabled) return;
-  clk.setEnabled(on);
+  if (on == core.enabled) return;
+  core.setEnabled(on);
   if (on) {
     TIMSK1 |= (1 << OCIE1A) | (1 << OCIE1B);
   } else {
@@ -506,14 +506,14 @@ void setTimerEnabled(bool on) {
 // advances the subdivision counter; this ISR only touches the pins and OCR1A.
 ISR(TIMER1_COMPA_vect) {
   TCNT1 = 0;
-  OCR1A = compareFor(clk.tick());
+  OCR1A = compareFor(core.tick());
   digitalWrite(fastPin(), HIGH);
-  if (clk.slowHigh) digitalWrite(slowPin(), HIGH);
+  if (core.slowHigh) digitalWrite(slowPin(), HIGH);
 }
 
 // COMPB: end of the 16 ms pulse — both lines low.
 ISR(TIMER1_COMPB_vect) {
-  clk.endPulse();
+  core.endPulse();
   digitalWrite(PIN_BEAT, LOW);
   digitalWrite(PIN_DIV, LOW);
 }
@@ -539,7 +539,7 @@ void setup() {
   display.tick();
 
   settingsStore.begin();
-  clk.loadSettings(settingsStore.settings());
+  core.loadSettings(settingsStore.settings());
   display.tick();
 
   // Timer1: phase-and-frequency-correct PWM with TOP = OCR1A, prescaler 1024, so
@@ -548,13 +548,13 @@ void setup() {
   TCCR1A = 0;
   TCCR1B = 0;
   TCNT1 = 0;
-  OCR1A = compareFor(clk.firstIntervalSec());
+  OCR1A = compareFor(core.firstIntervalSec());
   OCR1B = (uint16_t)(sc::kClkPulseSec * sc::kClkTimerHz);  // 250 ticks = 16 ms
   TCCR1A |= (0 << WGM11) | (1 << WGM10);
   TCCR1B |= (1 << WGM13) | (0 << WGM12);
   TCCR1B |= (1 << CS12) | (0 << CS11) | (1 << CS10);  // /1024
   interrupts();
-  clk.setEnabled(false);  // so setTimerEnabled() actually arms the interrupts
+  core.setEnabled(false);  // so setTimerEnabled() actually arms the interrupts
   setTimerEnabled(true);
   display.tick();
 
@@ -598,7 +598,7 @@ void loop() {
 
   char digits[sc::kClkDigits];
 
-  CLK_ATOMIC { clk.setBPMOffset(cvOffset); }
+  CLK_ATOMIC { core.setBPMOffset(cvOffset); }
   setTimerEnabled(!paused);
 
   if (paused) {
@@ -609,16 +609,16 @@ void loop() {
 
     if (pauseState.isTap(cPressed)) {
       // Nudge a stopped sequencer forward by exactly one step.
-      CLK_ATOMIC { clk.singleTick(); }
+      CLK_ATOMIC { core.singleTick(); }
       writeJacks();
       display.tickFor((uint16_t)(sc::kClkPulseSec * 1000.0f));
-      CLK_ATOMIC { clk.endPulse(); }
+      CLK_ATOMIC { core.endPulse(); }
       writeJacks();
     } else if (cPressed) {
       sc::clkFormatFill(digits, 'F');  // full reset
       if (cButton.isLongHold()) {
         settingsStore.restoreDefaults();
-        CLK_ATOMIC { clk.loadSettings(settingsStore.settings()); }
+        CLK_ATOMIC { core.loadSettings(settingsStore.settings()); }
         display.show(digits);
         display.blink('F');
         resetTimer();
@@ -626,14 +626,14 @@ void loop() {
     } else if (aPressed) {
       sc::clkFormatFill(digits, 'S');  // save
       if (aButton.isLongHold()) {
-        settingsStore.write(clk.currentSettings());
+        settingsStore.write(core.currentSettings());
         display.show(digits);
         display.blink('S');
       }
     } else if (bPressed) {
       sc::clkFormatFill(digits, 'L');  // load
       if (bButton.isLongHold()) {
-        CLK_ATOMIC { clk.loadSettings(settingsStore.settings()); }
+        CLK_ATOMIC { core.loadSettings(settingsStore.settings()); }
         display.show(digits);
         display.blink('L');
         resetTimer();
@@ -641,24 +641,24 @@ void loop() {
     }
   } else if (aPressed) {
     int8_t subdiv;
-    CLK_ATOMIC { subdiv = clk.incrementSubdivisions(knobMotion); }
+    CLK_ATOMIC { subdiv = core.incrementSubdivisions(knobMotion); }
     sc::clkFormatSubdiv(digits, subdiv);
   } else if (bPressed) {
     // Swing moves three points per detent — the full ±75 range in half a turn.
     int8_t swing;
-    CLK_ATOMIC { swing = clk.incrementSwing((int16_t)(3 * knobMotion)); }
+    CLK_ATOMIC { swing = core.incrementSwing((int16_t)(3 * knobMotion)); }
     sc::clkFormatNumber(digits, swing);
   } else if (cPressed && tapTempo.isActive()) {
-    CLK_ATOMIC { clk.setBaseBPM(tapBpm); }
+    CLK_ATOMIC { core.setBaseBPM(tapBpm); }
     bpmChange.noteChanged();
     sc::clkFormatNumber(digits, (int16_t)tapBpm);
   } else {
     uint16_t base;
-    CLK_ATOMIC { base = clk.incrementBaseBPM(knobMotion); }
+    CLK_ATOMIC { base = core.incrementBaseBPM(knobMotion); }
     if (knobMotion != 0) bpmChange.noteChanged();
     // While the encoder is moving show the tempo being dialled in; once it
     // settles, show the true rate including the CV offset.
-    sc::clkFormatNumber(digits, (int16_t)(bpmChange.isChanging() ? base : clk.bpm()));
+    sc::clkFormatNumber(digits, (int16_t)(bpmChange.isChanging() ? base : core.bpm()));
   }
 
   display.show(digits);

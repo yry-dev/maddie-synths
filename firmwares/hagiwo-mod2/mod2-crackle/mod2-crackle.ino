@@ -131,7 +131,7 @@ uint sliceIRQ;
 uint sliceLED;
 
 // Shared synthesis core (the whole crackle model lives here).
-sc::CrackleCore crackle;
+sc::CrackleCore core;
 
 // LED peak-hold level, owned by the ISR.
 float ledLevel = 0.0f;
@@ -155,11 +155,11 @@ uint32_t saveDueAt = 0;
 void __isr onPwmWrap()
 {
   if (reqCrackle) {
-    crackle.trigger();
+    core.trigger();
     reqCrackle = false;
   }
 
-  const sc::CrackleFrame f = crackle.process(AUDIO_DT);
+  const sc::CrackleFrame f = core.process(AUDIO_DT);
 
   // Analog mode is ordinary bipolar audio swinging around mid-scale. Digital
   // mode reproduces GRAINS's gate pin instead: it rests at 0, not mid-scale,
@@ -206,8 +206,8 @@ void setup()
     digitalMode = (stored != 0);
   }
 
-  crackle.reset();
-  crackle.setDigital(digitalMode);
+  core.reset();
+  core.setDigital(digitalMode);
 
   sliceLED = mod2::initPwmOutput10bit(mod2::LED_PIN);
   mod2::initAudioPwm(sliceAudio, sliceIRQ, onPwmWrap);
@@ -243,7 +243,7 @@ void loop()
   if (lastBtn == LOW && btn == HIGH && !btnHandled &&
       (now - btnDownTime >= DEBOUNCE_MS)) {
     digitalMode = !digitalMode;
-    crackle.setDigital(digitalMode);
+    core.setDigital(digitalMode);
     pendingSave = true;
     saveDueAt = now + SAVE_DEBOUNCE_MS;
   }
@@ -257,7 +257,7 @@ void loop()
   lastIn1 = in1;
 
   /* ---- IN2: accent gate — hold high for full-volume crackles ------------- */
-  crackle.setAccent(digitalRead(mod2::IN2_PIN) == HIGH);
+  core.setAccent(digitalRead(mod2::IN2_PIN) == HIGH);
 
   /* ---- Pots ------------------------------------------------------------- */
   // A2 carries POT3 summed with the CV jack, which is why CV lands on LENGTH
@@ -265,7 +265,7 @@ void loop()
   const float density = analogRead(A0) / 1023.0f;
   const float gain    = analogRead(A1) / 1023.0f;
   const float length  = analogRead(A2) / 1023.0f;
-  crackle.setParams(density, gain, length);
+  core.setParams(density, gain, length);
 
   /* ---- Deferred flash write --------------------------------------------- */
   if (pendingSave && (int32_t)(now - saveDueAt) >= 0) {

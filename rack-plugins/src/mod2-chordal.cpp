@@ -74,7 +74,7 @@ struct Chordal : Mod2Module {
 	static constexpr float ROOT_MIN_HZ = 32.703f;
 	static constexpr float VOCT_SPAN = 8.3f * (33.0f / 55.0f);
 
-	sc::ChordalCore voice;
+	sc::ChordalCore core;
 	dsp::SchmittTrigger inversionTrigger;
 	dsp::BooleanTrigger waveButton;
 
@@ -116,7 +116,7 @@ struct Chordal : Mod2Module {
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 		waveMode = sc::kChordalSquare;
 		inversion = 0;
 	}
@@ -133,16 +133,16 @@ struct Chordal : Mod2Module {
 		// Root pitch: knob gives C0 up ~5 octaves, CV adds true 1 V/oct.
 		const float oct = params[PITCH_PARAM].getValue() * VOCT_SPAN
 			+ inputs[CV_INPUT].getVoltage();
-		voice.rootFreq = clamp(ROOT_MIN_HZ * std::pow(2.0f, oct), 1.f, 20000.f);
+		core.rootFreq = clamp(ROOT_MIN_HZ * std::pow(2.0f, oct), 1.f, 20000.f);
 
-		voice.chord = (uint8_t) clamp((int) std::round(params[CHORD_PARAM].getValue()),
+		core.chord = (uint8_t) clamp((int) std::round(params[CHORD_PARAM].getValue()),
 			0, sc::kChordalNumChords - 1);
-		voice.mix = params[MIX_PARAM].getValue();
-		voice.inversion = (uint8_t) inversion;
-		voice.wave = (uint8_t) waveMode;
+		core.mix = params[MIX_PARAM].getValue();
+		core.inversion = (uint8_t) inversion;
+		core.wave = (uint8_t) waveMode;
 
 		// One sample from the shared core: audio in -1..+1 -> ±5 V (Vpp 10 V).
-		outputs[AUDIO_OUTPUT].setVoltage(voice.process(args.sampleTime) * 5.f);
+		outputs[AUDIO_OUTPUT].setVoltage(core.process(args.sampleTime) * 5.f);
 
 		// LED tracks the wave mode, like the firmware (1/3, 2/3, full).
 		lights[WAVE_LIGHT].setBrightness((waveMode + 1) / (float) sc::kChordalWaveCount);

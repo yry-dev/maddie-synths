@@ -85,7 +85,7 @@ struct Byte : Mod2Module {
 
 	// The bytebeat itself lives in the shared core (same arithmetic as the
 	// firmware, evaluated at its own base rate and held in between).
-	sc::ByteCore voice;
+	sc::ByteCore core;
 	dsp::SchmittTrigger resetTrigger;
 
 	// Short/long press detection on the single panel button (firmware behavior).
@@ -110,7 +110,7 @@ struct Byte : Mod2Module {
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -119,7 +119,7 @@ struct Byte : Mod2Module {
 		if (btn) {
 			btnHeld += args.sampleTime;
 			if (!longFired && btnHeld >= kLongPress) {
-				voice.restart();
+				core.restart();
 				longFired = true;
 			}
 		}
@@ -133,20 +133,20 @@ struct Byte : Mod2Module {
 		}
 		btnPrev = btn;
 
-		voice.setRateIndex((int) std::round(params[RATE_PARAM].getValue()));
+		core.setRateIndex((int) std::round(params[RATE_PARAM].getValue()));
 
 		if (resetTrigger.process(inputs[RESET_INPUT].getVoltage(), 0.1f, 1.f))
-			voice.restart();
+			core.restart();
 
-		voice.setPitch(params[PITCH_PARAM].getValue());
-		voice.setLevel(params[LEVEL_PARAM].getValue());
+		core.setPitch(params[PITCH_PARAM].getValue());
+		core.setLevel(params[LEVEL_PARAM].getValue());
 		// CV rides on top of the knob: 10 V sweeps the whole table, so a ramp or
 		// a sequencer scans the sixteen formulas.
-		voice.setExpression(params[BYTE_PARAM].getValue()
+		core.setExpression(params[BYTE_PARAM].getValue()
 			+ inputs[CV_INPUT].getVoltage() / 10.f);
-		voice.setAux(inputs[AUX_INPUT].getVoltage() / 10.f);
+		core.setAux(inputs[AUX_INPUT].getVoltage() / 10.f);
 
-		const sc::ByteFrame f = voice.process(args.sampleTime);
+		const sc::ByteFrame f = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(f.audio * 5.f);  // -1..1 -> +/-5V
 		lights[LEVEL_LIGHT].setBrightnessSmooth(f.env, args.sampleTime);
 	}

@@ -65,7 +65,7 @@ struct Flux : Mod2Module {
 	static constexpr int kNumModes = 7;
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::FluxCore voice;
+	sc::FluxCore core;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::PulseGenerator ledPulse;
@@ -90,20 +90,20 @@ struct Flux : Mod2Module {
 		configInput(CV_INPUT, "1V/Oct pitch");
 		configOutput(AUDIO_OUTPUT, "Audio");
 
-		voice.reset();
+		core.reset();
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
-		voice.setMode((uint8_t) std::round(params[MODE_PARAM].getValue()));
+		core.setMode((uint8_t) std::round(params[MODE_PARAM].getValue()));
 
 		// Pitch: knob sets 0..5 "volts", CV adds 1V/Oct on top. f = 32 * 2^level.
 		const float level = params[FREQ_PARAM].getValue() * 5.f + inputs[CV_INPUT].getVoltage();
 		const float freq = clamp(32.f * std::pow(2.f, level), 32.f, 2000.f);
-		voice.setParams(freq, params[RATE_PARAM].getValue(), params[CHAR_PARAM].getValue());
+		core.setParams(freq, params[RATE_PARAM].getValue(), params[CHAR_PARAM].getValue());
 
 		// Single button: short press cycles mode, long press triggers/plucks.
 		const bool btn = params[TRIG_PARAM].getValue() > 0.5f;
@@ -129,10 +129,10 @@ struct Flux : Mod2Module {
 		// Fire on IN1 rising edge or a long button press.
 		const bool gate = gateTrigger.process(inputs[TRIG_INPUT].getVoltage(), 0.1f, 1.f);
 		if (gate || buttonTrig)
-			voice.trigger();
+			core.trigger();
 
-		const float audio = voice.process(args.sampleTime);  // -1..+1
-		if (voice.consumeFired())
+		const float audio = core.process(args.sampleTime);  // -1..+1
+		if (core.consumeFired())
 			ledPulse.trigger(0.05f);
 
 		outputs[AUDIO_OUTPUT].setVoltage(audio * 5.f);  // -1..1 -> +/-5V (Vpp 10V)

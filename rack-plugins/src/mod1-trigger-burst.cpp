@@ -53,7 +53,7 @@ struct TriggerBurst : Module {
 		LIGHTS_LEN
 	};
 
-	sc::TriggerBurstCore burst;
+	sc::TriggerBurstCore core;
 
 	dsp::SchmittTrigger trigIn;
 	dsp::SchmittTrigger extClkIn;
@@ -76,7 +76,7 @@ struct TriggerBurst : Module {
 	}
 
 	void onReset() override {
-		burst.reset();
+		core.reset();
 		extClk.reset();
 	}
 
@@ -110,7 +110,7 @@ struct TriggerBurst : Module {
 		bool btnPress = manualBtn.process(params[MANUAL_PARAM].getValue() > 0.5f);
 
 		// --- Advance burst core ---
-		sc::TriggerBurstResult r = burst.process(
+		sc::TriggerBurstResult r = core.process(
 			args.sampleTime, trigRose || btnPress,
 			p.numTriggers, p.divRatio, clockPeriodSec
 		);

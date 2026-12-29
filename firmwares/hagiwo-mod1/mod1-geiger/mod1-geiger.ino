@@ -117,7 +117,7 @@ const int buttonPin     = mod1::PIN_BUTTON;  // Manual clock
 const int ledPin        = mod1::PIN_LED;     // Activity LED
 
 // Shared engine (probability model + pulse timer)
-sc::GeigerCore geiger;
+sc::GeigerCore core;
 
 // Clock edge detection on F1
 mod1::EdgeInput clockEdge(LOW);
@@ -150,7 +150,7 @@ void setup() {
 	pinMode(clockInputPin, INPUT);
 	pinMode(buttonPin,     INPUT_PULLUP);
 
-	geiger.seed(collectSeed());
+	core.seed(collectSeed());
 
 	pinMode(out1Pin, OUTPUT);
 	pinMode(out2Pin, OUTPUT);
@@ -185,7 +185,7 @@ void loop() {
 	bool clockRose = clockEdge.rose() || buttonDebounce.fell();
 
 	// 3) Draw / run the pulse timer down
-	sc::GeigerResult r = geiger.process(dt, clockRose, p);
+	sc::GeigerResult r = core.process(dt, clockRose, p);
 
 	// 4) Drive outputs
 	digitalWrite(out1Pin, r.out1 ? HIGH : LOW);

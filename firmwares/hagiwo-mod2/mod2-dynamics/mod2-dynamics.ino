@@ -85,7 +85,7 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::DynamicsCore dynamics;
+sc::DynamicsCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -109,16 +109,16 @@ void __isr onPwmWrap()
   static bool in1Prev = false;
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
   if (in1 && !in1Prev)
-    dynamics.duckTrigger();
+    core.duckTrigger();
   in1Prev = in1;
 
   /* --- dynamics ------------------------------------------------------- */
-  dynamics.amount     = g_amount;
-  dynamics.releaseSec = g_release;
-  dynamics.dryMix     = g_dryMix;
-  dynamics.outTrim    = g_outTrim;
-  dynamics.mode       = g_mode;
-  float out = dynamics.process(in, 1.0f / mod2::AUDIO_FS);
+  core.amount     = g_amount;
+  core.releaseSec = g_release;
+  core.dryMix     = g_dryMix;
+  core.outTrim    = g_outTrim;
+  core.mode       = g_mode;
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   /* --- IN2: bypass gate (HIGH = pass the dry input) ------------------- */
   if (digitalRead(mod2::IN2_PIN) == HIGH)
@@ -132,7 +132,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(dynamics.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -173,10 +173,10 @@ void setup()
     g_outTrim = sc::clampf(s.outTrim, 0.0f, 2.0f);
   }
 
-  dynamics.dryMix = g_dryMix;
-  dynamics.outTrim = g_outTrim;
-  dynamics.mode = g_mode;
-  dynamics.reset();
+  core.dryMix = g_dryMix;
+  core.outTrim = g_outTrim;
+  core.mode = g_mode;
+  core.reset();
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

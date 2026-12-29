@@ -90,7 +90,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // ~400 KB int16 ring = ~5.5 s at ~36.6 kHz (RP2350 has 520 KB SRAM).
 static int16_t freezeArena[(uint32_t)(sc::kFreezeBufferSec * mod2::AUDIO_FS) + 16];
-sc::FreezeCore freeze;
+sc::FreezeCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -115,21 +115,21 @@ void __isr onPwmWrap()
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
 
   /* --- freeze --------------------------------------------------------- */
-  freeze.loopLen  = g_loopLen;
-  freeze.position = g_position;
-  freeze.xfadeLen = g_xfade;
-  freeze.wet      = g_wet;
-  freeze.mode     = g_mode;
+  core.loopLen  = g_loopLen;
+  core.position = g_position;
+  core.xfadeLen = g_xfade;
+  core.wet      = g_wet;
+  core.mode     = g_mode;
   // Freeze while IN1 is high OR the manual latch is engaged.
-  freeze.freeze   = (digitalRead(mod2::IN1_PIN) == HIGH) || g_latch;
+  core.freeze   = (digitalRead(mod2::IN1_PIN) == HIGH) || g_latch;
 
   /* --- IN2: re-capture trigger (rising edge) ------------------------- */
   const bool in2 = digitalRead(mod2::IN2_PIN) == HIGH;
   if (in2 && !isrLastIn2)
-    freeze.recapture();
+    core.recapture();
   isrLastIn2 = in2;
 
-  float out = freeze.process(in, 1.0f / mod2::AUDIO_FS);
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -140,7 +140,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(freeze.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -181,7 +181,7 @@ void setup()
     g_mode = s.mode < sc::FREEZE_MODE_COUNT ? s.mode : sc::FREEZE_FORWARD;
   }
 
-  freeze.init(freezeArena, sizeof(freezeArena) / sizeof(freezeArena[0]));
+  core.init(freezeArena, sizeof(freezeArena) / sizeof(freezeArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

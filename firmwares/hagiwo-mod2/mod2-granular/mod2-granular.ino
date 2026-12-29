@@ -89,7 +89,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // ~4.8 s int16 record buffer in SRAM (~350 KB — RAM near max, per the plan).
 static int16_t granArena[(uint32_t)(sc::kGranularBufferSec * mod2::AUDIO_FS) + 16];
-sc::GranularCore granular;
+sc::GranularCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -115,17 +115,17 @@ void __isr onPwmWrap()
   /* --- IN1: rising edge spawns a grain (external-clock granular) ------ */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
   if (in1 && !isrLastIn1)
-    granular.triggerGrain();
+    core.triggerGrain();
   isrLastIn1 = in1;
 
   /* --- granular ------------------------------------------------------- */
-  granular.sizeSec   = g_sizeSec;
-  granular.density   = g_density;
-  granular.pitchSemi = g_pitchSemi;
-  granular.mix       = g_mix;
-  granular.mode      = g_mode;
-  granular.freeze    = digitalRead(mod2::IN2_PIN) == HIGH;  // freeze gate
-  float out = granular.process(in, 1.0f / mod2::AUDIO_FS);
+  core.sizeSec   = g_sizeSec;
+  core.density   = g_density;
+  core.pitchSemi = g_pitchSemi;
+  core.mix       = g_mix;
+  core.mode      = g_mode;
+  core.freeze    = digitalRead(mod2::IN2_PIN) == HIGH;  // freeze gate
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -135,7 +135,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(granular.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -176,7 +176,7 @@ void setup()
     g_mode = s.mode < sc::GRAN_MODE_COUNT ? s.mode : sc::GRAN_SMOOTH;
   }
 
-  granular.init(granArena, sizeof(granArena) / sizeof(granArena[0]));
+  core.init(granArena, sizeof(granArena) / sizeof(granArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

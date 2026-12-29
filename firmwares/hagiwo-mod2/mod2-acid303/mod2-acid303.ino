@@ -69,7 +69,7 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include <Acid303Core.h> // Shared voice + sequencer (also used by the VCV Rack port)
 
 // ── Shared synthesis/sequencer core ─────────────────────────────────────────
-static sc::Acid303Core voice;
+static sc::Acid303Core core;
 
 // The audio ISR renders one sample per tick; the core is rate-independent, so
 // we hand it the MOD2 audio path's fixed dt (~36.6 kHz).
@@ -98,7 +98,7 @@ static uint32_t ditherState = 0x2468ACEu;
 void on_pwm_wrap() {
   pwm_clear_irq(sliceTimer);
 
-  float s = voice.process(AUDIO_DT);            // -1..+1
+  float s = core.process(AUDIO_DT);            // -1..+1
   // Map to the 10-bit PWM range, then add ±1 LSB TPDF dither *before* truncating.
   // The dither decorrelates the quantisation error from the signal, so the
   // acid bass's decaying tail dissolves into faint hiss instead of gritty,
@@ -121,7 +121,7 @@ static void handleButton() {
   lastMs = now;
 
   bool down = (digitalRead(mod2::BUTTON_PIN) == LOW);  // active-low
-  button.update(dt, down, voice);
+  button.update(dt, down, core);
 }
 
 // ── SETUP ────────────────────────────────────────────────────────────────────
@@ -135,12 +135,12 @@ void setup() {
   // Seed the core's deterministic PRNG from analog noise so each power-up gets
   // a different opening pattern, then generate it.
   uint32_t seed = (uint32_t)analogRead(A0) ^ ((uint32_t)analogRead(A1) << 10) ^ micros();
-  voice.rng = seed ? seed : 0x1234567u;
-  voice.regen();
-  voice.stepIndex = 0;
-  voice.triggerStep(0);
-  voice.gateOpen = voice.pattern[0].gate;
-  voice.gateVal = 1.0f;  // gate starts open on step 0
+  core.rng = seed ? seed : 0x1234567u;
+  core.regen();
+  core.stepIndex = 0;
+  core.triggerStep(0);
+  core.gateOpen = core.pattern[0].gate;
+  core.gateVal = 1.0f;  // gate starts open on step 0
 
   // Audio PWM + ~36.6 kHz wrap IRQ (shared), and the LED as a 10-bit PWM out.
   mod2::initAudioPwm(sliceAudio, sliceTimer, on_pwm_wrap);
@@ -155,17 +155,17 @@ void loop() {
 
   // Controls (POT3/A2 is physically shared between transpose and CV, so a
   // single ADC read already carries the summed transpose).
-  voice.setTuring(analogRead(mod2::POT1_PIN) / 1023.0f);
-  voice.decay01 = analogRead(mod2::POT2_PIN) / 1023.0f;
+  core.setTuring(analogRead(mod2::POT1_PIN) / 1023.0f);
+  core.decay01 = analogRead(mod2::POT2_PIN) / 1023.0f;
 
   int a2 = analogRead(mod2::POT3_PIN);
-  voice.setTranspose(map(a2, 0, 1023, -12, +12));
-  voice.internalInterval = map(a2, 0, 1023, 60, 220) / 1000.0f;  // no-clock tempo
+  core.setTranspose(map(a2, 0, 1023, -12, +12));
+  core.internalInterval = map(a2, 0, 1023, 60, 220) / 1000.0f;  // no-clock tempo
 
-  voice.accentHold = (digitalRead(mod2::IN2_PIN) == HIGH);
+  core.accentHold = (digitalRead(mod2::IN2_PIN) == HIGH);
 
   // Free-run (internal tempo) when no external clock has arrived for >1.5 s.
-  voice.freeRun = (micros() - lastClockUs) > 1500000UL;
+  core.freeRun = (micros() - lastClockUs) > 1500000UL;
 
   // External clock edge advances the sequence. When an external clock is
   // present freeRun is false, so the core never self-advances in the ISR and
@@ -174,10 +174,10 @@ void loop() {
     noInterrupts();
     clockEdge = false;
     interrupts();
-    voice.clock();
+    core.clock();
   }
 
   // LED follows the amp envelope (pulses on each gated step).
   pwm_set_gpio_level(mod2::LED_PIN,
-                     (uint16_t)(voice.lightLevel() * mod2::PWM_AUDIO_WRAP));
+                     (uint16_t)(core.lightLevel() * mod2::PWM_AUDIO_WRAP));
 }
