@@ -61,7 +61,6 @@ WIP_SOURCES := \
 	src/mod2-glitch-delay.cpp \
 	src/mod2-granular.cpp \
 	src/mod2-karplus.cpp \
-	src/mod2-phaser.cpp \
 	src/mod2-pitch-shifter.cpp \
 	src/mod2-resonator.cpp \
 	src/mod2-reverb.cpp \

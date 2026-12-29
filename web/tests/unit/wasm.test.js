@@ -16578,6 +16578,470 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-phaser')
+  const [RATE, FEEDBACK, MIX, STAGES] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [STAGES_SETTING, DEPTH_SETTING] = [0, 1]
+  const [S4, S6, S8] = [0, 1, 2]
+  const sine = (pitch, level = 5) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const noise = (level = 5) => ['audio', { wave: 3, pitch: 110, level, mode: 0 }]
+
+  // The theory, from the core's comments. The sweep corner is
+  // 632 * 2 ** (sweep * depth * 2.66) Hz, with the sweep from -1 to +1. Each
+  // stage is a first-order allpass with the bilinear warp g = tan(pi f / fs),
+  // and stage i has g times its detune. Such a stage turns the phase by
+  // -2 * atan(tan(pi f / fs) / g): -90 degrees at its corner, -180 at
+  // Nyquist. The gain of each stage is 1 at every frequency.
+  const DETUNE = [1.0, 1.07, 0.94, 1.13, 0.89, 1.19, 0.84, 1.25]
+  const cornerHz = (pos, depth) => 632 * 2 ** ((2 * pos - 1) * depth * 2.66)
+  const rateHz = (knob) => 0.02 * 400 ** knob
+  const feedbackOf = (pot) => 0.92 * pot
+  const stagesOf = (sel) => 4 + 2 * sel
+  function chainPhase(f, fc, n, fs) {
+    const g = Math.tan((Math.PI * fc) / fs)
+    const t = Math.tan((Math.PI * f) / fs)
+    let p = 0
+    for (let i = 0; i < n; i++) p -= 2 * Math.atan(t / (g * DETUNE[i]))
+    return p
+  }
+  // The phase of the DC blocker in the feedback loop: y = x - x1 + 0.998 y1.
+  function dcBlockerPhase(f, fs) {
+    const w = (2 * Math.PI * f) / fs
+    const num = Math.atan2(Math.sin(w), 1 - Math.cos(w))
+    const den = Math.atan2(0.998 * Math.sin(w), 1 - 0.998 * Math.cos(w))
+    return num - den
+  }
+  // The frequency where phase(f) crosses `target`; phase must fall with f.
+  function solve(phase, target, fs) {
+    let lo = 1
+    let hi = fs * 0.4999
+    for (let k = 0; k < 80; k++) {
+      const mid = Math.sqrt(lo * hi)
+      if (phase(mid) > target) lo = mid
+      else hi = mid
+    }
+    return Math.sqrt(lo * hi)
+  }
+  // N stages at mix 0.5 cut N / 2 notches, where the chain's phase is an odd
+  // multiple of -180 degrees. Between two notches the phase is a whole turn
+  // and the gain is 1.
+  const notches = (fc, n, fs) =>
+    Array.from({ length: n / 2 }, (_, k) => solve((f) => chainPhase(f, fc, n, fs), -(2 * k + 1) * Math.PI, fs))
+  const peaks = (fc, n, fs) =>
+    Array.from({ length: n / 2 - 1 }, (_, k) => solve((f) => chainPhase(f, fc, n, fs), -(2 * k + 2) * Math.PI, fs))
+
+  // depth is the Depth setting's step: 0 to 10, each 10 %.
+  async function phaser({ rate = 0.4, feedback = 0, mix = 0.5, stages = S4, depth = 8, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(RATE, rate)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(STAGES_SETTING, stages)
+    engine.setSetting(DEPTH_SETTING, depth)
+    return engine
+  }
+
+  // Manual mode with feedback: the Resonance knob sets the feedback while
+  // the LFO runs, and keeps it when Rate goes fully left and the knob then
+  // sets the sweep position.
+  function goManual(engine, fbPot, pos) {
+    engine.setControl(RATE, 0.5)
+    engine.setControl(FEEDBACK, fbPot)
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(RATE, 0)
+    engine.setControl(FEEDBACK, pos)
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN1 and IN2 low unless `in1` gives IN1. Returns the output
+  // and the LED after each block.
+  function play(engine, xs, in1 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN1].buf.fill(0)
+      if (in1) engine.inputs[IN1].buf.set(in1.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // A sine of any frequency (the bench source takes whole hertz).
+  function tone(freq, sampleRate, seconds, volts = 1) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (let i = 0; i < xs.length; i++) xs[i] = volts * Math.sin((2 * Math.PI * freq * i) / sampleRate)
+    return xs
+  }
+
+  // Play a sine of `freq` and give output power over input power at `freq`,
+  // in dB, after 0.2 s for the transient to end.
+  function toneGainDb(engine, freq, volts = 1) {
+    const fs = engine.transport.sampleRate
+    const xs = tone(freq, fs, 0.6, volts)
+    const out = play(engine, xs)
+    const skip = Math.round(0.2 * fs)
+    expect(span(xs.subarray(skip))).toBeGreaterThan(1.99 * volts)
+    return 10 * Math.log10(powerAt(out.subarray(skip), freq, fs) / powerAt(xs.subarray(skip), freq, fs))
+  }
+
+  it('starts with the audio source on the CV jack, at 4 stages and 80 % depth', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([S4, 8])
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`cuts N / 2 notches where the allpass theory puts them, for 4, 6 and 8 stages, at ${sampleRate} Hz`, async () => {
+      // Manual mode, sweep position 0.5: the corner is 632 Hz at any depth.
+      for (const sel of [S4, S6, S8]) {
+        const n = stagesOf(sel)
+        const ns = notches(632, n, sampleRate)
+        expect(ns.length).toBe(n / 2)
+        for (const f of ns) {
+          const engine = await phaser({ rate: 0, feedback: 0.5, stages: sel, sampleRate })
+          expect(toneGainDb(engine, f), `${n} stages, notch ${f.toFixed(1)} Hz`).toBeLessThan(-40)
+        }
+        for (const f of peaks(632, n, sampleRate)) {
+          const engine = await phaser({ rate: 0, feedback: 0.5, stages: sel, sampleRate })
+          expect(Math.abs(toneGainDb(engine, f)), `${n} stages, peak ${f.toFixed(1)} Hz`).toBeLessThan(0.05)
+        }
+      }
+    })
+  }
+
+  it('moves the corner from 100 Hz to 4 kHz on an exponential curve in manual mode', async () => {
+    // Position 0 and 1 at full depth are the ends of the sweep. At 50 %
+    // depth, position 1 is half the octaves up from 632 Hz: 1589 Hz.
+    expect(Math.abs(cornerHz(0, 1) - 100)).toBeLessThan(0.5)
+    expect(Math.abs(cornerHz(1, 1) - 4000)).toBeLessThan(10)
+    for (const [pos, depth] of [
+      [0, 10],
+      [0.25, 10],
+      [1, 10],
+      [1, 5],
+    ]) {
+      const fc = cornerHz(pos, depth / 10)
+      for (const f of notches(fc, 4, SR)) {
+        const engine = await phaser({ rate: 0, feedback: pos, depth })
+        expect(toneGainDb(engine, f), `pos ${pos} depth ${depth} notch ${f.toFixed(1)} Hz`).toBeLessThan(-40)
+      }
+    }
+  })
+
+  it('gives the input level at every frequency with the wet output only', async () => {
+    // An allpass chain is flat; the phaser's notches come from the mix.
+    for (const sel of [S4, S8]) {
+      for (const pos of [0, 0.5, 1]) {
+        for (const f of [60, 250, 1000, 3000, 9000]) {
+          const engine = await phaser({ rate: 0, feedback: pos, mix: 1, stages: sel, depth: 10 })
+          expect(Math.abs(toneGainDb(engine, f)), `${stagesOf(sel)} stages pos ${pos} ${f} Hz`).toBeLessThan(0.05)
+        }
+      }
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`raises each resonant peak to 1 / (1 - feedback), where the loop with its one-sample delay is a whole turn, at ${sampleRate} Hz`, async () => {
+      // Wet only, corner 632 Hz. The loop is the chain, one sample of delay
+      // and the DC blocker. Halfway between two peaks the gain is
+      // 1 / (1 + feedback).
+      const T = 1 / sampleRate
+      for (const sel of [S4, S8]) {
+        const n = stagesOf(sel)
+        const loop = (f) => chainPhase(f, 632, n, sampleRate) - 2 * Math.PI * f * T + dcBlockerPhase(f, sampleRate)
+        const peakHz = solve(loop, -2 * Math.PI, sampleRate)
+        const dipHz = solve(loop, -3 * Math.PI, sampleRate)
+        for (const pot of [0.25, 0.5, 0.75, 1]) {
+          const fb = feedbackOf(pot)
+          const engine = await phaser({ mix: 1, stages: sel, sampleRate })
+          goManual(engine, pot, 0.5)
+          // A quiet sine keeps the soft clip in the loop out of the way: at
+          // 0.05 V it already takes 0.25 dB off the full resonance.
+          const peakDb = toneGainDb(engine, peakHz, 0.005)
+          const dipDb = toneGainDb(engine, dipHz, 0.005)
+          expect(Math.abs(peakDb - 20 * Math.log10(1 / (1 - fb))), `${n} stages pot ${pot}`).toBeLessThan(0.1)
+          expect(Math.abs(dipDb - 20 * Math.log10(1 / (1 + fb))), `${n} stages pot ${pot}`).toBeLessThan(0.1)
+        }
+        // Without the delay the first peak would sit where the chain alone
+        // is a whole turn, and rise to 1 / (1 - feedback) there. With the
+        // delay the loop is short of a whole turn at that frequency, and the
+        // gain is 1 / |1 - feedback * e^(j * shortfall)|.
+        const noDelayHz = solve((f) => chainPhase(f, 632, n, sampleRate), -2 * Math.PI, sampleRate)
+        const shortfall = loop(noDelayHz) + 2 * Math.PI
+        const fb = feedbackOf(1)
+        const wantDb = -20 * Math.log10(Math.hypot(1 - fb * Math.cos(shortfall), fb * Math.sin(shortfall)))
+        const engine = await phaser({ mix: 1, stages: sel, sampleRate })
+        goManual(engine, 1, 0.5)
+        const atNoDelay = toneGainDb(engine, noDelayHz, 0.005)
+        expect(Math.abs(atNoDelay - wantDb), `${n} stages`).toBeLessThan(0.1)
+        // With 4 stages the gap to the peak is large enough to see.
+        if (n === 4) expect(20 * Math.log10(1 / (1 - fb)) - atNoDelay).toBeGreaterThan(1.5)
+      }
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`sweeps the LED as a sine at 0.02 * 400 ** knob Hz, at ${sampleRate} Hz`, async () => {
+      for (const rate of [0.5, 0.8, 1]) {
+        const engine = await phaser({ rate, sampleRate })
+        const want = rateHz(rate)
+        const r = run(engine, (rate === 0.5 ? 8 : 20) / want)
+        const rises = risingEdges(r.lights, 0.5)
+        const hz = (rises.length - 1) / (((rises.at(-1) - rises[0]) * BLOCK) / sampleRate)
+        expect(Math.abs(hz / want - 1), `rate ${rate}`).toBeLessThan(0.01)
+        expect(Math.min(...r.lights)).toBeLessThan(0.02)
+        expect(Math.max(...r.lights)).toBeGreaterThan(0.98)
+        // A sine spends one third of its time in the middle half of its range.
+        const middle = r.lights.filter((l) => l > 0.25 && l < 0.75).length / r.lights.length
+        expect(Math.abs(middle - 1 / 3), `rate ${rate}`).toBeLessThan(0.02)
+      }
+    })
+  }
+
+  it('holds the notch still at 0 % depth and moves it with the LFO at full depth', async () => {
+    const f = notches(632, 4, SR)[0]
+    const still = await phaser({ rate: 0.9, depth: 0 })
+    expect(toneGainDb(still, f)).toBeLessThan(-40)
+    const moving = await phaser({ rate: 0.9, depth: 10 })
+    expect(toneGainDb(moving, f)).toBeGreaterThan(-10)
+  })
+
+  it('shows the sweep position on the LED in manual mode', async () => {
+    const engine = await phaser({ rate: 0, feedback: 0.3 })
+    const out = play(engine, new Float32Array(SR / 2))
+    expect(out.lights.every((l) => Math.abs(l - 0.3) < 1e-6)).toBe(true)
+  })
+
+  it('starts the sweep again from its center on a rising edge at IN1', async () => {
+    const engine = await phaser({ rate: 0.3 })
+    const before = play(engine, new Float32Array(Math.round(1.5 * SR)))
+    expect(Math.abs(before.lights.at(-1) - 0.5)).toBeGreaterThan(0.2)
+    // IN1 low for one block, then high: the trigger starts uninitialized.
+    const in1 = new Float32Array(2 * BLOCK).fill(5, BLOCK)
+    const after = play(engine, new Float32Array(2 * BLOCK), in1)
+    expect(Math.abs(after.lights[0] - 0.5)).toBeGreaterThan(0.2)
+    expect(Math.abs(after.lights[1] - 0.5)).toBeLessThan(0.01)
+  })
+
+  it('stays bounded at full resonance for every stage count, and still moves after 10 s', async () => {
+    // The soft clip in the loop limits the feedback to 0.92 * 1, so the
+    // chain's input stays below the input plus 0.92.
+    for (const sel of [S4, S6, S8]) {
+      for (const src of [sine(440, 2.5), noise(2.5)]) {
+        const engine = await phaser({ rate: 0.6, feedback: 1, mix: 1, stages: sel, depth: 10 })
+        engine.setSource(CV, ...src)
+        const r = run(engine, 10)
+        expect(span(r.input)).toBeGreaterThan(4.9)
+        expect(r.out.every(Number.isFinite)).toBe(true)
+        const tail = r.out.subarray(r.out.length - SR / 2)
+        expect(span(tail), `${stagesOf(sel)} stages`).toBeGreaterThan(4)
+        expect(Math.abs(mean(tail)), `${stagesOf(sel)} stages`).toBeLessThan(0.1)
+        expect(shareAbove(tail, 4.99), `${stagesOf(sel)} stages`).toBeLessThan(0.2)
+      }
+    }
+  })
+
+  it('stays bounded at full resonance while the stage count changes every 50 ms', async () => {
+    const engine = await phaser({ rate: 0.8, feedback: 1, mix: 1, depth: 10 })
+    engine.setSource(CV, ...noise(2.5))
+    let worst = 0
+    for (let k = 0; k < 60; k++) {
+      engine.setSetting(STAGES_SETTING, k % 3)
+      const r = run(engine, 0.05)
+      expect(r.out.every(Number.isFinite)).toBe(true)
+      worst = Math.max(worst, span(r.out))
+    }
+    expect(worst).toBeGreaterThan(4)
+    const tail = run(engine, 0.5)
+    expect(span(tail.out)).toBeGreaterThan(4)
+    expect(Math.abs(mean(tail.out))).toBeLessThan(0.2)
+  })
+
+  it('starts a stage that comes back from silence, not from the signal it held', async () => {
+    // Eight stages play noise, four stages then play out the tail into
+    // silence, and the four stages that sat out come back. They used to
+    // hold the noise of the time they left and play it out again.
+    for (const fb of [0, 1]) {
+      const engine = await phaser({ rate: 0.7, feedback: fb, mix: 1, stages: S8 })
+      engine.setSource(CV, ...noise())
+      expect(span(run(engine, 0.3).out)).toBeGreaterThan(4)
+      engine.setSetting(STAGES_SETTING, S4)
+      engine.setSource(CV, 'off')
+      engine.process()
+      const quiet = play(engine, new Float32Array(SR))
+      expect(quiet.slice(-BLOCK).every((v) => v === 0)).toBe(true)
+      engine.setSetting(STAGES_SETTING, S8)
+      const back = play(engine, new Float32Array(BLOCK * 8))
+      expect(
+        back.every((v) => v === 0),
+        `feedback ${fb}`,
+      ).toBe(true)
+    }
+  })
+
+  it('ends a tail at exactly 0 V', async () => {
+    // Each allpass stage would decay into the subnormal range and stay
+    // there, and the last one is the wet output. The DC blocker in the
+    // feedback loop has the same fix, but no test here can see it: its
+    // state goes through the stages, which snap it to 0 first.
+    for (const sel of [S4, S8]) {
+      for (const fb of [0, 1]) {
+        const engine = await phaser({ rate: 0.3, feedback: fb, mix: 1, stages: sel })
+        engine.setSource(CV, ...noise())
+        expect(span(run(engine, 0.3).out)).toBeGreaterThan(4)
+        engine.setSource(CV, 'off')
+        engine.process()
+        const quiet = play(engine, new Float32Array(2 * SR))
+        expect(
+          quiet.slice(-BLOCK).every((v) => v === 0),
+          `${stagesOf(sel)} stages feedback ${fb}`,
+        ).toBe(true)
+      }
+    }
+  })
+
+  it('plays on at 8 stages and full resonance after a NaN on the audio input', async () => {
+    // The shared NaN test runs 4 stages with no feedback, so it reads
+    // neither the last four stages nor the loop.
+    for (const volts of [NaN, Infinity]) {
+      const engine = await phaser({ rate: 0.7, feedback: 1, stages: S8 })
+      engine.setSource(CV, ...sine(440, 2))
+      run(engine, 0.2)
+      engine.setSource(CV, 'voltage', { volts })
+      const bad = run(engine, 0.1)
+      expect(bad.out.every(Number.isFinite)).toBe(true)
+      expect(shareAbove(bad.out.subarray(bad.out.length / 2), 4.9), `${volts} V`).toBeLessThan(0.01)
+      engine.setSource(CV, ...sine(440, 2))
+      run(engine, 0.5)
+      const loud = run(engine, 0.5)
+      expect(span(loud.out), `${volts} V`).toBeGreaterThan(2)
+      expect(shareAbove(loud.out, 4.9), `${volts} V`).toBeLessThan(0.01)
+      expect(Math.abs(mean(loud.out)), `${volts} V`).toBeLessThan(0.1)
+    }
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    for (const sel of [S4, S6, S8]) {
+      const engine = await phaser({ feedback: 1, mix: 0, stages: sel })
+      engine.setSource(CV, ...sine(440))
+      const r = run(engine, 0.3)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    }
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const opts = { rate: 0.7, feedback: 0.6, stages: S6 }
+    const half = await phaser({ ...opts, mix: 0.5 })
+    const full = await phaser({ ...opts, mix: 1 })
+    half.setSource(CV, ...sine(330, 2))
+    full.setSource(CV, ...sine(330, 2))
+    const h = run(half, 0.5)
+    const f = run(full, 0.5)
+    expect(span(h.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
+    const blend = h.input.map((x, i) => (x + f.out[i]) / 2)
+    expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V', async () => {
+    const engine = await phaser({ feedback: 0.9, mix: 1 })
+    engine.setSource(CV, ...sine(2000))
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(engine, 0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(engine, 0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+  })
+
+  it('cycles the stage count with the button and shows it in the setting: 4, 6, 8, 4', async () => {
+    const engine = await phaser()
+    run(engine, BLOCK / SR)
+    for (const want of [S6, S8, S4]) {
+      engine.setControl(STAGES, 1)
+      run(engine, BLOCK / SR)
+      engine.setControl(STAGES, 0)
+      run(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want, 8])
+    }
+  })
+
+  it('sounds the stage count that the button picked, stepping on from the count that the setting picked', async () => {
+    // From 6 stages, one press gives 8: the notches move to the 8-stage
+    // places.
+    const engine = await phaser({ rate: 0, feedback: 0.5, stages: S6 })
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(STAGES, 1)
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(STAGES, 0)
+    expect(engine.settings()).toEqual([S8, 8])
+    for (const f of notches(632, 8, SR)) expect(toneGainDb(engine, f), `notch ${f.toFixed(1)} Hz`).toBeLessThan(-40)
+    // The 6-stage notches do not fall on 8-stage notches.
+    expect(toneGainDb(engine, notches(632, 6, SR)[1])).toBeGreaterThan(-10)
+  })
+
+  it('ignores a stage count outside 0 to 2 and a depth outside 0 to 10', async () => {
+    const engine = await phaser({ stages: S8, depth: 4 })
+    for (const v of [-1, 3]) engine.setSetting(STAGES_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DEPTH_SETTING, v)
+    expect(engine.settings()).toEqual([S8, 4])
+  })
+
+  it('clears the stages and the loop and goes back to 4 stages and 80 % depth on reset', async () => {
+    const engine = await phaser({ feedback: 1, mix: 1, stages: S8, depth: 3 })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.2)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([S4, 8])
+    // A stage or a loop that kept its state would ring on in silence.
+    const out = play(engine, new Float32Array(2048))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // The rate and the mix have defaults above 0 (0.4 and 0.5). A NaN
+    // clamped to 0 would give manual mode and a dry output. The NaNs come
+    // before any audio, so both engines start from the same LFO phase. The
+    // core also keeps a NaN depth or sweep position out of its allpass
+    // coefficient, but the glue never passes it one, so no test here can
+    // see that.
+    const nan = await phaser({ rate: 1, feedback: 0.5, mix: 1 })
+    for (const c of [RATE, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await phaser({ rate: 0.4, feedback: 0.5, mix: 0.5 })
+    nan.setSource(CV, ...sine(440))
+    ref.setSource(CV, ...sine(440))
+    const a = run(nan, 0.5)
+    const b = run(ref, 0.5)
+    expect(worstDiff(a.out, a.input)).toBeGreaterThan(0.5)
+    expect(worstDiff(a.out, b.out)).toBe(0)
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

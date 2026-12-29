@@ -10,7 +10,13 @@
 // sine-shaped LFO. The allpass corner sweeps exponentially around ~630 Hz,
 // spanning up to 100 Hz - 4 kHz at full depth, with a slight per-stage corner
 // detune for a lusher notch spread. Global feedback (resonance) runs from the
-// last stage back to the input, DC-blocked and soft-saturated. Short button
+// last stage back to the input, DC-blocked and soft-saturated. The loop holds
+// one sample of delay (the last stage's previous output), so a resonant peak
+// sits where the chain's phase plus that delay is a whole turn, not where the
+// chain's phase alone is: at 48 kHz, 4 stages and a 632 Hz corner, 643 Hz
+// rather than 653 Hz. The delay also adds one more peak high up: 5.3 kHz at
+// 36,621 Hz, 6.1 kHz at 48 kHz, 8.8 kHz at 96 kHz.
+// Every peak rises to 1 / (1 - feedback) on the wet path. Short button
 // presses cycle the stage count 4 / 6 / 8. Full-CCW rate = manual mode: the
 // sweep position is set by hand (manualPos). Classic phaser null at wet=0.5.
 // The LED follows the LFO (ledLevel()).
@@ -70,6 +76,7 @@ struct PhaserCore {
   float y1[kPhaserMaxStages] = {0};    // allpass output memories
   float fbSample = 0.0f;               // last-stage output, fed back
   float lastLfo = 0.5f;                // 0..1 LFO position (for the LED)
+  int activeStages = 4;                // stages that ran on the last sample
   DcBlocker fbDc;
 
   void reset() {
@@ -77,19 +84,26 @@ struct PhaserCore {
     for (int i = 0; i < kPhaserMaxStages; i++) x1[i] = y1[i] = 0.0f;
     fbSample = 0.0f;
     lastLfo = 0.5f;
+    activeStages = 4;
     fbDc = DcBlocker();
   }
 
   // IN1 rising edge: restart the LFO sweep.
   void retrigger() { phase = 0.0f; }
 
-  int stages() const { return 4 + 2 * (int)stageSel; }
+  // 4, 6 or 8. A stageSel above 2 would index past the stage arrays, so it
+  // counts as 2. Every caller keeps it in range today.
+  int stages() const { return 4 + 2 * (int)(stageSel > 2 ? 2 : stageSel); }
 
   // 0..1 brightness for the panel LED — follows the LFO.
   float ledLevel() const { return lastLfo; }
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN or an infinity would stay in the allpass states and the feedback
+    // loop for good.
+    in = audioIn(in);
+
     // Sweep position -1..+1 (sine-shaped LFO, or the manual knob).
     float lfo;
     if (manual) {
@@ -109,19 +123,34 @@ struct PhaserCore {
     // Bilinear-warped coefficient. The per-stage detune multiplies the warp
     // g = tan(pi*fc*dt) directly — g is near-linear in fc for these corners,
     // so a g-multiplier is an accurate small frequency offset without one
-    // tan() per stage.
-    const float g = tanf(kPi * clampf(fc * dt, 0.0002f, 0.45f));
+    // tan() per stage. The error grows with the corner: at a 4 kHz sweep
+    // corner and 36,621 Hz the last stage (x1.25) sits 2.1 % low, at 4890 Hz.
+    // clampNanHi keeps a NaN depth or manualPos out of the coefficient.
+    const float g = tanf(kPi * clampNanHi(fc * dt, 0.0002f, 0.45f));
 
     // Feedback (resonance) from the last stage, DC-blocked and limited.
-    float x = in + feedback * softSat(fbDc.process(fbSample));
+    // In silence the DC blocker's state would decay into the subnormal range
+    // and stay there. Below 1e-18 it snaps to 0, as the FilterCore states do.
+    float fbHp = fbDc.process(fbSample);
+    if (fabsf(fbHp) < 1e-18f) fbHp = fbDc.y1 = 0.0f;
+    float x = in + feedback * softSat(fbHp);
 
     static const float kDetune[kPhaserMaxStages] = {
         1.00f, 1.07f, 0.94f, 1.13f, 0.89f, 1.19f, 0.84f, 1.25f};
     const int n = stages();
+    // A stage that sat out while the count was lower still holds the signal
+    // of that time. Brought back as it is, it adds that old signal to the
+    // click of the switch (over 400 random switches up, the median step was
+    // three times as large), so it starts again from silence.
+    for (int i = activeStages; i < n; i++) x1[i] = y1[i] = 0.0f;
+    activeStages = n;
     for (int i = 0; i < n; i++) {
       const float gi = g * kDetune[i];
       const float a = (1.0f - gi) / (1.0f + gi);
-      const float y = -a * x + x1[i] + a * y1[i];
+      float y = -a * x + x1[i] + a * y1[i];
+      // In silence each stage would decay into the subnormal range and stay
+      // there. Snap it to 0, as above.
+      if (fabsf(y) < 1e-18f) y = 0.0f;
       x1[i] = x;
       y1[i] = y;
       x = y;

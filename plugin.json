@@ -479,6 +479,16 @@
         "Effect",
         "Flanger"
       ]
+    },
+    {
+      "slug": "mod2-phaser",
+      "name": "Phaser",
+      "description": "4/6/8-stage allpass phaser: exponential 100 Hz - 4 kHz sweep with per-stage corner detune, DC-blocked resonance and a manual hand-sweep mode. Port of the mod2-phaser firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Phaser"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -513,16 +523,6 @@
         "Effect",
         "Physical modeling",
         "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-phaser",
-      "name": "Phaser",
-      "description": "4/6/8-stage allpass phaser: exponential 100 Hz - 4 kHz sweep with per-stage corner detune, DC-blocked resonance and a manual hand-sweep mode. Port of the mod2-phaser firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Phaser"
       ]
     },
     {
