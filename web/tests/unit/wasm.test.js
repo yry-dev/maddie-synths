@@ -9002,3 +9002,438 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-booker'))('mod2-booker behav
     }
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-crackle'))('mod2-crackle behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-crackle')
+  const [DENSITY, GAIN, LENGTH, TRIG] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const OUTPUT = 0
+  // CrackleCore's constants (CrackleCore.h), in 32-bit floats.
+  const REF_FS = 16384
+  const GAIN_SPAN = f((255 * 1023) / 32768)
+  const CLIP = f(127 / 128)
+  const MAX_LEN = f(255 / REF_FS)
+  const SEED = 0x1a2b3c4d
+  // The largest analog sample: the clip, at 5 V full scale.
+  const PEAK = f(CLIP * 5)
+
+  // Set up a module and run it for `seconds`. `button` lists the blocks in
+  // which the button is down, as [first, last] block pairs.
+  async function crackle({
+    density = 0.5,
+    gain = 0.7,
+    length = 0.35,
+    mode = 0,
+    trig = null,
+    accent = null,
+    cv = null,
+    button = [],
+    bpm = 120,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    engine.setControl(DENSITY, density)
+    engine.setControl(GAIN, gain)
+    engine.setControl(LENGTH, length)
+    engine.setSetting(0, mode)
+    if (trig) engine.setSource(IN1, trig[0], trig[1])
+    if (accent) engine.setSource(IN2, accent[0], accent[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const lights = []
+    const modes = []
+    for (let b = 0; b < blocks; b++) {
+      const down = button.some(([first, last]) => b >= first && b <= last)
+      engine.wm.wm_set_control(TRIG, down ? 1 : 0)
+      out.set(engine.process()[OUTPUT].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+      modes.push(engine.settings()[0])
+    }
+    return { engine, out, ins, lights, modes }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-crackle.cpp) with CrackleCore (CrackleCore.h) and its xorshift32
+  // (sc_dsp.h), in 32-bit floats. `button` is the same list of blocks as in
+  // crackle(). It returns the output volts, the light and the mode per sample.
+  function rackReference({ density, gain, length, mode, button = [], ins, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const trigger = rackSchmitt()
+    let rng = SEED
+    const rand32 = () => {
+      rng = (rng ^ (rng << 13)) >>> 0
+      rng = (rng ^ (rng >>> 17)) >>> 0
+      rng = (rng ^ (rng << 5)) >>> 0
+      return rng
+    }
+    const rand01 = () => f((rand32() >>> 8) * f(1 / 16777216))
+    let [remaining, busy, noiseHold, noiseAccum] = [0, false, 0, 0]
+    let lenSec = 0
+    const startCrackle = () => {
+      let dur = f(MAX_LEN + 1)
+      for (let i = 0; i < 4; i++) {
+        const c = f(f(rand01() * lenSec) + f(1 / REF_FS))
+        if (c < dur) dur = c
+      }
+      remaining = dur
+      busy = true
+      noiseAccum = 0
+    }
+    let [btnHeld, btnPrev, longFired, light] = [0, false, false, 0]
+    const out = new Float64Array(ins[0].length)
+    const light01 = new Float64Array(out.length)
+    const modes = new Int8Array(out.length)
+    for (let s = 0; s < out.length; s++) {
+      const b = Math.floor(s / BLOCK)
+      const btn = button.some(([first, last]) => b >= first && b <= last)
+      const digital = mode > 0.5
+      const d = rackClamp(f(density + f(ins[CV][s] * f(0.2))), 0, 1)
+      const rate = f(2 + f(f(1 - scClamp(d, 0, 1)) * 255))
+      const lambda = f(256 / rate)
+      const g0 = scClamp(f(gain), 0, 1)
+      lenSec = f(scClamp(f(length), 0, 1) * MAX_LEN)
+      const accent = ins[IN2][s] > 1
+
+      let buttonTrig = false
+      if (btn) {
+        btnHeld = f(btnHeld + dt)
+        if (!longFired && btnHeld >= f(0.4)) {
+          buttonTrig = true
+          longFired = true
+        }
+      } else {
+        if (btnPrev && !longFired) mode = digital ? 0 : 1
+        btnHeld = 0
+        longFired = false
+      }
+      btnPrev = btn
+
+      if (trigger(ins[IN1][s]) || buttonTrig) startCrackle()
+
+      // CrackleCore::process.
+      if (!busy && rand01() < f(lambda * dt)) startCrackle()
+      let audio = 0
+      let env = 0
+      if (busy) {
+        if (digital) audio = 1
+        else {
+          noiseAccum = f(noiseAccum - dt)
+          if (noiseAccum <= 0) {
+            const g = accent ? 1 : g0
+            let a = f(f(f(rand01() * rand01()) * GAIN_SPAN) * g)
+            if (a > CLIP) a = CLIP
+            noiseHold = (rand32() & 0x80000000) !== 0 ? -a : a
+            noiseAccum = f(noiseAccum + f(1 / REF_FS))
+            if (noiseAccum < 0) noiseAccum = 0
+          }
+          audio = noiseHold
+        }
+        env = 1
+        remaining = f(remaining - dt)
+        if (remaining <= 0) {
+          remaining = 0
+          busy = false
+        }
+      }
+      out[s] = digital ? f(audio * 10) : f(audio * 5)
+      // Rack's setBrightnessSmooth(env, dt, 25).
+      light = env < light ? f(light + f(f(f(env - light) * 25) * dt)) : env
+      light01[s] = light
+      modes[s] = mode
+    }
+    return { out, light: light01, modes }
+  }
+
+  // Sample indices where a digital pop starts.
+  const pops = (out) => risingEdges(out, 5)
+
+  // Width in samples of each digital pop.
+  function popWidths(out) {
+    const widths = []
+    let run = 0
+    for (const v of out) {
+      if (v === 10) run++
+      else if (run > 0) {
+        widths.push(run)
+        run = 0
+      }
+    }
+    return widths
+  }
+
+  it('describes one -5..10 V audio output, a trigger input, an accent gate, a CV input and an output setting', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 10]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'gate'],
+      [CV, 'CV', 'cv'],
+    ])
+    // Crackle runs on its own, so no input needs a default source.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'off'])
+    expect(desc.controls.map((c) => [c.index, c.type, c.default])).toEqual([
+      [DENSITY, 'knob', 0.5],
+      [GAIN, 'knob', 0.7],
+      [LENGTH, 'knob', 0.35],
+      [TRIG, 'button', undefined],
+    ])
+    expect(desc.settings).toEqual([
+      { index: 0, name: 'Output', default: 0, choices: ['Analog crackles', 'Digital pops'] },
+    ])
+    expect(desc.credit.license).toBe('Apache License 2.0')
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, and its light within 1e-6, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      { mode: 1 },
+      { density: 1, gain: 1, length: 1 },
+      { density: 1, gain: 0.05, length: 0 },
+      { density: 0, gain: 0.3, length: 0.8, trig: ['clock'], bpm: 300 },
+      { density: 0.8, mode: 1, length: 0.6, trig: ['clock'], bpm: 600 },
+      // An LFO on CV sweeps the density, and a square LFO on IN2 switches
+      // the accent on and off.
+      {
+        density: 0.4,
+        gain: 0.2,
+        cv: ['lfo', { rate: 0.7, level: 4 }],
+        accent: ['lfo', { rate: 1.3, level: 3, shape: 1 }],
+      },
+      // A short press swaps to digital; a press held for 0.5 s pops and
+      // leaves the mode alone; a second short press swaps back.
+      {
+        density: 0.2,
+        button: [
+          [10, 10],
+          [100, 300],
+          [500, 501],
+        ],
+      },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const knobs = { density: 0.5, gain: 0.7, length: 0.35, mode: 0, ...c }
+        const r = await crackle({ ...knobs, sampleRate, seconds: 3 })
+        const ref = rackReference({ ...knobs, ins: r.ins, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBe(0)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-6)
+        expect(r.modes, label).toEqual(r.modes.map((_, b) => ref.modes[(b + 1) * BLOCK - 1]))
+        expect(span(r.out), label).toBeGreaterThan(0.1)
+      }
+    }
+  })
+
+  it('pops about 1 time per second at Density 0, 2 at the default and 128 at Density 1', async () => {
+    const rate = async (density, seconds) => pops((await crackle({ density, mode: 1, seconds })).out).length / seconds
+    // Mean arrival rate 256 / (2 + (1 - density) * 255) per second. Each pop
+    // blocks new arrivals while it sounds, so the top rate falls a little.
+    expect(await rate(0, 30)).toBeGreaterThan(0.6)
+    expect(await rate(0, 30)).toBeLessThan(1.5)
+    expect(await rate(0.5, 20)).toBeGreaterThan(1.4)
+    expect(await rate(0.5, 20)).toBeLessThan(2.6)
+    expect(await rate(1, 4)).toBeGreaterThan(100)
+    expect(await rate(1, 4)).toBeLessThan(140)
+  })
+
+  it('treats Gain as volume and variance: low Gain never clips, Gain 1 clips most samples, Gain 0 is silent', async () => {
+    const sounding = async (gain) => {
+      const { out } = await crackle({ density: 1, gain, seconds: 2 })
+      return out.filter((v) => v !== 0)
+    }
+    const low = await sounding(0.1)
+    expect(low.length).toBeGreaterThan(1000)
+    // At Gain 0.1 the largest draw is 0.1 * GAIN_SPAN of full scale.
+    expect(Math.max(...low.map(Math.abs))).toBeLessThanOrEqual(f(f(0.1 * GAIN_SPAN) * 5) + 1e-6)
+    expect(low.some((v) => Math.abs(v) === PEAK)).toBe(false)
+    const high = await sounding(1)
+    // P(u1 * u2 * GAIN_SPAN > CLIP) is about 0.62.
+    const clipped = high.filter((v) => Math.abs(v) === PEAK).length / high.length
+    expect(clipped).toBeGreaterThan(0.5)
+    expect(clipped).toBeLessThan(0.75)
+    // Both signs: the core centres each burst on zero.
+    expect(high.some((v) => v > 0) && high.some((v) => v < 0)).toBe(true)
+    // Gain 0 makes no sound, but the crackles still arrive: the light shows them.
+    const zero = await crackle({ density: 1, gain: 0, seconds: 1 })
+    expect(zero.out.every((v) => v === 0)).toBe(true)
+    expect(Math.max(...zero.lights.map((l) => l[0]))).toBeGreaterThan(0.5)
+  })
+
+  it('ignores Gain in digital mode: 0 V or 10 V only, the same pops at every Gain', async () => {
+    const a = (await crackle({ mode: 1, gain: 0, density: 0.9, seconds: 2 })).out
+    const b = (await crackle({ mode: 1, gain: 1, density: 0.9, seconds: 2 })).out
+    expect(a.every((v) => v === 0 || v === 10)).toBe(true)
+    // Density 0.9 is about 9 pops a second.
+    expect(pops(a).length).toBeGreaterThan(10)
+    expect(worstDiff(a, b)).toBe(0)
+  })
+
+  it('sets the longest pop with Length: 1/16384 s at Length 0, up to 15.6 ms at Length 1', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      // Density 0.8 is about 5 pops a second. A higher density can start a
+      // pop on the sample after one ends, and the two then read as one.
+      const widths = async (length) =>
+        popWidths((await crackle({ density: 0.8, length, mode: 1, seconds: 20, sampleRate })).out)
+      const shortest = await widths(0)
+      // 1/16384 s is 2.9 samples at 48000 Hz and 2.7 at 44100 Hz.
+      expect(Math.max(...shortest), `${sampleRate} Hz`).toBeLessThanOrEqual(Math.ceil(sampleRate / REF_FS))
+      const longest = await widths(1)
+      const limit = Math.ceil((MAX_LEN + 1 / REF_FS) * sampleRate)
+      expect(Math.max(...longest), `${sampleRate} Hz`).toBeLessThanOrEqual(limit)
+      // The shortest of four draws: most pops are short, a few are long.
+      expect(Math.max(...longest), `${sampleRate} Hz`).toBeGreaterThan(0.5 * limit)
+      expect(mean(longest), `${sampleRate} Hz`).toBeLessThan(0.35 * limit)
+    }
+  })
+
+  it('swaps the output mode on a short press of the button, and the setting does the same', async () => {
+    const { engine, modes } = await crackle({ button: [[2, 2]], seconds: 0.05 })
+    // The press is down in block 2 and the swap comes with the release.
+    expect(modes.slice(0, 4)).toEqual([0, 0, 0, 1])
+    expect(render(engine, 2).every((v) => v === 0 || v === 10)).toBe(true)
+    pressButton(engine, TRIG)
+    engine.process()
+    engine.process()
+    expect(engine.settings()[0]).toBe(0)
+    engine.setSetting(0, 1)
+    expect(engine.settings()[0]).toBe(1)
+    engine.setSetting(0, 0)
+    expect(engine.settings()[0]).toBe(0)
+  })
+
+  it('ignores wm_set_control on the mode index, which has no panel control', async () => {
+    const { wm, engine } = await load(desc)
+    engine.process()
+    wm.wm_set_control(4, 1)
+    engine.process()
+    expect(engine.settings()[0]).toBe(0)
+  })
+
+  it('pops once on a press held 0.4 s, and does not swap the mode', async () => {
+    // Digital mode at Density 0 makes the pop easy to find.
+    const plain = await crackle({ density: 0, mode: 1, seconds: 3 })
+    const block = BLOCK / SR
+    // Held until one block short of 0.4 s: no pop while it is down, and a
+    // swap to analog on release.
+    const last = Math.floor(0.4 / block) - 1
+    const shortHold = await crackle({ density: 0, mode: 1, seconds: 0.5, button: [[0, last]] })
+    const released = (last + 1) * BLOCK
+    expect(worstDiff(shortHold.out.subarray(0, released), plain.out.subarray(0, released))).toBe(0)
+    expect(shortHold.modes.at(-1)).toBe(0)
+    // Held 2 s: one pop at 0.4 s, and the mode stays digital.
+    const held = await crackle({ density: 0, mode: 1, seconds: 3, button: [[0, Math.ceil(2 / block)]] })
+    const first = held.out.findIndex((v, i) => v !== plain.out[i])
+    expect(Math.abs(first - 0.4 * SR)).toBeLessThanOrEqual(2)
+    expect(held.out[first]).toBe(10)
+    expect(held.modes.every((m) => m === 1)).toBe(true)
+  })
+
+  it('pops at 1 V on IN1, not at 0.9 V, and needs the input to fall to 0.1 V before the next pop', async () => {
+    const { engine } = await crackle({ density: 0, mode: 1, trig: ['voltage', { volts: 0 }], seconds: 0.01 })
+    const popsAtStart = (volts) => {
+      engine.setSource(IN1, 'voltage', { volts })
+      return render(engine, 0.01)[0] === 10
+    }
+    expect(popsAtStart(0.9)).toBe(false)
+    expect(popsAtStart(1)).toBe(true)
+    expect(popsAtStart(0.5)).toBe(false)
+    expect(popsAtStart(1)).toBe(false)
+    expect(popsAtStart(0.1)).toBe(false)
+    expect(popsAtStart(1)).toBe(true)
+  })
+
+  it('plays every crackle at full Gain while IN2 is above 1 V', async () => {
+    const full = (await crackle({ density: 1, gain: 1, seconds: 1 })).out
+    const accented = (await crackle({ density: 1, gain: 0.1, accent: ['voltage', { volts: 5 }], seconds: 1 })).out
+    expect(worstDiff(accented, full)).toBe(0)
+    // 1 V is not above 1 V.
+    const low = (await crackle({ density: 1, gain: 0.1, seconds: 1 })).out
+    const atOne = (await crackle({ density: 1, gain: 0.1, accent: ['voltage', { volts: 1 }], seconds: 1 })).out
+    expect(worstDiff(atOne, low)).toBe(0)
+    expect(worstDiff(low, full)).toBeGreaterThan(1)
+  })
+
+  it('adds the CV to Density, 5 V for the whole range, and takes a NaN on CV as the top, as Rack clamp() does', async () => {
+    const top = (await crackle({ density: 1, seconds: 1 })).out
+    const bottom = (await crackle({ density: 0, seconds: 1 })).out
+    expect(worstDiff((await crackle({ density: 0, cv: ['voltage', { volts: 5 }], seconds: 1 })).out, top)).toBe(0)
+    expect(worstDiff((await crackle({ density: 1, cv: ['voltage', { volts: -5 }], seconds: 1 })).out, bottom)).toBe(0)
+    const r = await crackle({ density: 0, cv: ['voltage', { volts: NaN }], seconds: 1 })
+    expect(worstDiff(r.out, top)).toBe(0)
+    r.engine.setSource(CV, 'voltage', { volts: 0 })
+    const after = render(r.engine, 1)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+  })
+
+  it('lights the LED on each crackle and fades it out with lambda 25', async () => {
+    const { engine } = await crackle({ density: 0, mode: 1, trig: ['trigger'], length: 0, seconds: 0.01 })
+    engine.fire(IN1)
+    engine.process()
+    // A 3-sample pop at the start of the block, then 125 samples of fade.
+    const start = engine.lights()[0]
+    expect(start).toBeGreaterThan(0.9)
+    engine.process()
+    const next = engine.lights()[0]
+    expect(next / start).toBeCloseTo(Math.pow(1 - 25 / SR, BLOCK), 4)
+  })
+
+  it('restarts the same crackles after wm_reset, and goes back to analog', async () => {
+    const fresh = (await crackle({ density: 0.9, seconds: 1 })).out
+    const { engine } = await crackle({ density: 0.9, mode: 1, seconds: 0.7 })
+    engine.wm.wm_reset()
+    expect(engine.settings()[0]).toBe(0)
+    expect(engine.lights()[0]).toBe(0)
+    expect(worstDiff(render(engine, 1), fresh)).toBe(0)
+  })
+
+  it('takes a NaN on each knob as that knob at its default', async () => {
+    // Start each knob away from its default, so the NaN visibly moves it.
+    const away = { density: 0.9, gain: 0.2, length: 0.9 }
+    const defaults = { density: 0.5, gain: 0.7, length: 0.35 }
+    const moved = (await crackle({ ...away, seconds: 1 })).out
+    for (const [knob, index] of [
+      ['density', DENSITY],
+      ['gain', GAIN],
+      ['length', LENGTH],
+    ]) {
+      const { engine } = await load(desc)
+      engine.setControl(DENSITY, away.density)
+      engine.setControl(GAIN, away.gain)
+      engine.setControl(LENGTH, away.length)
+      engine.wm.wm_set_control(index, NaN)
+      const out = render(engine, 1)
+      const expected = (await crackle({ ...away, [knob]: defaults[knob], seconds: 1 })).out
+      expect(worstDiff(out, expected), knob).toBe(0)
+      expect(worstDiff(out, moved), knob).toBeGreaterThan(0.1)
+    }
+  })
+
+  it('stays inside -5..10 V with no NaN at every knob extreme, mode and CV extreme', async () => {
+    for (const density of [0, 1]) {
+      for (const gain of [0, 1]) {
+        for (const length of [0, 1]) {
+          for (const mode of [0, 1]) {
+            for (const volts of [-10, 10]) {
+              const knobs = { density, gain, length, mode, volts }
+              const { out } = await crackle({
+                ...knobs,
+                cv: ['voltage', { volts }],
+                trig: ['clock'],
+                bpm: 600,
+                seconds: 0.5,
+              })
+              expect(
+                out.every((v) => Number.isFinite(v) && v >= -5 && v <= 10),
+                JSON.stringify(knobs),
+              ).toBe(true)
+            }
+          }
+        }
+      }
+    }
+  })
+})
