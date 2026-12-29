@@ -317,8 +317,8 @@ void loop() {
   // The pot ranges live in the core. The hardware inverts pot 3 (the index), the
   // Mode 1 decay (pot 1) and the Mode 1 ratio envelope (pot 2). The index pot
   // and the CV share one pin, so the CV argument is 0 V.
-  const sc::FmDrumParams p = sc::fmDrumMapParams(pot1Val, pot2Val, 1.0f - pot3Val, 0.0f,
-                                                 1.0f - pot1Val, 1.0f - pot2Val);
+  const sc::FmDrumParams p = sc::fmDrumMapParams(pot1Val, pot2Val, 1.0f - pot3Val,
+                                                 1.0f - pot1Val, 1.0f - pot2Val, 0.0f);
 
   if (!editMode) {  //  Mode 0 : Pitch / Ratio / Index
     if (mod2::checkPickup(paramData.pitch, pot1Val, PICKUP_THRESHOLD)) {

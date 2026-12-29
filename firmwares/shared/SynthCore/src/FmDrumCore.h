@@ -71,7 +71,7 @@ struct FmDrumParams {
 // The firmware passes 0 V for the CV, because its index pot and CV share one
 // pin. It inverts the pot readings first where the hardware inverts them.
 inline FmDrumParams fmDrumMapParams(float pitch01, float ratio01, float index01,
-                                    float indexCvVolts, float decay01, float ratioEnv01) {
+                                    float decay01, float ratioEnv01, float indexCvVolts) {
   FmDrumParams p;
   p.f0 = 30.0f + 1170.0f * pitch01;
   p.opRatio = 0.5f + 7.5f * ratio01;
@@ -87,7 +87,7 @@ struct FmDrumCore {
   float phaseC = 0.0f;       // carrier phase (radians)
   float phaseM = 0.0f;       // modulator phase (radians)
 
-  // Synthesis parameters in engine units (the platform passes the values from
+  // Synthesis parameters in engine units (the caller passes the values from
   // fmDrumMapParams()). modIndex doubles as the tanh soft-clip drive.
   float f0 = 200.0f;          // carrier fundamental (Hz)
   float opRatio = 2.0f;       // modulator/carrier frequency ratio

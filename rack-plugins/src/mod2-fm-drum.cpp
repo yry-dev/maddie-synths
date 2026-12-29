@@ -130,8 +130,8 @@ struct FMDrum : Mod2Module {
 		// The knob ranges live in the core. Mode 0 holds Pitch and Op ratio (knob*.a),
 		// Mode 1 holds Decay and Ratio env (knob*.b).
 		const sc::FmDrumParams p = sc::fmDrumMapParams(
-			knob1.a, knob2.a, params[KNOB3_PARAM].getValue(), inputs[INDEX_CV_INPUT].getVoltage(),
-			knob1.b, knob2.b);
+			knob1.a, knob2.a, params[KNOB3_PARAM].getValue(), knob1.b, knob2.b,
+			inputs[INDEX_CV_INPUT].getVoltage());
 		const float accentLevel = sc::drumAccentGain(sc::drumAccentHigh(inputs[ACCENT_INPUT].getVoltage()));
 
 		core.setParams(p.f0, p.opRatio, p.modIndex, p.decayRate, p.ratioEnv,

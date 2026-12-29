@@ -152,7 +152,7 @@ void strike(float cv, float accent) {
 	// The knob ranges live in the core. Mode 0 holds Pitch and Op ratio (knob*.a),
 	// Mode 1 holds Decay and Ratio env (knob*.b).
 	const sc::FmDrumParams p = sc::fmDrumMapParams(
-		knob1.a, knob2.a, controls[KNOB3_CONTROL], cv, knob1.b, knob2.b);
+		knob1.a, knob2.a, controls[KNOB3_CONTROL], knob1.b, knob2.b, cv);
 	const float accentLevel = sc::drumAccentGain(sc::drumAccentHigh(accent));
 
 	core.setParams(p.f0, p.opRatio, p.modIndex, p.decayRate, p.ratioEnv, sc::kFmDrumIndexEnv, accentLevel);
