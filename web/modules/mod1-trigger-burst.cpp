@@ -8,9 +8,9 @@
 	This glue file mirrors rack-plugins/src/mod1-trigger-burst.cpp. The burst
 	state machine and the knob mapping live in sc::TriggerBurstCore and
 	sc::triggerBurstMapParams; this file owns only the web module's I/O and
-	the clock-period measurement that the Rack module and the firmware keep
-	outside the core. When the Rack module's process() changes, change this
-	file to match.
+	the F1 edge detection. The clock-period measurement lives in
+	sc::TriggerBurstClock. When the Rack module's process() changes, change
+	this file to match.
 
 	Indices of the fixed interface (web_module.h). The JSON file beside this one
 	gives the same list with names, defaults and panel positions:
@@ -30,11 +30,11 @@
 
 	There are no settings: the Rack module has no right-click menu items.
 
-	Clock measurement: the Rack module and the firmware both measure the F1
-	clock period outside the core (the firmware calls it hardware I/O). This
-	file copies the Rack module's version: count the seconds since the last
-	edge (never a growing total, which loses float precision in minutes), on
-	each rising edge store that count, and use the mean of the last three.
+	Clock measurement: sc::TriggerBurstClock measures the F1 clock period for
+	the firmware, the Rack module and this file. The first edge after a reset
+	only starts the measurement. Each later edge adds one period, and the
+	period is the mean of the periods measured so far, up to the last three.
+	Until a period is measured, the module uses the internal BPM.
 
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
@@ -64,10 +64,6 @@ namespace {
 // External clock threshold: the firmware's `potValue < 50` out of 1023.
 constexpr float kExtClkThreshold = 50.0f / 1023.0f;
 
-// The count of seconds since the last F1 edge stops here, as in the Rack
-// module, so it stays a small float.
-constexpr float kMaxExtClkGapSec = 60.0f;
-
 enum ControlId { NUM_CONTROL, DIV_CONTROL, CLOCK_CONTROL, MANUAL_CONTROL, CONTROLS_LEN };
 enum InputId { F1_INPUT, F2_INPUT, F3_INPUT, INPUTS_LEN };
 enum OutputId { F4_OUTPUT, OUTPUTS_LEN };
@@ -79,12 +75,9 @@ wm::SchmittTrigger trigIn;
 wm::SchmittTrigger extClkIn;
 wm::BooleanTrigger manualBtn;
 
-// External clock period: the mean of the last 3 intervals, as in the Rack
-// module and the firmware.
-float extClkPeriods[3] = {0.f, 0.f, 0.f};
-int extClkIdx = 0;
-float sinceExtClk = 0.f;  // seconds since the last F1 edge (or reset)
-float extClkPeriodSec = 0.f;
+// External clock period: the mean of the last 3 intervals, measured in the
+// core as in the Rack module and the firmware.
+sc::TriggerBurstClock extClk;
 
 // Defaults match the Rack module's config*() defaults: 4 triggers, /4, 180
 // BPM. wm_set_control() puts a control back to its default when it gets a
@@ -106,10 +99,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	burst.reset();
-	extClkPeriods[0] = extClkPeriods[1] = extClkPeriods[2] = 0.f;
-	extClkIdx = 0;
-	sinceExtClk = 0.f;
-	extClkPeriodSec = 0.f;
+	extClk.reset();
 	trigIn.reset();
 	extClkIn.reset();
 	manualBtn.reset();
@@ -157,20 +147,8 @@ void wm_process(int n) {
 
 	bool gateOn = false;
 	for (int s = 0; s < n; s++) {
-		sinceExtClk += dt;
-		if (sinceExtClk > kMaxExtClkGapSec) sinceExtClk = kMaxExtClkGapSec;
-
 		// External clock period measurement.
-		if (extClkIn.process(inputs[F1_INPUT][s], 0.1f, 1.f)) {
-			const float period = sinceExtClk;
-			sinceExtClk = 0.f;
-			if (period > 0.f) {
-				extClkPeriods[extClkIdx] = period;
-				extClkIdx = (extClkIdx + 1) % 3;
-				const float sum = extClkPeriods[0] + extClkPeriods[1] + extClkPeriods[2];
-				extClkPeriodSec = sum / 3.f;
-			}
-		}
+		const float extClkPeriodSec = extClk.tick(dt, extClkIn.process(inputs[F1_INPUT][s], 0.1f, 1.f));
 
 		// Burst count: knob + F3 CV (0..5 V -> 0..1), summed and clamped.
 		// wm::clamp turns a NaN into the top of the range, as Rack's clamp()

@@ -3512,6 +3512,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
     let flipB = false
     let lastA = false
     let lastB = false
+    let primed = false
     const n = ins[F1].length
     const outs = [new Float64Array(n), new Float64Array(n)]
     for (let s = 0; s < n; s++) {
@@ -3521,6 +3522,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
       const b = schmittB(combinedB)
       const valA = rackClamp(f(combinedA / 10), 0, 1)
       const valB = rackClamp(f(combinedB / 10), 0, 1)
+      // The first step takes the input levels as the edge memory.
+      if (!primed) {
+        lastA = a
+        lastB = b
+        primed = true
+      }
       let outA = 0
       let outB = 0
       if (m === 0) [outA, outB] = [a && b, !(a && b)]
@@ -3531,10 +3538,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
       else {
         if (a && !lastA) flipA = !flipA
         if (b && !lastB) flipB = !flipB
-        lastA = a
-        lastB = b
         ;[outA, outB] = [flipA, flipB]
       }
+      lastA = a
+      lastB = b
       outs[OUT_A][s] = f(Number(outA) * 10)
       outs[OUT_B][s] = f(Number(outB) * 10)
     }
@@ -3627,16 +3634,16 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
   })
 
   it('toggles each flip-flop output on each rising edge of its input', async () => {
-    // A 120 BPM clock on F1: gates start at 0, 0.5, 1 and 1.5 s. The core
-    // finds edges in the held gate level and starts from "low", so the gate
-    // at 0 s toggles too, as in the Rack module.
+    // A 120 BPM clock on F1: gates start at 0, 0.5, 1 and 1.5 s. The gate at
+    // 0 s is already high at the first step, so it does not toggle. The
+    // gates at 0.5, 1 and 1.5 s do.
     const { outs } = await logic({ mode: MODES.flipFlop, sources: [['clock']], seconds: 1.75 })
     // Times rounded to 10 ms: the bench clock's edges can land one sample
     // late.
     const at = (edges) => edges.map((i) => Math.round((i / SR) * 100) / 100)
-    expect(outs[OUT_A][0]).toBe(10)
-    expect(at(risingEdges(outs[OUT_A]))).toEqual([1])
-    expect(at(risingEdges(outs[OUT_A].map((v) => 10 - v)))).toEqual([0.5, 1.5])
+    expect(outs[OUT_A][0]).toBe(0)
+    expect(at(risingEdges(outs[OUT_A]))).toEqual([0.5, 1.5])
+    expect(at(risingEdges(outs[OUT_A].map((v) => 10 - v)))).toEqual([1])
     expect(outs[OUT_B].every((v) => v === 0)).toBe(true)
   })
 
@@ -4825,8 +4832,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigg
   }
 
   // A plain JS copy of the Rack module's process() (rack-plugins/src/
-  // mod1-trigger-burst.cpp), its clock measurement included, with the core's
-  // triggerBurstMapParams and TriggerBurstCore (TriggerBurstCore.h).
+  // mod1-trigger-burst.cpp), with the core's triggerBurstMapParams,
+  // TriggerBurstClock and TriggerBurstCore (TriggerBurstCore.h).
   // `presses` holds the samples where the Manual burst button acts. It
   // returns the F4 volts per sample.
   function rackReference({ num, div, clock, ins, presses = [], sampleRate }) {
@@ -4834,7 +4841,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigg
     const extIn = rackSchmitt()
     const trigIn = rackSchmitt()
     const periods = [0, 0, 0]
+    let measured = 0
     let idx = 0
+    let seenEdge = false
     let sinceEdge = 0
     let extPeriod = 0
     let active = false
@@ -4848,13 +4857,18 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigg
     for (let s = 0; s < out.length; s++) {
       sinceEdge = Math.min(60, f(sinceEdge + dt))
       if (extIn(ins[F1][s])) {
-        const period = sinceEdge
-        sinceEdge = 0
-        if (period > 0) {
-          periods[idx] = period
+        // The first edge only starts the measurement. The period is the
+        // mean of the periods measured so far, up to three.
+        if (seenEdge && sinceEdge > 0) {
+          periods[idx] = sinceEdge
           idx = (idx + 1) % 3
-          extPeriod = f(f(f(periods[0] + periods[1]) + periods[2]) / 3)
+          if (measured < 3) measured++
+          let sum = 0
+          for (let i = 0; i < measured; i++) sum = f(sum + periods[i])
+          extPeriod = f(sum / measured)
         }
+        seenEdge = true
+        sinceEdge = 0
       }
       const numNorm = rackClamp(f(f(num) + f(ins[F3][s] / 5)), 0, 1)
       const count = COUNTS[select6(numNorm)]
@@ -4927,6 +4941,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigg
         clock: 0,
         sources: [['clock'], ['lfo', { rate: 0.6, level: 5, shape: 3 }], ['lfo', { rate: 0.25, level: 5 }]],
       },
+      // The external clock on F1 with bursts from the first beat on: the
+      // first bursts run before the module has one, two or three periods.
+      { num: 0.95, div: 0.95, clock: 0, sources: [['clock'], ['lfo', { rate: 3.7, level: 5, shape: 3 }]] },
       // Button presses, and knobs on the thresholds.
       { num: f(514 / 1023), div: f(102 / 1023), clock: f(50 / 1023), pressBlocks: [10, 300, 700] },
     ]
@@ -4964,8 +4981,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigg
     // 80 BPM (the knob's left end) until a clock edge comes: 0.75 s x 1/2.
     const early = await burst({ num: SIX[1], div: SIX[0], clock: 0, pressBlocks: [5], seconds: 1.2 })
     for (const g of spacings(early.out)) expect(g).toBeCloseTo(0.375, 3)
-    // The 120 BPM clock on F1 gives edges at 0.5, 1 and 1.5 s; after three
-    // the mean is 0.5 s, so the spacing is 0.25 s.
+    // The 120 BPM clock on F1 gives edges at 0.5, 1 and 1.5 s: two measured
+    // periods of 0.5 s, so the spacing is 0.25 s.
     const late = await burst({
       num: SIX[1],
       div: SIX[0],
@@ -4987,6 +5004,31 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigg
     for (const g of spacings(internal.out)) expect(g).toBeCloseTo(f(60 / bpmOf(0.05)) * 0.5, 3)
   })
 
+  // The module once took the time from start-up to the first edge as a
+  // period, and divided by three before it had three periods: the first
+  // edges gave a period that was much too short (issue #50).
+  it('uses the internal clock until the second F1 edge, then the true period', async () => {
+    // The 120 BPM clock on F1 gives edges at 0.5, 1 and 1.5 s. Division
+    // 1/16 keeps each burst of three well inside one beat.
+    const at = (seconds) =>
+      burst({
+        num: SIX[1],
+        div: SIX[5],
+        clock: 0,
+        sources: [['clock']],
+        pressBlocks: [Math.ceil((seconds * SR) / BLOCK)],
+        seconds: seconds + 0.3,
+      })
+    // One edge seen: no period yet, so 80 BPM (the knob's left end).
+    const one = spacings((await at(0.6)).out)
+    expect(one.length).toBe(2)
+    for (const g of one) expect(g).toBeCloseTo(0.75 / 16, 3)
+    // Two edges seen: one period of 0.5 s.
+    const two = spacings((await at(1.1)).out)
+    expect(two.length).toBe(2)
+    for (const g of two) expect(g).toBeCloseTo(0.5 / 16, 3)
+  })
+
   // A float total of seconds loses precision in minutes: at 48 kHz it stops
   // after 512 s, every measured period was then 0, and the module fell back
   // to the internal clock. The module keeps only the time since the last edge.
@@ -4998,8 +5040,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-trigger-burst'))('mod1-trigg
     engine.process()
     runSilent(engine, 600)
     engine.setSource(F1, 'clock')
-    // Edges at 0, 0.5, 1 and 1.5 s from here; the first only sets the
-    // trigger's state, and the next three fill the mean with 0.5 s.
+    // Edges at 0, 0.5, 1 and 1.5 s from here; the first starts the
+    // measurement, and the next three fill the mean with 0.5 s.
     render(engine, 1.6)
     press(engine, MANUAL)
     // The press acts on the first sample, so count from a 0 V sample.

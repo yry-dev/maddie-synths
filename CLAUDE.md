@@ -235,7 +235,10 @@ Unit tests exist only in `web/` (`pnpm test`). The verify harness is:
   build. It also lists the MOD1 and MOD2 Rack modules in the build that have
   no web module (a report; it never fails). Last, it compiles
   `scripts/_check_timers.cpp` with the host `c++` and runs it: ten minutes of
-  simulated time, then a check of the core timers. Run it after any porting work.
+  simulated time, then a check of the core timers. It does the same for
+  `scripts/_check_first_edges_burst.cpp` and `scripts/_check_first_edges_logic.cpp`,
+  which check the first edges of the Trigger Burst clock and the Logic Pair
+  flip-flop. Run it after any porting work.
 - `make rack-dist` then `make rack-dist-check` (add `MI=1` when the build
   compiled the Mutable Instruments libraries) — checks that the package
   carries `LICENSE.md`, `LICENSES/Apache-2.0.txt` and

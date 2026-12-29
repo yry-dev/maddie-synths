@@ -39,6 +39,10 @@ Key Variables:
 Version History:
   - 1.0 Trigger Burst firmware by Hagiwo
   - 1.1 Refactored to use shared TriggerBurstCore
+  - 1.2 External clock period measured in the core (TriggerBurstClock): the
+        first edge after start-up starts the measurement, and the period is
+        the mean of the periods measured so far (up to three). Gaps over 60 s
+        read as 60 s.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -71,40 +75,28 @@ int lastTriggerInState = LOW;
 // Button debounce
 mod1::DebouncedInput buttonDebounce(20, HIGH);
 
-// External clock tracking (hardware I/O — stays in firmware)
-bool          useExternalClock       = false;
-unsigned long externalClockPeriods[3] = {0, 0, 0};
-byte          externalIndex          = 0;
-unsigned long lastExternalMillis     = 0;
-unsigned long externalPeriodMs       = 0;
-int           lastExternalState      = LOW;
+// External clock: the firmware reads the pin (hardware I/O); the core measures the period
+bool                  useExternalClock  = false;
+sc::TriggerBurstClock externalClock;
+unsigned long         lastExternalMillis = 0;
+int                   lastExternalState  = LOW;
 
 // Loop timing for dt
 unsigned long lastLoopMillis = 0;
 
 //----------------------------------------------------------------------------------
 // checkExternalClock
-// Detect rising edge on D17, average last 3 intervals (unchanged from original)
-void checkExternalClock() {
+// Detect a rising edge on D17 and pass it to the core, which measures the period.
+// The core gets the true time since the last call, which can be 0 ms, not the
+// loop's dt that is forced to 1 ms: that would make the period too long.
+// Returns the period in seconds, or 0 while none is measured.
+float checkExternalClock(unsigned long nowMillis) {
   int currentExternalState = digitalRead(pinExternalClock);
-  if (currentExternalState == HIGH && lastExternalState == LOW) {
-    unsigned long now = millis();
-    unsigned long cycle = now - lastExternalMillis;
-    lastExternalMillis = now;
-
-    externalClockPeriods[externalIndex] = cycle;
-    externalIndex++;
-    if (externalIndex >= 3) {
-      externalIndex = 0;
-    }
-
-    unsigned long sum = 0;
-    for (int i = 0; i < 3; i++) {
-      sum += externalClockPeriods[i];
-    }
-    externalPeriodMs = sum / 3;
-  }
+  bool edge = (currentExternalState == HIGH && lastExternalState == LOW);
   lastExternalState = currentExternalState;
+  float elapsed = (float)(nowMillis - lastExternalMillis) / 1000.0f;
+  lastExternalMillis = nowMillis;
+  return externalClock.tick(elapsed, edge);
 }
 
 //----------------------------------------------------------------------------------
@@ -120,6 +112,7 @@ void setup() {
   digitalWrite(pinLed, LOW);
 
   lastLoopMillis = millis();
+  lastExternalMillis = lastLoopMillis;
 }
 
 //----------------------------------------------------------------------------------
@@ -146,12 +139,12 @@ void loop() {
   sc::TriggerBurstParams p = sc::triggerBurstMapParams(numNorm, divNorm, bpmNorm);
 
   // 4) Measure external clock period
-  checkExternalClock();
+  float externalPeriodSec = checkExternalClock(currentMillis);
 
   // Determine clock period in seconds
   float clockPeriodSec;
-  if (useExternalClock && externalPeriodMs > 0) {
-    clockPeriodSec = (float)externalPeriodMs / 1000.0f;
+  if (useExternalClock && externalPeriodSec > 0.0f) {
+    clockPeriodSec = externalPeriodSec;
   } else {
     clockPeriodSec = 60.0f / p.bpm;
   }

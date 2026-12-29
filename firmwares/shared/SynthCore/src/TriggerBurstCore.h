@@ -3,8 +3,9 @@
 // Trigger-burst voice — the shared core of the TriggerBurst module.
 //
 // Used by:
-//   - firmwares/mod1-trigger-burst/mod1-trigger-burst.ino  (one step per loop, dt from millis)
-//   - rack-plugins/src/TriggerBurst.cpp                          (driven at audio rate, dt = args.sampleTime)
+//   - firmwares/hagiwo-mod1/mod1-trigger-burst/mod1-trigger-burst.ino  (one step per loop, dt from millis)
+//   - rack-plugins/src/mod1-trigger-burst.cpp                          (driven at audio rate, dt = args.sampleTime)
+//   - web/modules/mod1-trigger-burst.cpp                               (per sample, dt = 1 / sample rate)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 // All timing is dt-driven (seconds) so it is sample-rate independent.
@@ -59,6 +60,55 @@ inline TriggerBurstParams triggerBurstMapParams(float numNorm, float divNorm, fl
 
 // Gate on-time fixed at 5 ms, matching the firmware's triggerOnTime = 5 ms.
 static const float kBurstGateSec = 0.005f;
+
+// An external clock gap longer than this reads as 60 s. The count of seconds
+// since the last edge stops here, so it stays a small float: a float sum of
+// sample times that runs for minutes loses precision (at 48 kHz it runs 46%
+// fast after 256 s and stops after 512 s), so the clock keeps no total time.
+static const float kBurstMaxClockGapSec = 60.0f;
+
+// External clock period: the mean of the last three measured periods. The
+// first edge after reset only starts the measurement, so the time before it
+// is never a period. Until three periods are measured, the mean covers the
+// ones measured so far.
+struct TriggerBurstClock {
+    float   periods[3]  = {0.0f, 0.0f, 0.0f};
+    uint8_t count       = 0;      // periods measured so far, 0..3
+    uint8_t idx         = 0;      // next slot to write
+    bool    seenEdge    = false;  // false until the first edge after reset
+    float   sinceEdge   = 0.0f;   // seconds since the last edge, capped
+    float   periodSec   = 0.0f;   // mean of the stored periods, 0 while none
+
+    void reset() {
+        for (uint8_t i = 0; i < 3; i++) periods[i] = 0.0f;
+        count     = 0;
+        idx       = 0;
+        seenEdge  = false;
+        sinceEdge = 0.0f;
+        periodSec = 0.0f;
+    }
+
+    // Advance by dt seconds. `edge` is true on the step where the clock rises.
+    // Returns the period in seconds, or 0 while no period is measured.
+    float tick(float dt, bool edge) {
+        sinceEdge += dt;
+        if (sinceEdge > kBurstMaxClockGapSec) sinceEdge = kBurstMaxClockGapSec;
+
+        if (edge) {
+            if (seenEdge && sinceEdge > 0.0f) {
+                periods[idx] = sinceEdge;
+                idx = (idx + 1) % 3;
+                if (count < 3) count++;
+                float sum = 0.0f;
+                for (uint8_t i = 0; i < count; i++) sum += periods[i];
+                periodSec = sum / (float)count;
+            }
+            seenEdge  = true;
+            sinceEdge = 0.0f;
+        }
+        return periodSec;
+    }
+};
 
 // Output for one process() call.
 struct TriggerBurstResult {

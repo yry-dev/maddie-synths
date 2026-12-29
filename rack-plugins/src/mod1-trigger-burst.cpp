@@ -30,12 +30,6 @@
 // External clock threshold: matches firmware's `potValue < 50` out of 1023.
 static const float kExtClkThreshold = 50.0f / 1023.0f;
 
-// The count of seconds since the last F1 edge stops here, so it stays a small
-// float. A float sum of sampleTime that runs for minutes loses precision (at
-// 48 kHz it runs 46% fast after 256 s and stops after 512 s), so the module
-// keeps no total run time.
-static const float kMaxExtClkGapSec = 60.0f;
-
 struct TriggerBurst : Module {
 	enum ParamId {
 		NUM_PARAM,
@@ -65,11 +59,8 @@ struct TriggerBurst : Module {
 	dsp::SchmittTrigger extClkIn;
 	dsp::BooleanTrigger manualBtn;
 
-	// External clock period tracking: average of last 3 intervals (matches firmware)
-	float extClkPeriods[3] = {0.f, 0.f, 0.f};
-	int   extClkIdx        = 0;
-	float sinceExtClk      = 0.f;   // seconds since the last F1 edge (or reset)
-	float extClkPeriodSec  = 0.f;
+	// External clock period: the mean of the last 3 intervals, measured in the core
+	sc::TriggerBurstClock extClk;
 
 	TriggerBurst() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -86,27 +77,13 @@ struct TriggerBurst : Module {
 
 	void onReset() override {
 		burst.reset();
-		extClkPeriods[0] = extClkPeriods[1] = extClkPeriods[2] = 0.f;
-		extClkIdx       = 0;
-		sinceExtClk     = 0.f;
-		extClkPeriodSec = 0.f;
+		extClk.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
-		sinceExtClk += args.sampleTime;
-		if (sinceExtClk > kMaxExtClkGapSec) sinceExtClk = kMaxExtClkGapSec;
-
-		// --- External clock period measurement (mirrors firmware's checkExternalClock) ---
-		if (extClkIn.process(inputs[F1_INPUT].getVoltage(), 0.1f, 1.f)) {
-			float period = sinceExtClk;
-			sinceExtClk = 0.f;
-			if (period > 0.f) {
-				extClkPeriods[extClkIdx] = period;
-				extClkIdx = (extClkIdx + 1) % 3;
-				float sum = extClkPeriods[0] + extClkPeriods[1] + extClkPeriods[2];
-				extClkPeriodSec = sum / 3.f;
-			}
-		}
+		// --- External clock period measurement (the core owns it; the firmware passes its own edges) ---
+		float extClkPeriodSec = extClk.tick(
+			args.sampleTime, extClkIn.process(inputs[F1_INPUT].getVoltage(), 0.1f, 1.f));
 
 		// --- Parameter mapping ---
 		// NUM knob (0..1) + F3 CV (0..5V scaled to 0..1), summed and clamped — mirrors
