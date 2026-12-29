@@ -1,0 +1,105 @@
+{
+  "slug": "mod1-motif",
+  "name": "Motif",
+  "description": "A clocked melody of 16 notes on F3, with a trigger for each note on F4. The bench clock steps it, and the same three knob positions always give the same melody. Turn Pattern to choose the shape, Random to choose a phrase, and Variance to set how far the phrase pulls the melody off the shape.",
+  "panel": {
+    "svg": "mod1-motif.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Variance",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Random phrase",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Pattern (minor <-> major)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.25
+    },
+    {
+      "index": 3,
+      "name": "Reset to step 1",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Pitch: brighter for a higher note",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock",
+      "short": "F1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Reset",
+      "short": "F2",
+      "kind": "trigger",
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Pitch (1V/oct)",
+      "short": "F3",
+      "kind": "cv",
+      "range": [0, 3.417],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Trigger (10V, 10 ms)",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Motif by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

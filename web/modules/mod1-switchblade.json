@@ -1,0 +1,109 @@
+{
+  "slug": "mod1-switchblade",
+  "name": "Switchblade",
+  "description": "Sums two CVs, then smooths the sum with lag or roughens it with noise, then scales or flips it about 5 V. An LFO starts on F1: turn Shape left to round it off, right to add fuzz, and Attenuvert past the centre to flip it.",
+  "panel": {
+    "svg": "mod1-switchblade.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Level (F1 attenuation)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 1,
+      "name": "Attenuvert",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "index": 2,
+      "name": "Shape (CCW lag / CW fuzz)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 3,
+      "name": "Level source",
+      "type": "latch",
+      "x": 5.19,
+      "y": 78.57,
+      "default": 0,
+      "choices": ["F1 input", "Manual"]
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Output level",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "CV A (through Level)",
+      "short": "F1",
+      "kind": "cv",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "lfo"
+    },
+    {
+      "index": 1,
+      "name": "CV B (unity)",
+      "short": "F2",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Processed CV",
+      "short": "F3",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Inverted CV",
+      "short": "F4",
+      "kind": "cv",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Switchblade by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

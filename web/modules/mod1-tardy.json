@@ -1,0 +1,98 @@
+{
+  "slug": "mod1-tardy",
+  "name": "Tardy",
+  "description": "Two channels that delay gates and triggers by up to 853 ms. The bench clock feeds both inputs. Turn Delay A and Delay B to move each echo away from the clock, and turn Range for a shorter or longer full scale. Link makes channel B follow the Delay A knob.",
+  "panel": { "svg": "mod1-tardy.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Delay A",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 1,
+      "name": "Delay B",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 2,
+      "name": "Delay range (short 107 ms · medium 427 ms · long 853 ms)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1
+    },
+    {
+      "index": 3,
+      "name": "Link B to A's delay knob",
+      "type": "latch",
+      "x": 5.19,
+      "y": 78.57,
+      "default": 0,
+      "choices": ["Off", "On"]
+    }
+  ],
+  "settings": [],
+  "lights": [
+    { "index": 0, "name": "Either output high (dim while Link is on)", "x": 5.34, "y": 87.92, "color": "#4cff4c" }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger/gate A",
+      "short": "F1",
+      "kind": "gate",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Trigger/gate B",
+      "short": "F2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3,
+      "defaultSource": "clock"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Delayed A",
+      "short": "F3",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Delayed B",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Tardy by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

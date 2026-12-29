@@ -1,0 +1,110 @@
+{
+  "slug": "mod1-arp",
+  "name": "Arp",
+  "description": "Plays a chord one note at a time, one note on each clock pulse. The bench clock feeds F1. Turn Chord and Style to change the chord and the pattern, and Pitch to move the root. F3 is 1 V/oct pitch; F4 is a gate that follows the clock, 2 ms late.",
+  "panel": {
+    "svg": "mod1-arp.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Pitch (root, 0-35 semitones)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 1,
+      "name": "Chord (16 chords)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 2,
+      "name": "Style (12 patterns)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 3,
+      "name": "Inversion",
+      "type": "knob",
+      "x": 5.19,
+      "y": 78.57,
+      "min": 0,
+      "max": 3,
+      "default": 0,
+      "snap": true,
+      "choices": ["Root position", "1st", "2nd", "3rd"]
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Pitch output level",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock",
+      "short": "F1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Pitch CV (5 V spans the root range)",
+      "short": "F2",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 99.3
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Pitch (1V/oct)",
+      "short": "F3",
+      "kind": "cv",
+      "range": [0, 5],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 1,
+      "name": "Gate",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Arp by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

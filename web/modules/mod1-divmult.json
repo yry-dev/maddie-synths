@@ -1,0 +1,108 @@
+{
+  "slug": "mod1-divmult",
+  "name": "Div Mult",
+  "description": "Two clock dividers and multipliers in one. Each ratio knob sweeps from x16 through x1 to /96, and F4 repeats the clock. The bench clock on F1 drives all three outputs.",
+  "panel": {
+    "svg": "mod1-divmult.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Track A ratio",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.404762
+    },
+    {
+      "index": 1,
+      "name": "Track B ratio",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.404762
+    },
+    {
+      "index": 2,
+      "name": "Pulse width",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 3,
+      "name": "Reset both tracks",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Output activity: full for track A, dim for track B, dimmest for the thru",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock",
+      "short": "F1",
+      "kind": "trigger",
+      "defaultSource": "clock",
+      "x": 5.31,
+      "y": 99.32
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Track A",
+      "short": "F2",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 1,
+      "name": "Track B",
+      "short": "F3",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 5.31,
+      "y": 112.28
+    },
+    {
+      "index": 2,
+      "name": "Clock thru (x1)",
+      "short": "F4",
+      "kind": "gate",
+      "range": [0, 10],
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Divvy and Multiple by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}
