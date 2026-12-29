@@ -13298,3 +13298,348 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tremolo'))('mod2-tremolo beh
     expect(engine.lights()[0]).toBeGreaterThan(0.95)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefolder behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-wavefolder')
+  const [FOLD, SYMM, MIX, CURVE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const steady = ['audio', { wave: 2, pitch: 440, level: 5, mode: 0 }]
+  const DT = f(1 / SR)
+  const TWO_PI_F = f(6.28318530717958647692)
+
+  // sc::onePoleCoef (sc_dsp.h).
+  const onePole = (fc, dt) => {
+    const a = f(f(TWO_PI_F * fc) * dt)
+    return a > f(0.99) ? f(0.99) : a
+  }
+
+  // sc::wavefolderReflect and sc::wavefolderCurve (WavefolderCore.h).
+  function reflect(x) {
+    let t = f(f(0.25 * x) - 0.25)
+    t = f(t - Math.floor(t))
+    return f(f(4 * Math.abs(f(t - 0.5))) - 1)
+  }
+  function curve(mode, d) {
+    if (mode === 1) return f(Math.sin(d))
+    if (mode === 2) {
+      let y = d
+      for (let i = 0; i < 4; i++) y = reflect(f(1.5 * y))
+      return y
+    }
+    return reflect(d)
+  }
+
+  // A JS copy of sc::WavefolderCore and the glue's wm_process(), in 32-bit
+  // floats. block() takes one block of the IN2 and CV jacks and the controls,
+  // and returns the output and the LED after the block.
+  function wavefolderRef() {
+    const c = { foldGain: 1, offset: 0, wet: 1, mode: 0 }
+    const s = { foldGain: 1, offset: 0, toneHz: 18000, wet: 1 }
+    let [prevIn, osLp1, osLp2, toneLp, ledEnv, dcX1, dcY1] = [0, 0, 0, 0, 0, 0, 0]
+    let [comp, lastGain, lastOffset, lastMode, compWait] = [1, -1, 999, 255, 0]
+    let [prevMode, xfade] = [0, 1]
+    let button = 'unset'
+
+    function updateComp() {
+      let acc = 0
+      for (const r of [0.09, 0.17, 0.26, 0.35, 0.43, 0.52, 0.61, 0.71]) {
+        const up = curve(c.mode, f(s.foldGain * f(f(r) + s.offset)))
+        const down = curve(c.mode, f(s.foldGain * f(s.offset - f(r))))
+        acc = f(acc + f(f(up * up) + f(down * down)))
+      }
+      const rms = f(Math.sqrt(f(acc * f(1 / 16))))
+      comp = scClamp(f(f(0.409) / (rms > f(1e-4) ? rms : f(1e-4))), 0.25, 4)
+    }
+
+    function process(x) {
+      const pc = onePole(30, DT)
+      s.foldGain = f(s.foldGain + f(f(c.foldGain - s.foldGain) * pc))
+      s.offset = f(s.offset + f(f(c.offset - s.offset) * pc))
+      s.wet = f(s.wet + f(f(c.wet - s.wet) * pc))
+      if (compWait > 0) {
+        compWait--
+      } else if (
+        Math.abs(f(s.foldGain - lastGain)) > f(0.01) ||
+        Math.abs(f(s.offset - lastOffset)) > f(0.01) ||
+        c.mode !== lastMode
+      ) {
+        ;[lastGain, lastOffset, lastMode] = [s.foldGain, s.offset, c.mode]
+        updateComp()
+        compWait = 7
+      }
+      const crossfading = xfade < 1
+      if (crossfading) xfade = Math.min(f(xfade + f(DT / f(0.005))), 1)
+      const blend = raisedCosine(xfade)
+      const osCoef = onePole(f(f(0.45) / DT), f(DT * 0.25))
+      for (let k = 0; k < 4; k++) {
+        const t = f((k + 1) * 0.25)
+        const d = f(s.foldGain * f(f(prevIn + f(f(x - prevIn) * t)) + s.offset))
+        let y = curve(c.mode, d)
+        if (crossfading) {
+          const yOld = curve(prevMode, d)
+          y = f(yOld + f(f(y - yOld) * blend))
+        }
+        osLp1 = f(osLp1 + f(f(y - osLp1) * osCoef))
+        osLp2 = f(osLp2 + f(f(osLp1 - osLp2) * osCoef))
+      }
+      prevIn = x
+      const folded = f(osLp2 * comp)
+      const dc = f(f(folded - dcX1) + f(f(0.998) * dcY1))
+      ;[dcX1, dcY1] = [folded, dc]
+      toneLp = f(toneLp + f(f(dc - toneLp) * onePole(s.toneHz, DT)))
+      ledEnv = f(ledEnv + f(f(Math.abs(toneLp) - ledEnv) * onePole(20, DT)))
+      return scClamp(f(x + f(f(toneLp - x) * s.wet)), -1.2, 1.2)
+    }
+
+    return {
+      block(bypass, audio, controls) {
+        const down = controls[CURVE] > 0.5
+        if (button === 'low' && down) {
+          prevMode = c.mode
+          c.mode = (c.mode + 1) % 3
+          xfade = 0
+        }
+        button = down ? 'high' : 'low'
+        c.foldGain = f(1 + f(19 * controls[FOLD]))
+        c.offset = f(controls[SYMM] - 0.5)
+        c.wet = controls[MIX]
+        const out = new Float32Array(audio.length)
+        for (let i = 0; i < audio.length; i++) {
+          const x = f(audio[i] / 5)
+          const y = bypass[i] > 1 ? x : process(x)
+          // The core runs in bypass too; only its output is replaced.
+          if (bypass[i] > 1) process(x)
+          out[i] = f(scClamp(y, -1, 1) * 5)
+        }
+        return { out, light: scClamp(ledEnv, 0, 1) }
+      },
+    }
+  }
+
+  // The wasm and the reference, driven block by block with the same jacks and
+  // controls. run() returns the span it ran: the CV input, the wasm output and
+  // LED, and the reference output and LED.
+  async function wavefolder({ fold = 0.3, symm = 0.5, mix = 1, presses = 0 } = {}) {
+    const { engine } = await load(desc)
+    const ref = wavefolderRef()
+    const controls = [0.3, 0.5, 1, 0].map(f)
+    const set = (i, v) => {
+      engine.setControl(i, v)
+      controls[i] = f(v)
+    }
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * SR) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
+      r.ref = new Float32Array(blocks * BLOCK)
+      r.lights = []
+      r.refLights = []
+      for (let b = 0; b < blocks; b++) {
+        const out = engine.process()[0].buf
+        const audio = engine.inputs[CV].buf
+        const { out: refOut, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
+        r.input.set(audio, b * BLOCK)
+        r.out.set(out, b * BLOCK)
+        r.ref.set(refOut, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+        r.refLights.push(light)
+      }
+      return r
+    }
+    set(FOLD, fold)
+    set(SYMM, symm)
+    set(MIX, mix)
+    engine.setSource(CV, ...steady)
+    // Each press cycles the curve: Reflect, Sine, Cascade. The button's
+    // trigger must see the button up for one block before the first press.
+    run(BLOCK / SR)
+    for (let i = 0; i < presses; i++) {
+      set(CURVE, 1)
+      run(BLOCK / SR)
+      set(CURVE, 0)
+      run(BLOCK / SR)
+    }
+    return { engine, run, set, controls }
+  }
+
+  // Rising zero crossings per second over one second, after the smoothers and
+  // the DC blocker settle.
+  async function crossingsPerSecond(opts) {
+    const { run } = await wavefolder(opts)
+    run(0.2)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    return risingZeroCrossings(r.out) / (r.out.length / SR)
+  }
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  const cases = [
+    ['Reflect', { fold: 0.5, presses: 0 }],
+    ['Sine', { fold: 0.5, presses: 1 }],
+    ['Cascade', { fold: 0.5, presses: 2 }],
+    ['Reflect again after three presses', { fold: 0.5, presses: 3 }],
+    ['Reflect with the symmetry knob up', { fold: 0.7, symm: 0.8 }],
+    ['Sine with the symmetry knob down', { fold: 0.2, symm: 0.15, presses: 1 }],
+    ['Cascade at half mix', { fold: 0.9, mix: 0.5, presses: 2 }],
+  ]
+  for (const [name, opts] of cases) {
+    it(`matches the core sample for sample: ${name}`, async () => {
+      const { run } = await wavefolder(opts)
+      // The run includes the knob smoothing from the core's defaults.
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(span(r.out)).toBeGreaterThan(2)
+      expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+      expect(worstDiff(r.lights, r.refLights)).toBeLessThan(1e-4)
+    })
+  }
+
+  it('matches the core through each curve change and its crossfade', async () => {
+    const { run, set } = await wavefolder({ fold: 0.6 })
+    const r = [run(0.1)]
+    for (let i = 0; i < 4; i++) {
+      set(CURVE, 1)
+      r.push(run(BLOCK / SR))
+      set(CURVE, 0)
+      r.push(run(0.05))
+    }
+    for (const part of r) expect(worstDiff(part.out, part.ref)).toBeLessThan(1e-3)
+  })
+
+  it('gives each curve its own output', async () => {
+    const outs = []
+    for (const presses of [0, 1, 2]) {
+      const { run } = await wavefolder({ fold: 0.5, presses })
+      outs.push(run(0.3).out)
+    }
+    expect(worstDiff(outs[0], outs[1])).toBeGreaterThan(1)
+    expect(worstDiff(outs[1], outs[2])).toBeGreaterThan(1)
+    expect(worstDiff(outs[0], outs[2])).toBeGreaterThan(1)
+  })
+
+  // Fold gain G = 1 + 19 * knob. Reflect crosses zero where the driven input
+  // is 2k, and each k with |2k| < G gives one rising crossing per input
+  // cycle. Sine crosses zero where the driven input is k * pi.
+  it('does not fold a 5 V sine with the fold knob at 0: one crossing per cycle', async () => {
+    expect(Math.abs((await crossingsPerSecond({ fold: 0 })) - 440)).toBeLessThan(3)
+  })
+
+  it('folds 11 times per cycle with Reflect at a gain of 11', async () => {
+    expect(Math.abs((await crossingsPerSecond({ fold: 10 / 19 })) - 11 * 440)).toBeLessThan(10)
+  })
+
+  it('folds 19 times per cycle with Reflect near the top of the fold knob', async () => {
+    // G = 19.05: the curve crosses zero at each even number, k from -9 to 9.
+    expect(Math.abs((await crossingsPerSecond({ fold: 0.95 })) - 19 * 440)).toBeLessThan(10)
+  })
+
+  // These two tests do not use the JS reference: it copies the core's level
+  // compensation, so it would agree with a wrong one.
+  const rmsVolts = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  it('holds its level at the top of the fold knob, with every curve', async () => {
+    for (const presses of [0, 1, 2]) {
+      const { run } = await wavefolder({ fold: 1, presses })
+      run(0.3)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      // The 5 V sine in has an RMS of 3.54 V. Three probes gave more than
+      // 10 V here, flat against the +/-5 V clamp.
+      expect(rmsVolts(r.out), `curve ${presses}`).toBeGreaterThan(1.5)
+      expect(rmsVolts(r.out), `curve ${presses}`).toBeLessThan(4)
+      expect(shareAbove(r.out, 4.99), `curve ${presses}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('plays as loud with the symmetry knob at 0.2 as at 0.8', async () => {
+    async function level(symm) {
+      const { run } = await wavefolder({ fold: 0, symm })
+      run(0.3)
+      return rmsVolts(run(1).out)
+    }
+    const up = await level(0.8)
+    const down = await level(0.2)
+    expect(up).toBeGreaterThan(1)
+    // Within 1 dB. Probes on the positive side only gave 11 dB.
+    expect(Math.abs(20 * Math.log10(up / down))).toBeLessThan(1)
+  })
+
+  it('folds 7 times per cycle with Sine at a gain of 11', async () => {
+    // |k * pi| < 11 for k from -3 to 3.
+    expect(Math.abs((await crossingsPerSecond({ fold: 10 / 19, presses: 1 })) - 7 * 440)).toBeLessThan(10)
+  })
+
+  it('folds as often as the Cascade curve predicts at a gain of 11', async () => {
+    // Count the rising crossings of the curve itself over one input cycle.
+    let perCycle = 0
+    let last = 0
+    for (let i = 0; i <= 100000; i++) {
+      const y = curve(2, f(11 * Math.sin((2 * Math.PI * i) / 100000)))
+      if (i > 0 && last < 0 && y >= 0) perCycle++
+      last = y
+    }
+    expect(perCycle).toBeGreaterThan(11)
+    expect(Math.abs((await crossingsPerSecond({ fold: 10 / 19, presses: 2 })) - perCycle * 440)).toBeLessThan(10)
+  })
+
+  it('adds even harmonics with the symmetry knob off center, the same amount each way', async () => {
+    async function secondHarmonic(symm) {
+      const { run } = await wavefolder({ fold: 0, symm })
+      run(0.3)
+      const out = run(1).out
+      return powerAt(out, 880, SR) / powerAt(out, 440, SR)
+    }
+    // At gain 1 an offset of +/-0.3 pushes one peak to 1.3, so it folds back
+    // to 0.7 and the other peak does not.
+    const center = await secondHarmonic(0.5)
+    const up = await secondHarmonic(0.8)
+    const down = await secondHarmonic(0.2)
+    expect(center).toBeLessThan(1e-6)
+    expect(up).toBeGreaterThan(1e-3)
+    expect(Math.abs(up - down) / up).toBeLessThan(0.05)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await wavefolder({ fold: 1, mix: 0, presses: 2 })
+    // The mix smoother starts at the core's default of 1, so let it settle.
+    run(1)
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-4)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and folds at 1 V', async () => {
+    const { engine, run } = await wavefolder({ fold: 0.5 })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    const dry = run(0.3)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(0.3)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+    expect(worstDiff(wet.out, wet.ref)).toBeLessThan(1e-3)
+  })
+
+  it('lights the LED with the fold density, and darkens it with no input', async () => {
+    const { engine, run } = await wavefolder({ fold: 0.5 })
+    const lit = run(0.5)
+    expect(lit.lights.at(-1)).toBeGreaterThan(0.2)
+    engine.setSource(CV, 'off')
+    const dark = run(1)
+    expect(dark.lights.at(-1)).toBeLessThan(1e-3)
+    expect(worstDiff(dark.lights, dark.refLights)).toBeLessThan(1e-4)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    const { engine, run, controls } = await wavefolder({ fold: 1 })
+    engine.wm.wm_set_control(FOLD, NaN)
+    controls[FOLD] = f(0.3)
+    const r = run(0.3)
+    expect(span(r.out)).toBeGreaterThan(2)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+  })
+})

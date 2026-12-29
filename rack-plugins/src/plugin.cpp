@@ -53,6 +53,7 @@ void init(Plugin* p) {
 	// mod2 effects: maddie synths originals, reviewed and moved out of the WIP
 	// list below.
 	p->addModel(modelTremolo);
+	p->addModel(modelWavefolder);
 	// WIP: the modules below are Claude-generated maddie synths originals (no
 	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
@@ -68,7 +69,6 @@ void init(Plugin* p) {
 	// p->addModel(modelPhaser);
 	// p->addModel(modelRingMod);
 	// mod2 FX batch (WIP: all Claude-generated originals, see note above)
-	// p->addModel(modelWavefolder);
 	// p->addModel(modelFilter);
 	// p->addModel(modelDynamics);
 	// p->addModel(modelComb);

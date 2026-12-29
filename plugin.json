@@ -394,6 +394,17 @@
         "Effect",
         "Voltage-controlled amplifier"
       ]
+    },
+    {
+      "slug": "mod2-wavefolder",
+      "name": "Wavefolder",
+      "description": "Digital West-Coast Serge/Buchla-style wavefolder with reflect, sine and cascade curves. Port of the mod2-wavefolder firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Waveshaper",
+        "Distortion",
+        "Effect"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -489,17 +500,6 @@
       "tags": [
         "Effect",
         "Ring modulator"
-      ]
-    },
-    {
-      "slug": "mod2-wavefolder",
-      "name": "Wavefolder",
-      "description": "Digital West-Coast Serge/Buchla-style wavefolder with reflect, sine and cascade curves. Port of the mod2-wavefolder firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Waveshaper",
-        "Distortion",
-        "Effect"
       ]
     },
     {

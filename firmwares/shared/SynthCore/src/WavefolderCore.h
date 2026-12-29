@@ -137,6 +137,8 @@ struct WavefolderCore {
   float lastGainComp = -1.0f;
   float lastOffsetComp = 999.0f;
   uint8_t lastModeComp = 0xFF;
+  static constexpr uint8_t kCompInterval = 8;  // samples between refreshes
+  uint8_t compWait = 0;                        // samples until the next one
 
   // Mode-change crossfade: fold both the old and new curve for a few ms and
   // blend, so the transfer-function discontinuity never clicks.
@@ -158,6 +160,7 @@ struct WavefolderCore {
     lastGainComp = -1.0f;
     lastOffsetComp = 999.0f;
     lastModeComp = 0xFF;
+    compWait = 0;
     prevMode = mode;
     modeXfade = 1.0f;
   }
@@ -180,15 +183,31 @@ struct WavefolderCore {
   // the fold amount (or switching curves) doesn't jump the output volume.
   // Averaging several probes smooths the folder's oscillatory response so the
   // gain doesn't lurch when one probe happens to land on a fold null.
+  // Eight unevenly spaced probes: with three probes at 0.2, 0.4 and 0.6, a
+  // fold gain of 20 put every probe on a null of the Reflect curve (4, 8 and
+  // 12), so the gain went to its limit of 4 and the output clipped, about
+  // 15 dB too loud. Measured over the whole fold and symmetry range with a
+  // sine input, three probes let the level move by 20 dB; these eight hold
+  // it within 10 dB and never ask for a gain above 1.4.
+  // Each amplitude is probed with both signs. Every curve is odd, so with no
+  // offset this gives the same level as the positive probes alone. With an
+  // offset the curve is lopsided, and positive probes alone made the level
+  // depend on the direction of the symmetry knob: at fold 1x, symmetry 0.2
+  // came out about 11 dB louder than its mirror image 0.8, and clipped.
   void updateComp() {
-    const float refs[3] = {0.2f, 0.4f, 0.6f};
+    static constexpr int kProbes = 8;
+    const float refs[kProbes] = {0.09f, 0.17f, 0.26f, 0.35f,
+                                 0.43f, 0.52f, 0.61f, 0.71f};
     float acc = 0.0f;
-    for (int i = 0; i < 3; i++) {
-      const float y = wavefolderCurve(mode, foldGainS * (refs[i] + offsetS));
-      acc += y * y;
+    for (int i = 0; i < kProbes; i++) {
+      const float yUp = wavefolderCurve(mode, foldGainS * (refs[i] + offsetS));
+      const float yDown = wavefolderCurve(mode, foldGainS * (offsetS - refs[i]));
+      acc += yUp * yUp + yDown * yDown;
     }
-    const float outRms = sqrtf(acc * (1.0f / 3.0f));
-    const float refRms = 0.4f;  // matches the mid probe
+    const float outRms = sqrtf(acc * (1.0f / (2 * kProbes)));
+    // The RMS of the probes themselves is 0.441. This target keeps the gain
+    // at fold 1x where the three-probe version had it (0.93).
+    const float refRms = 0.409f;
     comp = clampf(refRms / (outRms > 1e-4f ? outRms : 1e-4f), 0.25f, 4.0f);
   }
 
@@ -202,12 +221,20 @@ struct WavefolderCore {
     wetS += (wet - wetS) * pc;
 
     // --- refresh level compensation only when the shape actually moves -------
-    if (fabsf(foldGainS - lastGainComp) > 0.01f ||
-        fabsf(offsetS - lastOffsetComp) > 0.01f || mode != lastModeComp) {
+    // While a knob sweeps, the smoothed gain moves past the threshold on
+    // almost every sample. updateComp() costs 16 curve calls (16 sinf in Sine
+    // mode), too much for every sample of the RP2350 audio interrupt, so it
+    // runs at most once in kCompInterval samples. The gain is then at most
+    // 0.2 ms late, which no one can hear.
+    if (compWait > 0) {
+      compWait--;
+    } else if (fabsf(foldGainS - lastGainComp) > 0.01f ||
+               fabsf(offsetS - lastOffsetComp) > 0.01f || mode != lastModeComp) {
       lastGainComp = foldGainS;
       lastOffsetComp = offsetS;
       lastModeComp = mode;
       updateComp();
+      compWait = kCompInterval - 1;
     }
 
     // --- advance the mode crossfade -----------------------------------------
