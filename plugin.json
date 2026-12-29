@@ -415,21 +415,21 @@
         "Effect",
         "Distortion"
       ]
-    }
-  ],
-  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
-  "wipModules": [
+    },
     {
       "slug": "mod2-bitcrusher",
       "name": "Bitcrusher",
-      "description": "Bit-depth & sample-rate reduction: unfiltered sample-and-hold downsampling (full rate to ~200 Hz, external-clockable) with continuous 12-to-1-bit quantization in truncate, TPDF-dither or AND-mask styles and a post-crush clipping drive. Port of the mod2-bitcrusher firmware.",
+      "description": "Bit-depth & sample-rate reduction: unfiltered sample-and-hold downsampling (full rate to ~200 Hz, external-clockable) with continuous 12-to-1-bit quantization in truncate, TPDF-dither or AND-mask styles and a wet/dry mix. Port of the mod2-bitcrusher firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",
         "Distortion",
         "Digital"
       ]
-    },
+    }
+  ],
+  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
+  "wipModules": [
     {
       "slug": "mod2-delay",
       "name": "Delay",

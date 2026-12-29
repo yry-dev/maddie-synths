@@ -14039,3 +14039,414 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
     expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrusher behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-bitcrusher')
+  const [RATE, BITS, MIX, STYLE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [TRUNC, DITHER, MASK] = [0, 1, 2]
+  const NAMES = ['truncate', 'dither', 'AND mask']
+  const sine = (level = 5, pitch = 440) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const noise = ['audio', { wave: 3, level: 5, mode: 0 }]
+  const DT = f(1 / SR)
+
+  // The bits knob for a whole bit depth n: sc::bitcrusherBits is 12 - 11 * knob.
+  const bitsKnob = (n) => (12 - n) / 11
+  // The step between two output levels at n bits: 2 ** (1 - n) of 5 V.
+  const stepVolts = (n) => 5 * 2 ** (1 - n)
+
+  // sc::bitcrushQuantTruncN and sc::bitcrushQuantMaskN.
+  const truncN = (x, n) => f(Math.floor(f(x * 2 ** (n - 1))) / 2 ** (n - 1))
+  function maskN(x, n) {
+    const i = Math.trunc(f(scClamp(x, -1, 1) * 32767))
+    const m = i & 0xffff & ((0xffff << (16 - n)) & 0xffff)
+    return f((m >= 0x8000 ? m - 0x10000 : m) * f(1 / 32768))
+  }
+
+  // A JS copy of sc::BitcrusherCore and the glue's wm_process(), in 32-bit
+  // floats. block() takes one block of the jacks and the controls, and
+  // returns the output and the LED after the block. It copies powf only at
+  // the ends of the rate knob, where the exponent is 0 or 1, and in the
+  // dither only at whole bit depths, where the exponent is a whole number.
+  function crusherRef() {
+    const c = { rateHz: f(36600), bits: 12, mode: TRUNC, wet: 1 }
+    let [phase, held, clockAge, clockPeriod, led] = [1, 0, 10, 0, 0]
+    const rng = { state: 0x9e3779b9 }
+    const clock = rackSchmitt()
+    let button = 'unset'
+
+    function quantize(x) {
+      x = scClamp(x, -1, 1)
+      const b = scClamp(c.bits, 1, 16)
+      if (c.mode === DITHER) {
+        const scale = f(2 ** f(b - 1))
+        const tpdf = f(f(0.5) * f(noise1f(rng) + noise1f(rng)))
+        return scClamp(f(Math.floor(f(f(f(x * scale) + f(0.5)) + tpdf)) / scale), -1, 1)
+      }
+      const n0 = Math.trunc(b)
+      const fr = f(b - n0)
+      const q = c.mode === MASK ? maskN : truncN
+      const lo = q(x, n0)
+      return f(lo + f(f(q(x, n0 + 1) - lo) * fr))
+    }
+
+    function process(x, useExt, tick) {
+      let capture = false
+      if (useExt) capture = tick
+      else {
+        phase = f(phase + f(c.rateHz * DT))
+        if (phase >= 1) {
+          phase = f(phase - Math.floor(phase))
+          capture = true
+        }
+      }
+      if (capture) held = scClamp(quantize(x), -1, 1)
+      return f(x + f(f(held - x) * c.wet))
+    }
+
+    return {
+      block(clockIn, bypass, audio, controls) {
+        const down = controls[STYLE] > 0.5
+        if (button === 'low' && down) c.mode = (c.mode + 1) % 3
+        button = down ? 'high' : 'low'
+        const r = controls[RATE]
+        c.rateHz = f(SR * (r === 0 ? 1 : r === 1 ? f(200 / SR) : NaN))
+        c.bits = f(12 - f(11 * controls[BITS]))
+        c.wet = controls[MIX]
+        const out = new Float32Array(audio.length)
+        for (let i = 0; i < audio.length; i++) {
+          const tick = clock(clockIn[i])
+          if (tick) {
+            clockPeriod = clockAge <= 2.5 ? clockAge : 0
+            clockAge = 0
+          } else if (clockAge < 10) clockAge = f(clockAge + DT)
+          const x = f(audio[i] / 5)
+          let y = process(x, clockAge < Math.max(f(0.3), f(clockPeriod * 4)), tick)
+          if (bypass[i] > 1) y = x
+          out[i] = f(scClamp(y, -1, 1) * 5)
+          led = smoothLight(led, Math.abs(y), DT)
+        }
+        return { out, light: scClamp(led, 0, 1) }
+      },
+    }
+  }
+
+  // The wasm and the reference, driven block by block with the same jacks and
+  // controls. run() returns the span it ran: the CV input, the wasm output and
+  // LED, and the reference output and LED.
+  async function crusher({ rate = 0, bits = 0, mix = 1, presses = 0, source = sine(), sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    const ref = crusherRef()
+    const controls = [0, 0, 1, 0].map(f)
+    const set = (i, v) => {
+      engine.setControl(i, v)
+      controls[i] = f(v)
+    }
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
+      r.ref = new Float32Array(blocks * BLOCK)
+      r.lights = []
+      r.refLights = []
+      for (let b = 0; b < blocks; b++) {
+        const out = engine.process()[0].buf
+        const audio = engine.inputs[CV].buf
+        const { out: refOut, light } = ref.block(engine.inputs[IN1].buf, engine.inputs[IN2].buf, audio, controls)
+        r.input.set(audio, b * BLOCK)
+        r.out.set(out, b * BLOCK)
+        r.ref.set(refOut, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+        r.refLights.push(light)
+      }
+      return r
+    }
+    set(RATE, rate)
+    set(BITS, bits)
+    set(MIX, mix)
+    engine.setSource(CV, ...source)
+    // Each press cycles the style: truncate, dither, AND mask. The button's
+    // trigger must see the button up for one block before the first press.
+    run(BLOCK / SR)
+    for (let i = 0; i < presses; i++) {
+      set(STYLE, 1)
+      run(BLOCK / SR)
+      set(STYLE, 0)
+      run(BLOCK / SR)
+    }
+    return { engine, run, set }
+  }
+
+  // How many times a signal changes value: one for each new sample the
+  // sample-and-hold takes, when the input changes between them. The core's
+  // mix, x + (held - x) * 1, leaves a rounding error of about 1e-7 V on a
+  // held step, so a change must be larger than 1 mV. One 12-bit step is
+  // 2.4 mV.
+  function changes(xs) {
+    let n = 0
+    for (let i = 1; i < xs.length; i++) if (Math.abs(xs[i] - xs[i - 1]) > 1e-3) n++
+    return n
+  }
+
+  // The amplitude of one frequency, in volts. One second of a whole number of
+  // cycles puts the frequency on a Goertzel bin.
+  const amplitudeAt = (out, freq) => 2 * Math.sqrt(powerAt(out, freq, SR))
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  const cases = [
+    ['truncate at 12 bits', {}],
+    ['truncate between 6 and 7 bits', { bits: 0.5 }],
+    ['truncate at 1 bit, 200 Hz', { rate: 1, bits: 1 }],
+    ['dither at 12 bits', { presses: DITHER }],
+    ['dither at 1 bit, 200 Hz', { rate: 1, bits: 1, presses: DITHER }],
+    ['AND mask between 3 and 4 bits', { bits: 0.73, presses: MASK }],
+    ['AND mask at 200 Hz, half mix', { rate: 1, bits: 0.3, mix: 0.5, presses: MASK }],
+    ['truncate again after three presses', { bits: 0.8, presses: 3 }],
+    ['noise into dither at 12 bits', { source: noise, presses: DITHER }],
+  ]
+  for (const [name, opts] of cases) {
+    it(`matches the core sample for sample: ${name}`, async () => {
+      const { run } = await crusher(opts)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(span(r.out)).toBeGreaterThan(1)
+      expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-4)
+      expect(worstDiff(r.lights, r.refLights)).toBeLessThan(1e-4)
+    })
+  }
+
+  it('matches the core through each style change', async () => {
+    const { run, set } = await crusher({ bits: 1, rate: 1 })
+    const parts = [run(0.1)]
+    for (let i = 0; i < 4; i++) {
+      set(STYLE, 1)
+      parts.push(run(BLOCK / SR))
+      set(STYLE, 0)
+      parts.push(run(0.05))
+    }
+    for (const part of parts) expect(worstDiff(part.out, part.ref)).toBeLessThan(1e-4)
+  })
+
+  it('truncates at 12 bits: each output sample is at most one 12-bit step below the input', async () => {
+    const { run } = await crusher()
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    let [below, above] = [0, 0]
+    r.out.forEach((y, i) => {
+      below = Math.max(below, r.input[i] - y)
+      above = Math.max(above, y - r.input[i])
+    })
+    expect(below).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(below).toBeGreaterThan(stepVolts(12) / 2)
+    expect(above).toBeLessThan(1e-5)
+  })
+
+  for (const style of [TRUNC, DITHER, MASK]) {
+    for (const n of [1, 3, 6]) {
+      it(`puts every output sample on the ${n}-bit grid, ${stepVolts(n)} V apart: ${NAMES[style]}`, async () => {
+        const { run } = await crusher({ bits: bitsKnob(n), presses: style })
+        const r = run(0.5)
+        expect(span(r.input)).toBeGreaterThan(9.9)
+        const step = stepVolts(n)
+        let off = 0
+        for (const y of r.out) off = Math.max(off, Math.abs(y / step - Math.round(y / step)) * step)
+        expect(off).toBeLessThan(1e-4)
+        // A full-scale sine uses most of the 2 ** n levels.
+        const levels = new Set(r.out.map((y) => Math.round(y / step))).size
+        expect(levels).toBeGreaterThanOrEqual(2 ** n * 0.9)
+        expect(levels).toBeLessThanOrEqual(2 ** n + 1)
+      })
+    }
+  }
+
+  it('floors a steady 0.7 V to the 3-bit step below it in truncate and AND mask', async () => {
+    // 3 bits gives a step of 1.25 V: 0.7 V falls to 0 V, -0.7 V to -1.25 V.
+    for (const style of [TRUNC, MASK]) {
+      for (const [volts, want] of [
+        [0.7, 0],
+        [-0.7, -1.25],
+      ]) {
+        const { run } = await crusher({ bits: bitsKnob(3), presses: style, source: ['voltage', { volts }] })
+        const r = run(0.2)
+        expect(Math.abs(mean(r.input) - volts)).toBeLessThan(1e-6)
+        expect(Math.max(...r.out.map((y) => Math.abs(y - want)))).toBeLessThan(1e-4)
+      }
+    }
+  })
+
+  it('dithers a steady 0.7 V at 3 bits: the mean stays at 0.7 V, on three grid levels', async () => {
+    // TPDF dither of one step makes the rounding unbiased.
+    const { run } = await crusher({ bits: bitsKnob(3), presses: DITHER, source: ['voltage', { volts: 0.7 }] })
+    const r = run(2)
+    expect(Math.abs(mean(r.input) - 0.7)).toBeLessThan(1e-6)
+    expect(Math.abs(mean(r.out) - 0.7)).toBeLessThan(0.02)
+    const levels = [...new Set(r.out.map((y) => Math.round(y / 1.25)))].sort()
+    expect(levels).toEqual([0, 1, 2])
+  })
+
+  it('keeps the fundamental of a 2.5 V sine at 3 bits with dither', async () => {
+    const { run } = await crusher({ bits: bitsKnob(3), presses: DITHER, source: sine(2.5) })
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(4.9)
+    expect(Math.abs(amplitudeAt(r.out, 440) - 2.5) / 2.5).toBeLessThan(0.02)
+  })
+
+  it('gives each style its own output for a steady 5 V at 1 bit', async () => {
+    // At 1 bit the grid is -5, 0 and 5 V. Truncate keeps 5 V. AND mask reads
+    // 5 V as the 16-bit word 32767, whose top bit is 0, so it gives 0 V.
+    // Dither gives 0 V when its TPDF value is below -0.5 (a chance of 1 / 8)
+    // and 5 V the rest of the time: a mean of 4.375 V.
+    const want = { [TRUNC]: 5, [DITHER]: 4.375, [MASK]: 0 }
+    for (const style of [TRUNC, DITHER, MASK]) {
+      const { run } = await crusher({ bits: 1, presses: style, source: ['voltage', { volts: 5 }] })
+      const r = run(2)
+      expect(Math.abs(mean(r.input) - 5)).toBeLessThan(1e-6)
+      expect(Math.abs(mean(r.out) - want[style])).toBeLessThan(0.05)
+    }
+  })
+
+  for (const [sampleRate, knob] of [
+    [SR, 1],
+    [SR, 0.5],
+    [SR, 0.2],
+    [44100, 0.5],
+  ]) {
+    const hz = sampleRate * (200 / sampleRate) ** knob
+    it(`takes ${hz.toFixed(1)} samples a second with the rate knob at ${knob} and a ${sampleRate} Hz sample rate`, async () => {
+      // sc::bitcrusherRateHz: fs * (200 / fs) ** knob. Noise changes at every
+      // new sample, almost always also at 12 bits.
+      const { run } = await crusher({ rate: knob, source: noise, sampleRate })
+      const r = run(2)
+      expect(span(r.input)).toBeGreaterThan(9.5)
+      expect(Math.abs(changes(r.out) / 2 - hz) / hz).toBeLessThan(0.01)
+    })
+  }
+
+  it('passes each sample at full rate with the rate knob at 0', async () => {
+    const { run } = await crusher({ source: noise })
+    const r = run(0.5)
+    expect(changes(r.out)).toBeGreaterThan(r.out.length * 0.99)
+  })
+
+  it('takes one sample on each rising edge of a clock on IN1, and ignores the rate knob', async () => {
+    // 60000 BPM is a 1 kHz clock.
+    const { engine, run } = await crusher({ source: noise })
+    engine.setBpm(60000)
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(2)
+    expect(Math.abs(changes(r.out) / 2 - 1000)).toBeLessThan(5)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-4)
+  })
+
+  it('holds each sample for the whole beat with the bench clock at 120 BPM', async () => {
+    // A 2 Hz clock is slower than the 0.3 s window. From the second edge the
+    // window is four periods, so the rate knob at 0 (every sample) never
+    // takes over between edges.
+    const { engine, run } = await crusher({ source: noise })
+    engine.setSource(IN1, 'clock')
+    run(1.6)
+    const r = run(4)
+    expect(span(r.input)).toBeGreaterThan(9)
+    expect(Math.abs(changes(r.out) - 8)).toBeLessThanOrEqual(1)
+  })
+
+  it('goes back to the rate knob four periods after a slow clock stops', async () => {
+    const { engine, run } = await crusher({ source: noise })
+    engine.setSource(IN1, 'clock')
+    run(1.6)
+    engine.setSource(IN1, 'off')
+    // The last edge came at 1.5 s. Four periods of 0.5 s end at 3.5 s.
+    expect(changes(run(1.8).out)).toBe(0)
+    run(0.2)
+    const free = run(0.5)
+    expect(changes(free.out)).toBeGreaterThan(free.out.length * 0.99)
+  })
+
+  it('holds for 0.3 s after the last edge on IN1, then goes back to the rate knob', async () => {
+    const { engine, run } = await crusher({ source: noise })
+    engine.setBpm(60000)
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    engine.setSource(IN1, 'off')
+    // The last edge came at most 1 ms before the source went off.
+    const held = run(0.28)
+    expect(changes(held.out)).toBe(0)
+    run(0.05)
+    const free = run(0.5)
+    expect(changes(free.out)).toBeGreaterThan(free.out.length * 0.99)
+    expect(worstDiff(free.out, free.ref)).toBeLessThan(1e-4)
+  })
+
+  it('takes a sample on the first edge on IN1, and holds it for 0.3 s', async () => {
+    // The rate knob at 1 takes a sample only every 240 samples, so a new
+    // sample at the edge comes from the clock.
+    const { engine, run } = await crusher({ rate: 1, source: noise })
+    engine.setSource(IN1, 'trigger')
+    run(0.1)
+    engine.fire(IN1)
+    // The trigger starts at the next block, on its first sample.
+    const r = run(0.25)
+    expect(span(r.input)).toBeGreaterThan(9.5)
+    expect(r.input[0] - r.out[0]).toBeGreaterThanOrEqual(-1e-5)
+    expect(r.input[0] - r.out[0]).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(changes(r.out)).toBe(0)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-4)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await crusher({ rate: 1, bits: 1, mix: 0 })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the crushed output at mix 0.5', async () => {
+    const half = (await crusher({ rate: 1, bits: 0.7, mix: 0.5 })).run(0.5)
+    const full = (await crusher({ rate: 1, bits: 0.7, mix: 1 })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
+    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and crushes at 1 V', async () => {
+    const { engine, run } = await crusher({ rate: 1, bits: 1 })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    const dry = run(0.3)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(0.3)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+    expect(worstDiff(wet.out, wet.ref)).toBeLessThan(1e-4)
+  })
+
+  it('lights the LED with the output level, and darkens it with no input', async () => {
+    const { engine, run } = await crusher()
+    const lit = run(0.5)
+    expect(lit.lights.at(-1)).toBeGreaterThan(0.3)
+    engine.setSource(CV, 'off')
+    const dark = run(0.5)
+    expect(Math.max(...dark.out.map(Math.abs))).toBeLessThan(1e-6)
+    expect(dark.lights.at(-1)).toBeLessThan(1e-3)
+    expect(worstDiff(dark.lights, dark.refLights)).toBeLessThan(1e-4)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Bits at 1 (1 bit) and mix at 0 (dry). The defaults are 12 bits and full
+    // mix. Mix proves the default path: a NaN clamped to 0 would stay dry.
+    const { engine, run } = await crusher({ bits: 1, mix: 0 })
+    engine.wm.wm_set_control(BITS, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    const r = run(0.3)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    // Wet at 12 bits: within one step of the input, and not equal to it.
+    expect(worstDiff(r.out, r.input)).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(0)
+  })
+})

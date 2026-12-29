@@ -1,0 +1,88 @@
+{
+  "slug": "mod2-bitcrusher",
+  "name": "Bitcrusher",
+  "description": "Bitcrusher: the audio on the CV jack is resampled at a lower rate, with no filter, and quantized to fewer bits. The button changes the quantizer style (truncate, dither, AND mask), a clock on IN1 sets the crush rate, and a gate on IN2 passes the dry input.",
+  "panel": { "svg": "mod2-bitcrusher.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Crush rate (full rate → 200 Hz)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 1,
+      "name": "Bit depth (12 → 1 bits)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Quantizer style (truncate / dither / AND-mask)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [],
+  "lights": [{ "index": 0, "name": "Output level", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "External crush clock (each rising edge takes a sample)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Bypass gate (>1 V = dry)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Bitcrusher by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

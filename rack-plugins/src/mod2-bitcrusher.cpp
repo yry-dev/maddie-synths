@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <BitcrusherCore.h>  // Shared crush DSP (also used by mod2-bitcrusher firmware)
 
 /*
 	Bitcrusher — bit-depth & sample-rate reduction effect.
 
-	Port of firmwares/mod2-bitcrusher/mod2-bitcrusher.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-bitcrusher/mod2-bitcrusher.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Bitcrusher firmware:
@@ -25,15 +22,24 @@
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control. The
 	rate taper tops out at Rack's own sample rate instead of the hardware's
-	fixed ~36.6 kHz, so the knob at zero is fully transparent at any engine
-	rate. The quantizer style persists in the patch (firmware: flash). The
+	fixed ~36.6 kHz, so the knob at zero does no rate reduction at any engine
+	rate (the 12-bit quantizer still acts). The quantizer style persists in the patch (firmware: flash). The
 	firmware's second shift layer (BUTTON + POT2 -> post-crush drive) has no
 	free knob slot on the 3-pot panel, so the Rack port leaves drive at unity;
 	patch a VCA or a distortion module after it for the same effect.
+	With no shift layer, the button changes the style when it goes down; the
+	firmware waits for the release of a short press, and it makes POT1 and
+	POT2 pick up their old values after a shift turn. The LED only follows
+	the output; the firmware also blinks the new style's number on it. The
+	crush follows IN1 while a cable is in the jack, so a cable with no pulses
+	holds the last sample; the firmware follows IN1 only while the last pulse
+	is less than 0.3 s old, and then goes back to the rate knob. The firmware
+	DC-blocks its audio input to remove the ADC's bias; a Rack input is
+	already bipolar, so here the input goes to the core as it is.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-bitcrusher/mod2-bitcrusher.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-bitcrusher/mod2-bitcrusher.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
