@@ -51,7 +51,7 @@ struct Euclidean : Module {
 	};
 
 	// Sequencer state lives in the shared core (same initial step as firmware).
-	sc::EuclideanCore euclid;
+	sc::EuclideanCore core;
 
 	dsp::SchmittTrigger resetTrigger;
 	dsp::SchmittTrigger clockTrigger;
@@ -72,14 +72,14 @@ struct Euclidean : Module {
 	}
 
 	void onReset() override {
-		euclid.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
 		// Reset step on rising edge of F1 input or RESET button.
 		if (resetTrigger.process(inputs[F1_RESET_INPUT].getVoltage(), 0.1f, 1.f)
 			|| resetBtnTrigger.process(params[RESET_PARAM].getValue() > 0.5f))
-			euclid.reset();
+			core.reset();
 
 		// Clock: advance sequencer on rising edge of F2.
 		const bool clockRose = clockTrigger.process(inputs[F2_CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
@@ -97,7 +97,7 @@ struct Euclidean : Module {
 			params[LENGTH_PARAM].getValue());
 
 		// Step the sequencer; draw a fresh random value for the probability gate.
-		if (euclid.step(clockRose, random::uniform(), ep))
+		if (core.step(clockRose, random::uniform(), ep))
 			gatePulse.trigger(0.01f);  // 10 ms pulse, matches firmware's triggerTime
 
 		const bool gateHigh = gatePulse.process(args.sampleTime);

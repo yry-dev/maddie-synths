@@ -79,7 +79,7 @@ enum InputId { TRIG_INPUT, ACCENT_INPUT, CV_INPUT, INPUTS_LEN };
 enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { ENV_LIGHT, LIGHTS_LEN };
 
-sc::HihatCore voice;
+sc::HihatCore core;
 wm::SchmittTrigger gateTrigger;
 wm::SchmittTrigger accentTrigger;
 wm::SmoothLight envLight;
@@ -117,7 +117,7 @@ void strike(float cv, float accent) {
 	// Accent: IN2 high lowers the volume by 6 dB (captured at the strike).
 	accentGain = (accentTrigger.s == wm::SchmittTrigger::HIGH || accent > 1.f) ? 0.5f : 1.f;
 
-	voice.strike(decayBase, decayCurve, fc, mode, sampleRate);
+	core.strike(decayBase, decayCurve, fc, mode, sampleRate);
 }
 
 int clampi(int x, int lo, int hi) {
@@ -133,7 +133,7 @@ void wm_init(float sr) {
 }
 
 void wm_reset() {
-	voice.reset();
+	core.reset();
 	accentGain = 1.f;
 	controls[NOISE_CONTROL] = 0.f;
 	gateTrigger.reset();
@@ -208,7 +208,7 @@ void wm_process(int n) {
 		if (gate || buttonStrike) strike(inputs[CV_INPUT][s], inputs[ACCENT_INPUT][s]);
 
 		// One sample from the shared core: audio in -1..1, envelope in 0..1.
-		const sc::HihatFrame f = voice.process(dt);
+		const sc::HihatFrame f = core.process(dt);
 		outputs[AUDIO_OUTPUT][s] = f.audio * accentGain * 5.f;  // -1..1 -> +/-5 V
 		envLight.setBrightnessSmooth(f.env, dt);
 	}

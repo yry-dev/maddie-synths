@@ -65,7 +65,7 @@ const byte potPinA1    = mod1::PIN_POT2;    // analog input for F3 divide rate
 const byte potPinA2    = mod1::PIN_POT3;    // analog input for F4 divide rate
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
-sc::TapTempoCore clockCore;
+sc::TapTempoCore core;
 
 const unsigned long triggerOnTime = 5;   // 5ms HIGH per clock pulse
 const unsigned long ledOnTime     = 10;  // 10ms LED on per beat
@@ -134,7 +134,7 @@ void loop() {
   float potF4 = analogRead(potPinA2) / 1023.0f;
 
   // Advance the shared timing engine and collect this step's trigger edges.
-  sc::TapTempoEdges e = clockCore.process(dt, tapEdge, potF2, potF3, potF4);
+  sc::TapTempoEdges e = core.process(dt, tapEdge, potF2, potF3, potF4);
 
   if (e.f1) firePulse(0, now);
   if (e.f2) firePulse(1, now);

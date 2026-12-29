@@ -79,7 +79,7 @@ struct Geiger : Module {
 		LIGHTS_LEN
 	};
 
-	sc::GeigerCore geiger;
+	sc::GeigerCore core;
 
 	dsp::SchmittTrigger clockIn;
 	dsp::BooleanTrigger manualBtn;
@@ -98,12 +98,12 @@ struct Geiger : Module {
 
 		// Independent streams per instance; the firmware gets the same effect
 		// from ADC noise on its spare CV pins.
-		geiger.seed(random::u32());
+		core.seed(random::u32());
 	}
 
 	void onReset() override {
-		geiger.reset();
-		geiger.seed(random::u32());
+		core.reset();
+		core.seed(random::u32());
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -116,7 +116,7 @@ struct Geiger : Module {
 		bool clockRose = clockIn.process(inputs[F1_INPUT].getVoltage(), 0.1f, 1.f);
 		bool btnPress  = manualBtn.process(params[MANUAL_PARAM].getValue() > 0.5f);
 
-		sc::GeigerResult r = geiger.process(args.sampleTime, clockRose || btnPress, p);
+		sc::GeigerResult r = core.process(args.sampleTime, clockRose || btnPress, p);
 
 		outputs[F2_OUTPUT].setVoltage(r.out1 ? 10.f : 0.f);
 		outputs[F3_OUTPUT].setVoltage(r.out2 ? 10.f : 0.f);

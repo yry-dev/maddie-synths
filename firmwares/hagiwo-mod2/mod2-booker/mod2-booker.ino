@@ -140,7 +140,7 @@ uint sliceIRQ;
 uint sliceLED;
 
 // Shared synthesis core (the whole organ and its Leslie live here).
-sc::BookerCore booker;
+sc::BookerCore core;
 
 // Panel settings, restored from flash at boot.
 uint8_t leslieSetting = sc::BOOKER_LESLIE_FAST;  // upstream ships the Leslie on
@@ -155,7 +155,7 @@ uint32_t saveDueAt = 0;
 
 void __isr onPwmWrap()
 {
-  const sc::BookerFrame f = booker.process(AUDIO_DT);
+  const sc::BookerFrame f = core.process(AUDIO_DT);
 
   float output = MID_LEVEL + MID_LEVEL * f.audio;
   if (output < 0.0f) output = 0.0f;
@@ -197,9 +197,9 @@ void setup()
     droneMode = (stored != 0);
   }
 
-  booker.reset();
-  booker.leslieMode = leslieSetting;
-  booker.gate = true;
+  core.reset();
+  core.leslieMode = leslieSetting;
+  core.gate = true;
 
   sliceLED = mod2::initPwmOutput10bit(mod2::LED_PIN);
   mod2::initAudioPwm(sliceAudio, sliceIRQ, onPwmWrap);
@@ -246,30 +246,30 @@ void loop()
   // High forces tremolo while the Leslie is running; the core ramps between the
   // two rates either way, so this behaves like the pedal on the real cabinet.
   if (leslieSetting == sc::BOOKER_LESLIE_OFF) {
-    booker.leslieMode = sc::BOOKER_LESLIE_OFF;
+    core.leslieMode = sc::BOOKER_LESLIE_OFF;
   } else if (digitalRead(mod2::IN2_PIN) == HIGH) {
-    booker.leslieMode = sc::BOOKER_LESLIE_FAST;
+    core.leslieMode = sc::BOOKER_LESLIE_FAST;
   } else {
-    booker.leslieMode = leslieSetting;
+    core.leslieMode = leslieSetting;
   }
 
   /* ---- IN1: key gate ----------------------------------------------------- */
   // Drone mode holds the key down, which is GRAINS's own behaviour and also the
   // only sensible default: an unpatched IN1 reads low and would otherwise leave
   // the module silent with no way to tell why.
-  booker.gate = droneMode || (digitalRead(mod2::IN1_PIN) == HIGH);
+  core.gate = droneMode || (digitalRead(mod2::IN1_PIN) == HIGH);
 
   /* ---- Pots -------------------------------------------------------------- */
   // Writing amp[] here races the ISR's read of it by design: the worst a torn
   // update can do is blend two registrations for a single sample.
-  booker.setRegistration(sc::bookerRegistrationSelect(analogRead(A0) / 1023.0f));
-  booker.volume = analogRead(A1) / 1023.0f;
+  core.setRegistration(sc::bookerRegistrationSelect(analogRead(A0) / 1023.0f));
+  core.volume = analogRead(A1) / 1023.0f;
 
   // A2 carries POT3 summed with the CV jack, and the panel pots are wired in
   // reverse, so a rising ADC reading means falling pitch. 0 V (pot fully up)
   // is upstream's C0; full scale is ~4.9 octaves above it.
   const float pitchOct = VOCT_SPAN_OCT * (1.0f - analogRead(A2) / 1023.0f);
-  booker.freq = sc::bookerFreqFromVolts(pitchOct);
+  core.freq = sc::bookerFreqFromVolts(pitchOct);
 
   /* ---- Deferred flash write ---------------------------------------------- */
   if (pendingSave && (int32_t)(now - saveDueAt) >= 0) {

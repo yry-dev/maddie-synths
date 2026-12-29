@@ -88,7 +88,7 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::RingModCore ringmod;
+sc::RingModCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-bitcrusher). */
@@ -115,18 +115,18 @@ void __isr onPwmWrap()
   /* --- IN1: hard-sync / S&H trigger (sample-accurate edge detect) ----- */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
   if (in1 && !isrLastIn1)
-    ringmod.trigger();
+    core.trigger();
   isrLastIn1 = in1;
 
   /* --- ring modulate --------------------------------------------------- */
-  ringmod.carrierHz  = g_carrierHz;
-  ringmod.trackRatio = g_trackRatio;
-  ringmod.shape      = g_shape;
-  ringmod.amBlend    = g_amBlend;
-  ringmod.mode       = g_mode;
-  ringmod.wet        = g_wet;
-  ringmod.octaveDrop = digitalRead(mod2::IN2_PIN) == HIGH;
-  float out = ringmod.process(in, 1.0f / mod2::AUDIO_FS);
+  core.carrierHz  = g_carrierHz;
+  core.trackRatio = g_trackRatio;
+  core.shape      = g_shape;
+  core.amBlend    = g_amBlend;
+  core.mode       = g_mode;
+  core.wet        = g_wet;
+  core.octaveDrop = digitalRead(mod2::IN2_PIN) == HIGH;
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -136,7 +136,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(ringmod.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -177,7 +177,7 @@ void setup()
     g_mode = s.mode < sc::RINGMOD_MODE_COUNT ? s.mode : sc::RINGMOD_FIXED;
   }
 
-  ringmod.reset();
+  core.reset();
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);
@@ -192,7 +192,7 @@ void loop()
 {
   /* --- Track-mode pitch search: heavy (O(lags x window)), so it runs
          here at control rate, never inside the audio ISR. -------------- */
-  ringmod.analyzePitch(mod2::AUDIO_FS);
+  core.analyzePitch(mod2::AUDIO_FS);
 
   /* --- pots, one-pole smoothed ---------------------------------------- */
   static float pot1 = 0.0f, pot2 = 0.0f;

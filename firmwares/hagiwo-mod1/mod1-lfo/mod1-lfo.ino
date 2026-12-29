@@ -65,7 +65,7 @@ unsigned long previousMillis = 0;
 unsigned long currentMillis = 0;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
-sc::LfoCore lfo;
+sc::LfoCore core;
 
 void setup() {
   pinMode(mod1::PIN_BUTTON, INPUT_PULLUP);
@@ -109,7 +109,7 @@ void loop() {
 
     float ledPhase = 0.0f;
     // dt = 0.001 s (1 ms update rate matches the original 1 ms timer)
-    float out = lfo.process(0.001f, freq, waveSelect, levelNorm, ledPhase);
+    float out = core.process(0.001f, freq, waveSelect, levelNorm, ledPhase);
 
     // Map bipolar −1..+1 to 8-bit PWM (0 = min, 127 = centre/0V, 255 = max)
     int pwm = constrain((int)((out * 0.5f + 0.5f) * 255.0f + 0.5f), 0, 255);

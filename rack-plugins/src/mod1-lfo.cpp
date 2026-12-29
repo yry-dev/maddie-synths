@@ -60,7 +60,7 @@ struct LFO : Module {
 	};
 
 	// LFO state lives in the shared core (same phase init as the firmware).
-	sc::LfoCore lfo;
+	sc::LfoCore core;
 
 	LFO() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -77,7 +77,7 @@ struct LFO : Module {
 	}
 
 	void onReset() override {
-		lfo.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -97,7 +97,7 @@ struct LFO : Module {
 		const float freq   = sc::lfoMapFreq(rate01, freqRange);
 
 		float ledPhase = 0.f;
-		const float out = lfo.process(args.sampleTime, freq, wave, levelNorm, ledPhase);
+		const float out = core.process(args.sampleTime, freq, wave, levelNorm, ledPhase);
 
 		// Bipolar ±5V output (matches firmware's 0..255 PWM centered at 127).
 		outputs[F4_OUTPUT].setVoltage(out * 5.f);

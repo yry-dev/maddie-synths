@@ -101,7 +101,7 @@ struct {slug} : Module {{
 \tenum OutputId {{ AUDIO_OUTPUT, OUTPUTS_LEN }};
 \tenum LightId {{ ENV_LIGHT, LIGHTS_LEN }};
 
-\tsc::{slug}Core voice;
+\tsc::{slug}Core core;
 \tdsp::SchmittTrigger gateTrigger;
 \tdsp::BooleanTrigger buttonTrigger;
 
@@ -116,15 +116,15 @@ struct {slug} : Module {{
 \t\tconfigOutput(AUDIO_OUTPUT, "Audio");
 \t}}
 
-\tvoid onReset() override {{ voice.reset(); }}
+\tvoid onReset() override {{ core.reset(); }}
 
 \tvoid process(const ProcessArgs& args) override {{
 \t\tconst bool gate = gateTrigger.process(inputs[TRIG_INPUT].getVoltage(), 0.1f, 1.f);
 \t\tconst bool button = buttonTrigger.process(params[TRIG_PARAM].getValue() > 0.5f);
 \t\tif (gate || button)
-\t\t\tvoice.strike();  // TODO: latch params here
+\t\t\tcore.strike();  // TODO: latch params here
 
-\t\tconst sc::{slug}Frame f = voice.process(args.sampleTime);
+\t\tconst sc::{slug}Frame f = core.process(args.sampleTime);
 \t\toutputs[AUDIO_OUTPUT].setVoltage(f.audio * 5.f);  // -1..1 -> +/-5V
 \t\tlights[ENV_LIGHT].setBrightnessSmooth(f.env, args.sampleTime);
 \t}}

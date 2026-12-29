@@ -67,7 +67,7 @@ const int stepModePin     = mod1::PIN_POT3;    // Analog pin for selecting step 
 const unsigned long triggerTime = 10;          // Trigger duration in milliseconds
 
 // Shared sequencer core (algorithm + state)
-sc::EuclideanCore euclid;
+sc::EuclideanCore core;
 
 // State management variables
 unsigned long triggerStartMillis       = 0;
@@ -125,7 +125,7 @@ void loop() {
   if (triggerInput && !lastTriggerInputState) {
     if (!disableOutputLed) {
       // Step the sequencer; supply a random draw for the probability gate
-      bool fire = euclid.step(true, (float)random(100) / 100.0f, ep);
+      bool fire = core.step(true, (float)random(100) / 100.0f, ep);
       if (fire) {
         digitalWrite(outputPin,   HIGH);
         digitalWrite(extraLedPin, HIGH);
@@ -143,7 +143,7 @@ void loop() {
   if ((resetInput || resetButton) && !lastResetInputState) {
     if (millis() - lastResetDebounceTime > resetDebounceDelay) {
       lastResetDebounceTime = millis();
-      euclid.reset();  // Reset to first step
+      core.reset();  // Reset to first step
     }
   }
   lastResetInputState = resetInput || resetButton;

@@ -120,7 +120,7 @@ struct DualKnob {
 	}
 };
 
-sc::FmDrumCore voice;
+sc::FmDrumCore core;
 wm::SchmittTrigger gateTrigger;
 wm::BooleanTrigger modeButton;
 
@@ -156,8 +156,8 @@ void strike(float cv, float accent) {
 	const float ratioEnv = knob2.b;                 // 0..1 (Ratio env)
 	const float accentLevel = accent > 1.f ? 0.5f : 1.f;
 
-	voice.setParams(f0, opRatio, modIndex, decayRate, ratioEnv, sc::kFmDrumIndexEnv, accentLevel);
-	voice.strike();
+	core.setParams(f0, opRatio, modIndex, decayRate, ratioEnv, sc::kFmDrumIndexEnv, accentLevel);
+	core.strike();
 }
 
 }  // namespace
@@ -168,7 +168,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	voice.reset();
+	core.reset();
 	mode1 = false;
 	knob1 = DualKnob{0.15f, 0.5f};
 	knob2 = DualKnob{0.2f, 0.f};
@@ -224,7 +224,7 @@ void wm_process(int n) {
 			strike(inputs[INDEX_CV_INPUT][s], inputs[ACCENT_INPUT][s]);
 
 		// One sample from the shared core: audio in -1..1.
-		const sc::FmDrumFrame f = voice.process(dt);
+		const sc::FmDrumFrame f = core.process(dt);
 		outputs[AUDIO_OUTPUT][s] = f.audio * 5.f;  // -1..1 -> +/-5 V
 	}
 }

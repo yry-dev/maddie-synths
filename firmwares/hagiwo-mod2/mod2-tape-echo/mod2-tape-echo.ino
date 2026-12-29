@@ -93,7 +93,7 @@ uint sliceLed;    // PWM slice for LED brightness
 // ~220 KB int16 arena in SRAM = 3.0 s of tape at ~36.6 kHz. The extra second
 // past MAX_DELAY_SEC is what the read head consumes during a splice stop.
 static int16_t tapeArena[(uint32_t)(TAPE_SEC * mod2::AUDIO_FS)];
-sc::TapeEchoCore tape;
+sc::TapeEchoCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-bitcrusher). */
@@ -131,13 +131,13 @@ void __isr onPwmWrap()
   isrLastIn1 = in1;
 
   /* --- tape ------------------------------------------------------------ */
-  tape.timeSec  = g_timeSec;
-  tape.age      = g_age;
-  tape.feedback = g_feedback;
-  tape.wet      = g_wet;
-  tape.splice   = digitalRead(mod2::IN2_PIN) == HIGH;  // tape-stop gate
-  float out = tape.process(in, 1.0f / mod2::AUDIO_FS);
-  g_ledLevel = tape.led;
+  core.timeSec  = g_timeSec;
+  core.age      = g_age;
+  core.feedback = g_feedback;
+  core.wet      = g_wet;
+  core.splice   = digitalRead(mod2::IN2_PIN) == HIGH;  // tape-stop gate
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
+  g_ledLevel = core.led;
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -185,7 +185,7 @@ void setup()
     g_feedback = sc::clampf(s.feedback, 0.0f, 1.1f);
   }
 
-  tape.init(tapeArena, sizeof(tapeArena) / sizeof(tapeArena[0]));
+  core.init(tapeArena, sizeof(tapeArena) / sizeof(tapeArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

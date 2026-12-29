@@ -58,7 +58,7 @@ struct Kick : Mod2Module {
 	};
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::KickCore voice;
+	sc::KickCore core;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::BooleanTrigger modeTrigger;
@@ -95,7 +95,7 @@ struct Kick : Mod2Module {
 
 	// Sample knobs/accent and start a new strike (firmware onTrigger()).
 	void strike() {
-		voice.setParams(
+		core.setParams(
 			params[PITCHMULT_PARAM].getValue(),
 			params[SOFTCLIP_PARAM].getValue(),
 			params[DECAY_PARAM].getValue(),
@@ -105,11 +105,11 @@ struct Kick : Mod2Module {
 
 		// Accent: IN2 high lowers the level by 50%, like the hardware.
 		const float reduceLevel = inputs[ACCENT_INPUT].getVoltage() > 1.f ? 0.5f : 1.f;
-		voice.strike(reduceLevel);
+		core.strike(reduceLevel);
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -122,7 +122,7 @@ struct Kick : Mod2Module {
 			strike();
 
 		// One sample from the shared core: audio in -1..1, envelope in 0..1.
-		const sc::KickFrame f = voice.process(args.sampleTime);
+		const sc::KickFrame f = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(f.audio * 5.f); // -1..1 -> +/-5V (Vpp 10V)
 		// LED: envelope, tinted brighter on bank 1 so the mode is visible.
 		lights[ENV_LIGHT].setBrightnessSmooth(mode ? 1.f : f.env, args.sampleTime);

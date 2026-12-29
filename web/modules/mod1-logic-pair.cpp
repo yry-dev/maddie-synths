@@ -58,7 +58,7 @@ enum LightId { OUT_A_LIGHT, LIGHTS_LEN };
 
 // Logic state lives in the shared core (the same initial state as the
 // firmware).
-sc::LogicPairCore logic;
+sc::LogicPairCore core;
 
 // Schmitt triggers for the two gate inputs.
 wm::SchmittTrigger schmittA;
@@ -81,7 +81,7 @@ void wm_init(float) {
 }
 
 void wm_reset() {
-	logic.reset();
+	core.reset();
 	schmittA.reset();
 	schmittB.reset();
 	lights[OUT_A_LIGHT] = 0.f;
@@ -141,7 +141,7 @@ void wm_process(int n) {
 		const float valB01 = wm::clamp(combinedB / 10.f, 0.f, 1.f);
 
 		// Run the shared logic core.
-		const sc::LogicPairResult out = logic.step(digitalA, digitalB, valA01, valB01, mode);
+		const sc::LogicPairResult out = core.step(digitalA, digitalB, valA01, valB01, mode);
 
 		// Scale 0..1 to 0..10 V.
 		outputs[F3_OUTPUT][s] = out.outA * 10.f;

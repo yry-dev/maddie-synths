@@ -61,7 +61,7 @@ enum InputId { TRIG_INPUT, IN2_INPUT, CV_INPUT, INPUTS_LEN };
 enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { ENV_LIGHT, LIGHTS_LEN };
 
-sc::ClavesCore voice;
+sc::ClavesCore core;
 wm::SchmittTrigger gateTrigger;
 wm::BooleanTrigger buttonTrigger;
 wm::SmoothLight envLight;
@@ -86,7 +86,7 @@ void strike(float cv) {
 	const float level = controls[PITCH_CONTROL] * 5.f + cv;
 	const float freq = wm::clamp(50.f * powf(2.f, level), 1.f, 1500.f);
 
-	voice.strike(decayRate, waveMorph, freq);
+	core.strike(decayRate, waveMorph, freq);
 }
 
 }  // namespace
@@ -97,7 +97,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	voice.reset();
+	core.reset();
 	gateTrigger.reset();
 	buttonTrigger.reset();
 	envLight.reset();
@@ -145,7 +145,7 @@ void wm_process(int n) {
 		button = false;
 
 		// One sample from the shared core: audio in -1..1, envelope in 0..1.
-		const sc::ClavesFrame f = voice.process(dt);
+		const sc::ClavesFrame f = core.process(dt);
 		outputs[AUDIO_OUTPUT][s] = f.audio * 5.f;  // -1..1 -> +/-5 V
 		envLight.setBrightnessSmooth(f.env, dt);
 	}

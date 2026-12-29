@@ -76,7 +76,7 @@ struct Arp : Module {
 		LIGHTS_LEN
 	};
 
-	sc::ArpCore arp;
+	sc::ArpCore core;
 	dsp::SchmittTrigger clockTrigger;
 
 	// The gate trails the clock's rising edge so an envelope reads the new note
@@ -100,7 +100,7 @@ struct Arp : Module {
 	}
 
 	void onReset() override {
-		arp.reset();
+		core.reset();
 		gateArmed = false;
 		gateHigh = false;
 		gateDelayRemaining = 0.f;
@@ -114,7 +114,7 @@ struct Arp : Module {
 		const uint8_t root = sc::arpRootSemitone(pitch01);
 
 		if (clockTrigger.process(inputs[F1_CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-			arp.step(sc::arpSelectChord(params[CHORD_PARAM].getValue()),
+			core.step(sc::arpSelectChord(params[CHORD_PARAM].getValue()),
 			         sc::arpSelectStyle(params[STYLE_PARAM].getValue()),
 			         (uint8_t)params[INVERSION_PARAM].getValue());
 			gateDelayRemaining = sc::kArpGateDelaySec;
@@ -137,10 +137,10 @@ struct Arp : Module {
 		// Emitted every sample, not only on the clock, so moving the pitch CV
 		// transposes the note already sounding. The firmware does the same at
 		// its control rate; upstream got it free by rebuilding at audio rate.
-		outputs[F3_PITCH_OUTPUT].setVoltage((float)arp.pitchSemitone(root) / 12.f);
+		outputs[F3_PITCH_OUTPUT].setVoltage((float)core.pitchSemitone(root) / 12.f);
 		outputs[F4_GATE_OUTPUT].setVoltage(gateHigh ? 10.f : 0.f);
 
-		lights[LED_LIGHT].setBrightness(arp.pitchCv(root));
+		lights[LED_LIGHT].setBrightness(core.pitchCv(root));
 	}
 };
 

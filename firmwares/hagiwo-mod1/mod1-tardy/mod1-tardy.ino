@@ -98,7 +98,7 @@ const uint8_t OUT_B_PIN = mod1::PIN_F4;  // delayed B
 const uint8_t LED_ON_LEVEL   = 255;  // LED while an output is high
 const uint8_t LED_LINK_LEVEL = 20;   // LED at idle when LINK is on
 
-sc::TardyCore tardy;
+sc::TardyCore core;
 mod1::DebouncedInput buttonDebounce(50, HIGH);
 
 bool linkDelays = false;
@@ -119,13 +119,13 @@ void setup() {
   digitalWrite(OUT_B_PIN, LOW);
 
   linkDelays = (EEPROM.read(EEPROM_ADDR_LINK) == 1);  // 0xFF (blank) = unlinked
-  tardy.setLink(linkDelays);
+  core.setLink(linkDelays);
 
   // Prime the smoothers from the pots so the first echo already lands at the
   // knob setting instead of sliding out from zero over the first second.
-  tardy.primeDelay(0, analogRead(mod1::PIN_POT1) / 1023.0f);
-  tardy.primeDelay(1, analogRead(mod1::PIN_POT2) / 1023.0f);
-  tardy.setRange(mod1::select3FromAdc(analogRead(mod1::PIN_POT3)));
+  core.primeDelay(0, analogRead(mod1::PIN_POT1) / 1023.0f);
+  core.primeDelay(1, analogRead(mod1::PIN_POT2) / 1023.0f);
+  core.setRange(mod1::select3FromAdc(analogRead(mod1::PIN_POT3)));
 
   lastMicros = micros();
 }
@@ -140,13 +140,13 @@ void loop() {
   // would eat the budget; the pots do not need 2.4 kHz.
   switch (potPhase) {
     case 0:
-      tardy.setDelay01(0, analogRead(mod1::PIN_POT1) / 1023.0f);
+      core.setDelay01(0, analogRead(mod1::PIN_POT1) / 1023.0f);
       break;
     case 1:
-      tardy.setDelay01(1, analogRead(mod1::PIN_POT2) / 1023.0f);
+      core.setDelay01(1, analogRead(mod1::PIN_POT2) / 1023.0f);
       break;
     default:
-      tardy.setRange(mod1::select3FromAdc(analogRead(mod1::PIN_POT3)));
+      core.setRange(mod1::select3FromAdc(analogRead(mod1::PIN_POT3)));
       break;
   }
   if (++potPhase > 2) potPhase = 0;
@@ -155,7 +155,7 @@ void loop() {
   buttonDebounce.update((uint8_t)digitalRead(mod1::PIN_BUTTON), millis());
   if (buttonDebounce.fell()) {
     linkDelays = !linkDelays;
-    tardy.setLink(linkDelays);
+    core.setLink(linkDelays);
     EEPROM.write(EEPROM_ADDR_LINK, linkDelays ? 1 : 0);
   }
 
@@ -163,11 +163,11 @@ void loop() {
   const bool inB = digitalRead(IN_B_PIN) == HIGH;
 
   // The core banks dt and fires whole ticks; outputs only move on a tick.
-  if (tardy.process(dt, inA, inB)) {
-    digitalWrite(OUT_A_PIN, tardy.out[0] ? HIGH : LOW);
-    digitalWrite(OUT_B_PIN, tardy.out[1] ? HIGH : LOW);
+  if (core.process(dt, inA, inB)) {
+    digitalWrite(OUT_A_PIN, core.out[0] ? HIGH : LOW);
+    digitalWrite(OUT_B_PIN, core.out[1] ? HIGH : LOW);
 
-    const bool active = tardy.out[0] || tardy.out[1];
+    const bool active = core.out[0] || core.out[1];
     analogWrite(mod1::PIN_LED,
                 active ? LED_ON_LEVEL : (linkDelays ? LED_LINK_LEVEL : 0));
   }

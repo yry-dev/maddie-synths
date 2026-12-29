@@ -103,7 +103,7 @@ struct FMDrum : Mod2Module {
 	};
 
 	// Voice state lives in the shared core (same synthesis as the firmware).
-	sc::FmDrumCore voice;
+	sc::FmDrumCore core;
 
 	dsp::SchmittTrigger gateTrigger;
 	dsp::BooleanTrigger modeButton;
@@ -135,13 +135,13 @@ struct FMDrum : Mod2Module {
 		const float ratioEnv = knob2.b;                                        // 0..1 (Ratio env)
 		const float accentLevel = inputs[ACCENT_INPUT].getVoltage() > 1.f ? 0.5f : 1.f;
 
-		voice.setParams(f0, opRatio, modIndex, decayRate, ratioEnv,
+		core.setParams(f0, opRatio, modIndex, decayRate, ratioEnv,
 		                sc::kFmDrumIndexEnv, accentLevel);
-		voice.strike();
+		core.strike();
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 		mode1 = false;
 		knob1 = DualKnob{0.15f, 0.5f};
 		knob2 = DualKnob{0.2f, 0.f};
@@ -168,7 +168,7 @@ struct FMDrum : Mod2Module {
 			strike();
 
 		// One sample from the shared core: audio in -1..1.
-		const sc::FmDrumFrame f = voice.process(args.sampleTime);
+		const sc::FmDrumFrame f = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(f.audio * 5.f); // -1..1 -> +/-5V (Vpp 10V)
 	}
 

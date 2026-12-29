@@ -107,7 +107,7 @@ constexpr float kCountsPerVolt = (float)(kPitchPwmTop + 1) / kOutputFullScaleVol
 constexpr unsigned long kTrigMs = 10;
 constexpr uint8_t kLedFlash = 200;  // brightness of the note-change flash
 
-sc::QuantCore quant;
+sc::QuantCore core;
 
 unsigned long lastMicros = 0;
 unsigned long trigOffMs = 0;
@@ -163,10 +163,10 @@ void setup() {
 
   // Start settled on whatever is already at the input rather than sweeping up
   // from note 0 on power-up.
-  quant.reset();
-  quant.initPitch(readPitchAdc());
-  quant.note = sc::quantizeNote(quant.trackPitch(readPitchAdc()), readScale());
-  writePitch(quant.note);
+  core.reset();
+  core.initPitch(readPitchAdc());
+  core.note = sc::quantizeNote(core.trackPitch(readPitchAdc()), readScale());
+  writePitch(core.note);
 
   lastMicros = micros();
 }
@@ -177,8 +177,8 @@ void loop() {
   const float dt = (float)(nowMicros - lastMicros) * 1e-6f;  // unsigned: wrap-safe
   lastMicros = nowMicros;
 
-  if (quant.step(dt, readPitchAdc(), readScale())) {
-    writePitch(quant.note);
+  if (core.step(dt, readPitchAdc(), readScale())) {
+    writePitch(core.note);
     digitalWrite(mod1::PIN_F4, HIGH);
     trigOffMs = nowMillis + kTrigMs;
     trigActive = true;

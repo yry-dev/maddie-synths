@@ -54,7 +54,7 @@ struct RandomLag : Module {
 		LIGHTS_LEN
 	};
 
-	sc::RandomLagCore voice;
+	sc::RandomLagCore core;
 
 	RandomLag() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -72,12 +72,12 @@ struct RandomLag : Module {
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
 		// Gravity mode from latch button.
-		voice.gravityMode = params[GRAV_PARAM].getValue() > 0.5f;
+		core.gravityMode = params[GRAV_PARAM].getValue() > 0.5f;
 
 		// F1 lag-amount CV (firmware: A3 analog in). 0V = F2 independent of F4,
 		// higher = tighter following. Maps 0..10V -> core lagCV 0..1.
@@ -95,17 +95,17 @@ struct RandomLag : Module {
 
 		// Advance one audio sample (dt = args.sampleTime). The firmware has no
 		// reset trigger, so the walk runs freely.
-		voice.process(args.sampleTime, /*trigRose=*/false, rp);
+		core.process(args.sampleTime, /*trigRose=*/false, rp);
 
 		// Scale normalised [0..1] outputs to 0..10V.
-		const float walkV   = voice.walkOut(rp.bias)   * 10.f;
-		const float laggedV = voice.laggedOut(rp.bias) * 10.f;
+		const float walkV   = core.walkOut(rp.bias)   * 10.f;
+		const float laggedV = core.laggedOut(rp.bias) * 10.f;
 
 		outputs[F4_OUTPUT].setVoltage(walkV);
 		outputs[F2_OUTPUT].setVoltage(laggedV);
 
 		// LED tracks main walk brightness.
-		lights[WALK_LIGHT].setBrightness(voice.walkOut(rp.bias));
+		lights[WALK_LIGHT].setBrightness(core.walkOut(rp.bias));
 	}
 };
 

@@ -64,7 +64,7 @@ constexpr float LOOP_HZ = 2000.f;
 // stays stable at every sample rate.
 constexpr float MAX_DT = 0.004f;
 
-sc::LorenzCore lorenz;
+sc::LorenzCore core;
 wm::SchmittTrigger resetTrigger;
 
 // Defaults match the Rack module's configParam defaults: knobs centered,
@@ -92,7 +92,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	lorenz.reset();
+	core.reset();
 	resetTrigger.reset();
 	blinkPhase = 0.f;
 	ledOn = false;
@@ -146,15 +146,15 @@ void wm_process(int n) {
 	for (int s = 0; s < n; s++) {
 		// F1: reset the attractor on a rising edge. Same thresholds as the Rack
 		// module's SchmittTrigger.
-		if (resetTrigger.process(inputs[F1_INPUT][s], 0.1f, 1.f)) lorenz.reset();
+		if (resetTrigger.process(inputs[F1_INPUT][s], 0.1f, 1.f)) core.reset();
 
-		for (int i = 0; i < steps; i++) lorenz.step(lp.sigma, lp.rho, lp.beta, dt);
+		for (int i = 0; i < steps; i++) core.step(lp.sigma, lp.rho, lp.beta, dt);
 
 		// Scale to Rack voltages. x/y are bipolar (~+/-30) -> +/-5 V. z is
 		// unipolar (~0..50) -> 0..10 V. Same source ranges as the firmware.
-		outputs[F2_OUTPUT][s] = sc::clampf(lorenz.x / 30.f * 5.f, -5.f, 5.f);
-		outputs[F3_OUTPUT][s] = sc::clampf(lorenz.y / 30.f * 5.f, -5.f, 5.f);
-		outputs[F4_OUTPUT][s] = sc::clampf(lorenz.z / 50.f * 10.f, 0.f, 10.f);
+		outputs[F2_OUTPUT][s] = sc::clampf(core.x / 30.f * 5.f, -5.f, 5.f);
+		outputs[F3_OUTPUT][s] = sc::clampf(core.y / 30.f * 5.f, -5.f, 5.f);
+		outputs[F4_OUTPUT][s] = sc::clampf(core.z / 50.f * 10.f, 0.f, 10.f);
 
 		blinkPhase += sampleTime;
 		if (blinkPhase >= blinkMs * 1e-3f) {

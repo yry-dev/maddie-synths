@@ -89,7 +89,7 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::WavefolderCore folder;
+sc::WavefolderCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -110,12 +110,12 @@ void __isr onPwmWrap()
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
 
   /* --- wavefolder ----------------------------------------------------- */
-  folder.foldGain = g_foldGain;
-  folder.offset   = g_offset;
-  folder.toneHz   = g_toneHz;
-  folder.wet      = g_wet;
-  folder.setMode(g_mode);  // starts a click-free crossfade on a real change
-  float out = folder.process(in, 1.0f / mod2::AUDIO_FS);
+  core.foldGain = g_foldGain;
+  core.offset   = g_offset;
+  core.toneHz   = g_toneHz;
+  core.wet      = g_wet;
+  core.setMode(g_mode);  // starts a click-free crossfade on a real change
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   /* --- IN2: bypass gate (HIGH = pass the dry input) ------------------- */
   if (digitalRead(mod2::IN2_PIN) == HIGH)
@@ -129,7 +129,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(folder.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -170,8 +170,8 @@ void setup()
     g_mode = s.mode < sc::WAVEFOLDER_MODE_COUNT ? s.mode : sc::WAVEFOLDER_REFLECT;
   }
 
-  folder.mode = g_mode;
-  folder.reset();
+  core.mode = g_mode;
+  core.reset();
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

@@ -56,7 +56,7 @@ HAGIWO MOD1
 #include <Mod1Common.h>
 #include <RandomLagCore.h>
 
-sc::RandomLagCore voice;
+sc::RandomLagCore core;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
 
@@ -68,7 +68,7 @@ void setup() {
 
   mod1::setupFastPwmEgStyle();
 
-  voice.reset();
+  core.reset();
 }
 
 void loop() {
@@ -86,15 +86,15 @@ void loop() {
   // Button toggles gravity mode.
   buttonDebounce.update((uint8_t)digitalRead(mod1::PIN_BUTTON), currentMillis);
   if (buttonDebounce.fell()) {
-    voice.gravityMode = !voice.gravityMode;
+    core.gravityMode = !core.gravityMode;
   }
 
   // Advance the walk by one nominal loop period (no external trigger on MOD1).
-  voice.process(1.0f / sc::kRandomLagLoopHz, false, p);
+  core.process(1.0f / sc::kRandomLagLoopHz, false, p);
 
   // Scale normalised outputs to 8-bit PWM and write to hardware.
-  const int walkVal   = constrain((int)(voice.walkOut(p.bias)   * 255.0f), 0, 255);
-  const int laggedVal = constrain((int)(voice.laggedOut(p.bias) * 255.0f), 0, 255);
+  const int walkVal   = constrain((int)(core.walkOut(p.bias)   * 255.0f), 0, 255);
+  const int laggedVal = constrain((int)(core.laggedOut(p.bias) * 255.0f), 0, 255);
 
   analogWrite(mod1::PIN_F4, walkVal);    // F4 - Main Random Walk output
   analogWrite(mod1::PIN_F2, laggedVal);  // F2 - Lagged output

@@ -96,7 +96,7 @@ HAGIWO MOD1
 #include <Mod1Common.h>
 #include <SwitchbladeCore.h>
 
-sc::SwitchbladeCore voice;
+sc::SwitchbladeCore core;
 
 mod1::DebouncedInput buttonDebounce(50, HIGH);
 
@@ -133,10 +133,10 @@ void setup() {
   ICR1 = 1023;
   OCR1B = 512;  // rest at mid-scale, the attenuverter's pivot
 
-  voice.reset();
+  core.reset();
   // Seed the fuzz off the F1 input's power-on noise, so two modules on the same
   // rail do not fuzz in lockstep. F3 would read back our own PWM, so not that.
-  voice.seed((uint32_t)analogRead(mod1::PIN_CV1) * 2654435761UL + 1UL);
+  core.seed((uint32_t)analogRead(mod1::PIN_CV1) * 2654435761UL + 1UL);
 
   lastMicros = micros();
 }
@@ -161,19 +161,19 @@ void loop() {
   // Button toggles LEVEL between attenuating F1 and being a manual level.
   buttonDebounce.update((uint8_t)digitalRead(mod1::PIN_BUTTON), nowMillis);
   if (buttonDebounce.fell()) {
-    voice.manualMode = !voice.manualMode;
+    core.manualMode = !core.manualMode;
     flashUntil = nowMillis + kFlashMs;
   }
 
-  voice.process(dt, inA, inB, p);
+  core.process(dt, inA, inB, p);
 
   // F3: 10-bit, straight into the Timer1 compare register.
-  OCR1B = (uint16_t)(voice.out() * 1023.0f + 0.5f);
+  OCR1B = (uint16_t)(core.out() * 1023.0f + 0.5f);
 
   // F4: the mirror, at Timer2's 8 bits.
-  OCR2A = (uint8_t)(voice.inverted() * 255.0f + 0.5f);
+  OCR2A = (uint8_t)(core.inverted() * 255.0f + 0.5f);
 
   // LED follows the output, except while acknowledging a mode change.
   const bool flashing = (long)(nowMillis - flashUntil) < 0;
-  OCR2B = flashing ? 255 : (uint8_t)(voice.out() * (float)kLedBrightness);
+  OCR2B = flashing ? 255 : (uint8_t)(core.out() * (float)kLedBrightness);
 }

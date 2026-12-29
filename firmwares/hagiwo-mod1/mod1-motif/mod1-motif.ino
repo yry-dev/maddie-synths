@@ -128,7 +128,7 @@ const unsigned long triggerTime = 10;
 // (3.9 ms); the clock input is read every loop regardless.
 const unsigned long controlIntervalMs = 4;
 
-sc::MotifCore engine;
+sc::MotifCore core;
 
 mod1::EdgeInput clockEdge(LOW);
 mod1::EdgeInput resetEdge(LOW);
@@ -189,7 +189,7 @@ void loop() {
   resetEdge.update((uint8_t)digitalRead(resetInPin));
   buttonDebounce.update((uint8_t)digitalRead(buttonPin), now);
   if (resetEdge.rose() || buttonDebounce.fell()) {
-    engine.resetPosition();
+    core.resetPosition();
   }
 
   clockEdge.update((uint8_t)digitalRead(clockInPin));
@@ -199,7 +199,7 @@ void loop() {
         ranSmooth / 1023.0f,
         patSmooth / 1023.0f);
 
-    const int8_t semitone = engine.step(p);
+    const int8_t semitone = core.step(p);
     writePitch(semitone);
 
     // LED tracks pitch height, so the melody's shape is visible on the panel.

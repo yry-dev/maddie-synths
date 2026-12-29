@@ -69,7 +69,7 @@ enum InputId { F1_INPUT, F2_INPUT, F3_INPUT, INPUTS_LEN };
 enum OutputId { F4_OUTPUT, OUTPUTS_LEN };
 enum LightId { GATE_LIGHT, LIGHTS_LEN };
 
-sc::TriggerBurstCore burst;
+sc::TriggerBurstCore core;
 
 wm::SchmittTrigger trigIn;
 wm::SchmittTrigger extClkIn;
@@ -98,7 +98,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	burst.reset();
+	core.reset();
 	extClk.reset();
 	trigIn.reset();
 	extClkIn.reset();
@@ -164,7 +164,7 @@ void wm_process(int n) {
 
 		// Advance the burst core.
 		const sc::TriggerBurstResult r =
-			burst.process(dt, trigRose || btnPress, p.numTriggers, p.divRatio, clockPeriodSec);
+			core.process(dt, trigRose || btnPress, p.numTriggers, p.divRatio, clockPeriodSec);
 		btnPress = false;
 
 		outputs[F4_OUTPUT][s] = r.gateOn ? 10.f : 0.f;

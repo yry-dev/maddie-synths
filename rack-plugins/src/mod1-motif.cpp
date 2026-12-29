@@ -72,7 +72,7 @@ struct Motif : Module {
 		LIGHTS_LEN
 	};
 
-	sc::MotifCore engine;
+	sc::MotifCore core;
 	dsp::SchmittTrigger clockTrig;
 	dsp::SchmittTrigger resetInputTrig;
 	dsp::BooleanTrigger resetParamTrig;
@@ -90,7 +90,7 @@ struct Motif : Module {
 		configOutput(TRIGGER_OUTPUT, "Trigger (10V, 10 ms)");
 	}
 
-	void onReset() override { engine.reset(); }
+	void onReset() override { core.reset(); }
 
 	void process(const ProcessArgs& args) override {
 		const sc::MotifParams p = sc::motifMapParams(
@@ -102,19 +102,19 @@ struct Motif : Module {
 		// hardware, this only rewinds the position — the starting note is
 		// re-derived from the pattern on the next clock.
 		if (resetInputTrig.process(inputs[RESET_INPUT].getVoltage(), 0.1f, 1.f))
-			engine.resetPosition();
+			core.resetPosition();
 		if (resetParamTrig.process(params[RESET_PARAM].getValue() > 0.5f))
-			engine.resetPosition();
+			core.resetPosition();
 
 		if (clockTrig.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-			engine.step(p);
+			core.step(p);
 			triggerPulse.trigger(10e-3f);
 		}
 
-		outputs[PITCH_OUTPUT].setVoltage(sc::motifSemitoneToVolts(engine.semitone));
+		outputs[PITCH_OUTPUT].setVoltage(sc::motifSemitoneToVolts(core.semitone));
 		outputs[TRIGGER_OUTPUT].setVoltage(triggerPulse.process(args.sampleTime) ? 10.f : 0.f);
 
-		lights[PITCH_LIGHT].setBrightness((float)engine.semitone / (float)sc::kMotifSemitoneMax);
+		lights[PITCH_LIGHT].setBrightness((float)core.semitone / (float)sc::kMotifSemitoneMax);
 	}
 };
 

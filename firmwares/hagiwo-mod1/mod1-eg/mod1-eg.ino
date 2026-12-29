@@ -55,7 +55,7 @@ HAGIWO MOD1
 
 #define Brightness 160  // 0-255: LED brightness cap
 
-sc::EgCore eg;
+sc::EgCore core;
 
 unsigned long previousMillis = 0;
 unsigned long currentMillis  = 0;
@@ -86,26 +86,26 @@ void loop() {
   // Edge detection — trigger on button press (fell = active-low) or F1 rising edge
   signalEdge.update((uint8_t)digitalRead(mod1::PIN_BUTTON));
   if (signalEdge.fell()) {
-    eg.trigger();
+    core.trigger();
   }
 
   buttonEdge.update((uint8_t)digitalRead(mod1::PIN_F1));
   if (buttonEdge.rose()) {
-    eg.trigger();
+    core.trigger();
   }
 
   // 1 ms tick: advance the envelope and update outputs
   if (currentMillis - previousMillis >= 1) {
     previousMillis = currentMillis;
 
-    eg.process(0.001f, params);
+    core.process(0.001f, params);
 
     // Map envelope 0..1 → PWM 0..255
-    int outputValue = (int)(eg.envelope * 255.0f + 0.5f);
+    int outputValue = (int)(core.envelope * 255.0f + 0.5f);
 
     analogWrite(mod1::PIN_F4, outputValue);                      // EG out
     analogWrite(mod1::PIN_LED, outputValue * Brightness / 255);  // LED (brightness-capped)
     analogWrite(mod1::PIN_F3, 255 - outputValue);                // inverted EG
-    digitalWrite(mod1::PIN_F2, eg.eoc ? HIGH : LOW);             // EoC pulse
+    digitalWrite(mod1::PIN_F2, core.eoc ? HIGH : LOW);             // EoC pulse
   }
 }

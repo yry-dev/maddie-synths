@@ -90,7 +90,7 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 float sampleRate  = 0.0f;  // ≈36.6 kHz, set in setup()
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::VcoCore vco;
+sc::VcoCore core;
 
 /* Volatile shadows: loop() writes, ISR reads.  Mirrors the original
    volatile phaseStep / waveSel pattern used before the shared core. */
@@ -104,12 +104,12 @@ volatile float   g_vcoFm    = 0.0f;
 void __isr onPwmWrap()
 {
   /* Pull the latest freq / wave / FM depth from the main-loop shadows. */
-  vco.freq      = g_vcoFreq;
-  vco.waveIndex = g_vcoWave;
-  vco.fmAmount  = g_vcoFm;
+  core.freq      = g_vcoFreq;
+  core.waveIndex = g_vcoWave;
+  core.fmAmount  = g_vcoFm;
 
   /* Render one sample (-1..+1) from the shared core. */
-  const float s = vco.process(1.0f / sampleRate);
+  const float s = core.process(1.0f / sampleRate);
 
   /* Write the sample to the active audio backend (PWM here). Swapping this one
      line to mod2::dacWrite(0, s) is all a firmware needs to migrate to the DAC. */

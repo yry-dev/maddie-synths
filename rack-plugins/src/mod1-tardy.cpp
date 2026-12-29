@@ -69,7 +69,7 @@ struct Tardy : Module {
 	};
 
 	// All of the delay memory and timing lives in the shared engine.
-	sc::TardyCore tardy;
+	sc::TardyCore core;
 
 	// The engine wants the sustained gate LEVEL, not an edge, so these are read
 	// back with isHigh() rather than from process()'s return value.
@@ -79,14 +79,14 @@ struct Tardy : Module {
 	Tardy();
 
 	void onReset() override {
-		tardy.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
-		tardy.setDelay01(0, params[DELAY_A_PARAM].getValue());
-		tardy.setDelay01(1, params[DELAY_B_PARAM].getValue());
-		tardy.setRange(sc::select3(params[RANGE_PARAM].getValue()));
-		tardy.setLink(params[LINK_PARAM].getValue() > 0.5f);
+		core.setDelay01(0, params[DELAY_A_PARAM].getValue());
+		core.setDelay01(1, params[DELAY_B_PARAM].getValue());
+		core.setRange(sc::select3(params[RANGE_PARAM].getValue()));
+		core.setLink(params[LINK_PARAM].getValue() > 0.5f);
 
 		gateA.process(inputs[F1_INPUT].getVoltage(), 0.1f, 1.f);
 		gateB.process(inputs[F2_INPUT].getVoltage(), 0.1f, 1.f);
@@ -94,14 +94,14 @@ struct Tardy : Module {
 		// The engine banks args.sampleTime and fires whole 2400 Hz ticks; the
 		// outputs only move when one does. Triggers shorter than a tick are
 		// OR-latched inside the engine, so nothing is dropped at audio rates.
-		if (tardy.process(args.sampleTime, gateA.isHigh(), gateB.isHigh())) {
-			outputs[F3_OUTPUT].setVoltage(tardy.out[0] ? 10.f : 0.f);
-			outputs[F4_OUTPUT].setVoltage(tardy.out[1] ? 10.f : 0.f);
+		if (core.process(args.sampleTime, gateA.isHigh(), gateB.isHigh())) {
+			outputs[F3_OUTPUT].setVoltage(core.out[0] ? 10.f : 0.f);
+			outputs[F4_OUTPUT].setVoltage(core.out[1] ? 10.f : 0.f);
 		}
 
 		// LED mirrors the firmware: full while either output is high, dim at
 		// idle when LINK is on so the toggle is visible at a glance.
-		const bool active = tardy.out[0] || tardy.out[1];
+		const bool active = core.out[0] || core.out[1];
 		const float idle = (params[LINK_PARAM].getValue() > 0.5f) ? 0.08f : 0.f;
 		lights[ACTIVITY_LIGHT].setBrightnessSmooth(active ? 1.f : idle, args.sampleTime);
 	}
@@ -116,7 +116,7 @@ struct TardyDelayQuantity : ParamQuantity {
 		Tardy* m = dynamic_cast<Tardy*>(module);
 		if (!m)
 			return ParamQuantity::getDisplayValueString();
-		return string::f("%.2f", m->tardy.delaySeconds(channel) * 1000.f);
+		return string::f("%.2f", m->core.delaySeconds(channel) * 1000.f);
 	}
 };
 

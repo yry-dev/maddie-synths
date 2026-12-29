@@ -187,6 +187,9 @@ When adding or changing a module, find the closest existing sibling and match it
    `SynthCore/src/VcoCore.h` (PascalCase `<Name>Core.h`), model `modelVCO`. Only
    the firmware and panel layers carry the platform folder; the Rack `.cpp` and
    the core header stay flat.
+   The variable that holds a module's one core is named `core` in the firmware,
+   the Rack module and the web glue. A module with two or more cores gives each
+   a descriptive name, such as `env1` and `env2` in `mod1-dual-ad-env`.
 2. New Rack modules go through `scripts/new-vcv-module.fish`, which inserts at
    the `SCAFFOLD:` marker comments in `plugin.hpp`/`plugin.cpp` and edits the
    root `plugin.json`. Don't hand-register a module a different way.

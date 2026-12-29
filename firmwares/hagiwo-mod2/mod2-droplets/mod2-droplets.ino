@@ -144,7 +144,7 @@ uint sliceIRQ;
 uint sliceLED;
 
 // Shared synthesis core (the whole droplet model lives here).
-sc::DropletsCore droplets;
+sc::DropletsCore core;
 
 // Panel state, written by loop() and read by the ISR when it services a strike.
 // Each is a single word, so a torn read is not possible on this core.
@@ -176,11 +176,11 @@ void __isr onPwmWrap()
   // to be deferred to loop().)
   if (g_reqStrike) {
     g_reqStrike = false;
-    droplets.setParams(g_chordPot, g_rangePot, g_rootHz);
-    droplets.strike(g_reqLevel);
+    core.setParams(g_chordPot, g_rangePot, g_rootHz);
+    core.strike(g_reqLevel);
   }
 
-  const sc::DropletsFrame f = droplets.process(AUDIO_DT);
+  const sc::DropletsFrame f = core.process(AUDIO_DT);
 
   float output = MID_LEVEL + MID_LEVEL * f.audio;
   if (output < 0.0f) output = 0.0f;
@@ -225,10 +225,10 @@ void setup()
     if (stored <= 3) octShift = stored;
   }
 
-  droplets.reset();
+  core.reset();
   // Upstream capped droplets at its 16384 Hz "NYQUIST"; use the real one.
-  droplets.maxHz = mod2::AUDIO_FS * 0.5f;
-  droplets.setParams(0.0f, 0.0f, sc::kDropletRootC0Hz);
+  core.maxHz = mod2::AUDIO_FS * 0.5f;
+  core.setParams(0.0f, 0.0f, sc::kDropletRootC0Hz);
 
   sliceLED = mod2::initPwmOutput10bit(mod2::LED_PIN);
   mod2::initAudioPwm(sliceAudio, sliceIRQ, onPwmWrap);

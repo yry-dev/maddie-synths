@@ -78,7 +78,7 @@ struct Memoir : Module {
 		LIGHTS_LEN
 	};
 
-	sc::MemoirCore engine;
+	sc::MemoirCore core;
 	dsp::BooleanTrigger recTrigger;
 	dsp::BooleanTrigger playTrigger;
 
@@ -104,15 +104,15 @@ struct Memoir : Module {
 		configOutput(F3_OUTPUT, "F3 CV");
 		configOutput(F4_OUTPUT, "F4 gate");
 
-		engine.erase();
-		engine.reset();
+		core.erase();
+		core.reset();
 	}
 
 	// Initialize is the factory reset the hardware does not have: it wipes the
 	// take as well as the transport.
 	void onReset() override {
-		engine.reset();
-		engine.erase();
+		core.reset();
+		core.erase();
 		gateIn = false;
 	}
 
@@ -120,11 +120,11 @@ struct Memoir : Module {
 		// Nothing releases REC — it is a menu item, not a panel button — so the
 		// press is dropped back here once it has been taken.
 		if (recTrigger.process(params[REC_PARAM].getValue() > 0.5f)) {
-			engine.triggerRecord();
+			core.triggerRecord();
 			params[REC_PARAM].setValue(0.f);
 		}
 		if (playTrigger.process(params[PLAY_PARAM].getValue() > 0.5f))
-			engine.triggerPlay();
+			core.triggerPlay();
 
 		// Pot + jack, clamped — the firmware's addClamp1023(pot, cv) on a 0..5 V
 		// scale.
@@ -138,13 +138,13 @@ struct Memoir : Module {
 		else if (gateLevel < 400.f / 1023.f)
 			gateIn = false;
 
-		engine.setRate((uint8_t) params[LENGTH_PARAM].getValue() + 1);
+		core.setRate((uint8_t) params[LENGTH_PARAM].getValue() + 1);
 
-		const sc::MemoirFrame f = engine.process(args.sampleTime, cvIn, gateIn);
+		const sc::MemoirFrame f = core.process(args.sampleTime, cvIn, gateIn);
 
 		// Nothing to flush — the buffer is serialised with the patch — but the
 		// request still has to be taken or it stays raised.
-		engine.takeStoreRequest();
+		core.takeStoreRequest();
 
 		outputs[F3_OUTPUT].setVoltage(f.cv * 5.f);
 		outputs[F4_OUTPUT].setVoltage(f.gate ? 10.f : 0.f);
@@ -155,8 +155,8 @@ struct Memoir : Module {
 	json_t* dataToJson() override {
 		json_t* rootJ = json_object();
 		json_t* takeJ = json_array();
-		const uint8_t* bytes = engine.bytes();
-		for (uint16_t i = 0; i < engine.byteCount(); i++)
+		const uint8_t* bytes = core.bytes();
+		for (uint16_t i = 0; i < core.byteCount(); i++)
 			json_array_append_new(takeJ, json_integer(bytes[i]));
 		json_object_set_new(rootJ, "take", takeJ);
 		return rootJ;
@@ -166,10 +166,10 @@ struct Memoir : Module {
 		json_t* takeJ = json_object_get(rootJ, "take");
 		if (!takeJ || !json_is_array(takeJ))
 			return;
-		uint8_t* bytes = engine.bytes();
+		uint8_t* bytes = core.bytes();
 		size_t n = json_array_size(takeJ);
-		if (n > (size_t) engine.byteCount())
-			n = (size_t) engine.byteCount();
+		if (n > (size_t) core.byteCount())
+			n = (size_t) core.byteCount();
 		for (size_t i = 0; i < n; i++)
 			bytes[i] = (uint8_t) json_integer_value(json_array_get(takeJ, i));
 	}

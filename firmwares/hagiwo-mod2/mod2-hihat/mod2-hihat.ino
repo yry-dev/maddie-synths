@@ -78,7 +78,7 @@ const uint16_t ADC_MAX_VAL  = (1 << ADC_RES_BITS) - 1;
 int16_t  outHH[TABLE_SZ];        // Output waveform buffer (already amplitude-scaled, ±PWM_MID)
 uint16_t envTbl[TABLE_SZ];       // Envelope values for LED brightness
 
-sc::HihatCore hh;               // Shared Hi-hat synthesis core
+sc::HihatCore core;               // Shared Hi-hat synthesis core
 
 /********************  === Playback state / control ===  *********************************/
 volatile bool     playingHH   = false;
@@ -201,9 +201,9 @@ void loop(){
     reqTrig=false;
     // Bake one strike into the table via the shared core (one sample per
     // audio-rate tick); the ISR then plays it back at the fixed rate.
-    hh.strike(decayBase, decayCurve, fc, (sc::HihatNoiseMode)noiseMode, AUDIO_FS);
+    core.strike(decayBase, decayCurve, fc, (sc::HihatNoiseMode)noiseMode, AUDIO_FS);
     for(uint32_t i=0;i<TABLE_SZ;++i){
-      sc::HihatFrame f = hh.process(1.0f/AUDIO_FS);
+      sc::HihatFrame f = core.process(1.0f/AUDIO_FS);
       outHH[i]  = int16_t(f.audio * PWM_MID);
       envTbl[i] = uint16_t(f.env * PWM_FS);
     }

@@ -63,7 +63,7 @@ struct Spiral : Mod2Module {
 	static constexpr int kNumModes = 9;
 
 	// Synthesis state lives in the shared core (same DSP as the firmware).
-	sc::SpiralCore voice;
+	sc::SpiralCore core;
 
 	// Short/long press detection on the single panel button (firmware behavior).
 	float btnHeld = 0.f;
@@ -91,7 +91,7 @@ struct Spiral : Mod2Module {
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -114,17 +114,17 @@ struct Spiral : Mod2Module {
 		}
 		btnPrev = btn;
 
-		voice.setMode((int) std::round(params[MODE_PARAM].getValue()));
-		voice.setDirection(params[DIR_PARAM].getValue() > 0.5f);
+		core.setMode((int) std::round(params[MODE_PARAM].getValue()));
+		core.setDirection(params[DIR_PARAM].getValue() > 0.5f);
 
 		// FREQ knob spans 0..5 "octaves"; CV adds 1V/Oct on top.
 		const float centerOct = params[FREQ_PARAM].getValue() * 5.f + inputs[CV_INPUT].getVoltage();
-		voice.setParams(centerOct, params[SPEED_PARAM].getValue(), params[WIDTH_PARAM].getValue());
+		core.setParams(centerOct, params[SPEED_PARAM].getValue(), params[WIDTH_PARAM].getValue());
 
-		const float sample = voice.process(args.sampleTime);
+		const float sample = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(sample * 5.f); // -1..1 -> +/-5V (Vpp 10V)
 
-		lights[DIR_LIGHT].setBrightness(voice.directionUp ? 1.f : 0.f);
+		lights[DIR_LIGHT].setBrightness(core.directionUp ? 1.f : 0.f);
 	}
 };
 

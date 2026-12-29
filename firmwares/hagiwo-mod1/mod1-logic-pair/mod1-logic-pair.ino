@@ -64,7 +64,7 @@ HAGIWO MOD1
 #define OUT_B_PIN mod1::PIN_F4          // PWM output for result B side (Timer2 OCR2A)
 
 // Logic core holds the T flip-flop state for FLIP-FLOP mode.
-sc::LogicPairCore logic;
+sc::LogicPairCore core;
 
 void setup() {
   // Set pin modes
@@ -97,7 +97,7 @@ void loop() {
   float valB01 = sumB / 1023.0f;
 
   // Run the shared logic core.
-  sc::LogicPairResult out = logic.step(digitalA, digitalB, valA01, valB01, logicMode);
+  sc::LogicPairResult out = core.step(digitalA, digitalB, valA01, valB01, logicMode);
 
   // Scale 0..1 → 0..255 for PWM registers.
   int outA = (int)(out.outA * 255.0f + 0.5f);

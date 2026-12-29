@@ -93,7 +93,7 @@ enum LightId { ENV_LIGHT, LIGHTS_LEN };
 constexpr float CONTROL_MIN[CONTROLS_LEN] = {0.5f, 0.5f, 1.0f, 3.0f, 2.0f, 0.1f, 0.f};
 constexpr float CONTROL_MAX[CONTROLS_LEN] = {2.0f, 10.0f, 10.0f, 1026.0f, 512.0f, 2.0f, 1.f};
 
-sc::KickCore voice;
+sc::KickCore core;
 wm::SchmittTrigger gateTrigger;
 wm::BooleanTrigger modeTrigger;
 wm::SmoothLight envLight;
@@ -113,7 +113,7 @@ float lights[LIGHTS_LEN];
 // Sample the knobs and the accent and start a new strike (the Rack module's
 // strike(), the firmware's onTrigger()).
 void strike(float accent) {
-	voice.setParams(
+	core.setParams(
 		controls[PITCHMULT_CONTROL],
 		controls[SOFTCLIP_CONTROL],
 		controls[DECAY_CONTROL],
@@ -123,7 +123,7 @@ void strike(float accent) {
 
 	// Accent: IN2 high lowers the level by 50%, like the hardware.
 	const float reduceLevel = accent > 1.f ? 0.5f : 1.f;
-	voice.strike(reduceLevel);
+	core.strike(reduceLevel);
 }
 
 }  // namespace
@@ -134,7 +134,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	voice.reset();
+	core.reset();
 	gateTrigger.reset();
 	modeTrigger.reset();
 	envLight.reset();
@@ -189,7 +189,7 @@ void wm_process(int n) {
 		if (gateTrigger.process(inputs[TRIG_INPUT][s], 0.1f, 1.f)) strike(inputs[ACCENT_INPUT][s]);
 
 		// One sample from the shared core: audio in -1..1, envelope in 0..1.
-		const sc::KickFrame f = voice.process(dt);
+		const sc::KickFrame f = core.process(dt);
 		outputs[AUDIO_OUTPUT][s] = f.audio * 5.f;  // -1..1 -> +/-5 V
 		// LED: the envelope, fully on in bank 2 so the bank is visible.
 		envLight.setBrightnessSmooth(mode ? 1.f : f.env, dt);

@@ -99,7 +99,7 @@ const unsigned long kHoldMs = 600;
 
 // The recorder is 1046 bytes of the ATmega328P's 2048, which is why this sketch
 // keeps everything else to a handful of scalars.
-sc::MemoirCore engine;
+sc::MemoirCore core;
 
 mod1::DebouncedInput buttonDebounce(20, HIGH);
 
@@ -113,21 +113,21 @@ unsigned long lastMicros = 0;
 // blocks for a couple of seconds — upstream warns about this too, and the
 // engine resynchronises rather than fast-forwarding when we come back.
 void store() {
-  const uint8_t* bytes = engine.bytes();
+  const uint8_t* bytes = core.bytes();
   for (uint16_t i = 0; i < sc::MemoirCore::kBytes; i++) {
     EEPROM.update(i, bytes[i]);
   }
 }
 
 void load() {
-  uint8_t* bytes = engine.bytes();
+  uint8_t* bytes = core.bytes();
   bool virgin = true;
   for (uint16_t i = 0; i < sc::MemoirCore::kBytes; i++) {
     bytes[i] = EEPROM.read(i);
     if (bytes[i] != 0xFF) virgin = false;
   }
   // An erased chip decodes as full-scale CV with the gate high; start empty.
-  if (virgin) engine.erase();
+  if (virgin) core.erase();
 }
 
 void setup() {
@@ -169,10 +169,10 @@ void loop() {
   }
   if (buttonDebounce.state() == LOW && !holdFired && (nowMs - pressMs) >= kHoldMs) {
     holdFired = true;
-    engine.triggerRecord();
+    core.triggerRecord();
   }
   if (buttonDebounce.rose() && !holdFired) {
-    engine.triggerPlay();
+    core.triggerPlay();
   }
 
   // Both tracks sum their pot with their jack, as they do on GRAINS: the pot is
@@ -184,16 +184,16 @@ void loop() {
   } else if (gateAdc < kGateLow) {
     gateIn = false;
   }
-  engine.setRate(sc::MemoirCore::rateFromPot(analogRead(mod1::PIN_POT3) / 1023.0f));
+  core.setRate(sc::MemoirCore::rateFromPot(analogRead(mod1::PIN_POT3) / 1023.0f));
 
   const float dt = elapsed * 1.0e-6f;
-  const sc::MemoirFrame f = engine.process(dt, cvAdc / 1023.0f, gateIn);
+  const sc::MemoirFrame f = core.process(dt, cvAdc / 1023.0f, gateIn);
 
-  OCR1B = engine.cvRaw();  // 0..511 straight into the 9-bit PWM register
+  OCR1B = core.cvRaw();  // 0..511 straight into the 9-bit PWM register
   digitalWrite(mod1::PIN_F4, f.gate ? HIGH : LOW);
   analogWrite(mod1::PIN_LED, (int)(f.led * Brightness));
 
   // A finished take gets written out here rather than inside the engine, which
   // knows nothing about EEPROM.
-  if (engine.takeStoreRequest()) store();
+  if (core.takeStoreRequest()) store();
 }

@@ -66,7 +66,7 @@ struct Butterfly : Module {
 	};
 
 	// Lorenz state lives in the shared core (same seed as the firmware).
-	sc::LorenzCore lorenz;
+	sc::LorenzCore core;
 
 	// LED blink state.
 	float blinkPhase = 0.f;
@@ -89,7 +89,7 @@ struct Butterfly : Module {
 	}
 
 	void onReset() override {
-		lorenz.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -97,7 +97,7 @@ struct Butterfly : Module {
 
 		// F1: reset attractor on a rising edge (>1V), like the trigger input.
 		if (resetTrigger.process(inputs[F1_INPUT].getVoltage(), 0.1f, 1.f))
-			lorenz.reset();
+			core.reset();
 
 		// Map pots (0..1, same domain as the firmware's adc/1023) to Lorenz
 		// parameters and the integration step size, via the shared core.
@@ -116,13 +116,13 @@ struct Butterfly : Module {
 		const float dt = simDelta / steps;
 
 		for (int i = 0; i < steps; i++)
-			lorenz.step(lp.sigma, lp.rho, lp.beta, dt);
+			core.step(lp.sigma, lp.rho, lp.beta, dt);
 
 		// Scale to Rack voltages. x/y are naturally bipolar (~±30) -> ±5V.
 		// z is unipolar (~0..50) -> 0..10V. Same source ranges as the firmware.
-		outputs[F2_OUTPUT].setVoltage(clamp(lorenz.x / 30.f * 5.f, -5.f, 5.f));
-		outputs[F3_OUTPUT].setVoltage(clamp(lorenz.y / 30.f * 5.f, -5.f, 5.f));
-		outputs[F4_OUTPUT].setVoltage(clamp(lorenz.z / 50.f * 10.f, 0.f, 10.f));
+		outputs[F2_OUTPUT].setVoltage(clamp(core.x / 30.f * 5.f, -5.f, 5.f));
+		outputs[F3_OUTPUT].setVoltage(clamp(core.y / 30.f * 5.f, -5.f, 5.f));
+		outputs[F4_OUTPUT].setVoltage(clamp(core.z / 50.f * 10.f, 0.f, 10.f));
 
 		// LED blinks at the step rate (firmware: faster step -> faster blink).
 		const float blinkMs = clamp(rescale(fwDt * 1e6f, 50.f, 10000.f, 500.f, 50.f), 50.f, 500.f);

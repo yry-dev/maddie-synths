@@ -55,7 +55,7 @@ struct LogicPair : Module {
 	};
 
 	// Logic state lives in the shared core (same initial state as the firmware).
-	sc::LogicPairCore logic;
+	sc::LogicPairCore core;
 
 	// Schmitt triggers for the two gate inputs.
 	dsp::SchmittTrigger schmittA;
@@ -75,7 +75,7 @@ struct LogicPair : Module {
 	}
 
 	void onReset() override {
-		logic.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -104,7 +104,7 @@ struct LogicPair : Module {
 		const float valB01 = clamp(combinedB / 10.f, 0.f, 1.f);
 
 		// Run the shared logic core.
-		const sc::LogicPairResult out = logic.step(digitalA, digitalB,
+		const sc::LogicPairResult out = core.step(digitalA, digitalB,
 		                                            valA01, valB01, mode);
 
 		// Scale 0..1 → 0..10V (gate modes snap to 0 or 10V; MAX/MIN is analogue).

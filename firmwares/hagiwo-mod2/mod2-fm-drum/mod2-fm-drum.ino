@@ -96,7 +96,7 @@ volatile float phase = 0.0f;      // fractional table index
 uint16_t finalTable[TABLE_SIZE];  // clipped & tapered copy streamed by PWM
 
 // Shared FM synthesis core: fills finalTable on each strike (one sample/tick).
-sc::FmDrumCore fmVoice;
+sc::FmDrumCore core;
 
 /**********************  PWM slice numbers (set in setup)  *******************/
 uint sliceAudio;  // GPIO1 – PWM channel B → audio
@@ -155,11 +155,11 @@ void on_pwm_wrap() {
 // The returned audio already includes the FM tone, ratio/index/amplitude
 // envelopes, tanh soft-clip and anti-click fades, with the accent applied.
 void fillFinalTable() {
-  fmVoice.setParams(f0, opRatio, modIndex, decayRate, ratioEnv, indexEnv,
+  core.setParams(f0, opRatio, modIndex, decayRate, ratioEnv, indexEnv,
                     accentState ? 0.5f : 1.0f);  // −6 dB accent when HIGH
-  fmVoice.strike();
+  core.strike();
   for (int i = 0; i < TABLE_SIZE; ++i) {
-    const sc::FmDrumFrame f = fmVoice.process(DT, NOTE_LEN);
+    const sc::FmDrumFrame f = core.process(DT, NOTE_LEN);
     finalTable[i] = (uint16_t)((f.audio + 1.0f) * (FULL_SCALE / 2.0f));  // −1..+1 → 0..1023
   }
 }

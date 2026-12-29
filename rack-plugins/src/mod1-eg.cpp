@@ -53,7 +53,7 @@ struct Eg : Module {
 	};
 
 	// Envelope state lives in the shared core (same algorithm as the firmware).
-	sc::EgCore eg;
+	sc::EgCore core;
 
 	dsp::SchmittTrigger inTrig;
 	dsp::BooleanTrigger btnTrig;
@@ -72,7 +72,7 @@ struct Eg : Module {
 	}
 
 	void onReset() override {
-		eg.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -87,15 +87,15 @@ struct Eg : Module {
 		const bool gate   = inTrig.process(inputs[F1_INPUT].getVoltage(), 0.1f, 1.f);
 		const bool button = btnTrig.process(params[TRIG_PARAM].getValue() > 0.5f);
 		if (gate || button)
-			eg.trigger();
+			core.trigger();
 
 		// Advance the envelope by one sample.
-		const float env = eg.process(args.sampleTime, ep);
+		const float env = core.process(args.sampleTime, ep);
 
 		// Scale to Rack voltages. EG: 0..1 -> 0..10 V. Inv EG: mirrored.
 		outputs[F4_OUTPUT].setVoltage(env * 10.f);
 		outputs[F3_OUTPUT].setVoltage((1.f - env) * 10.f);
-		outputs[F2_OUTPUT].setVoltage(eg.eoc ? 10.f : 0.f);
+		outputs[F2_OUTPUT].setVoltage(core.eoc ? 10.f : 0.f);
 
 		// LED brightness tracks the envelope level.
 		lights[ENV_LIGHT].setBrightness(env);

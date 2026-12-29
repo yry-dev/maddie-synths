@@ -95,7 +95,7 @@ uint sliceLed;    // PWM slice for LED brightness
 // ~4 s int16 arena = 2 x max chunk (reversed reads reach ~2x the chunk time
 // behind the write head). ~293 KB at ~36.6 kHz (RP2350 has 520 KB).
 static int16_t reverseArena[(uint32_t)(2.0f * sc::kReverseMaxChunkSec * mod2::AUDIO_FS) + 16];
-sc::ReverseDelayCore reverseDelay;
+sc::ReverseDelayCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-delay). */
@@ -136,13 +136,13 @@ void __isr onPwmWrap()
   isrLastIn1 = in1;
 
   /* --- reverse delay -------------------------------------------------- */
-  reverseDelay.chunkSec = g_chunkSec;
-  reverseDelay.feedback = g_feedback;
-  reverseDelay.wet      = g_wet;
-  reverseDelay.swell    = g_swell;
-  reverseDelay.mode     = g_mode;
-  reverseDelay.flip     = digitalRead(mod2::IN2_PIN) == HIGH;  // forward pocket
-  float out = reverseDelay.process(in, 1.0f / mod2::AUDIO_FS);
+  core.chunkSec = g_chunkSec;
+  core.feedback = g_feedback;
+  core.wet      = g_wet;
+  core.swell    = g_swell;
+  core.mode     = g_mode;
+  core.flip     = digitalRead(mod2::IN2_PIN) == HIGH;  // forward pocket
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -152,7 +152,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(reverseDelay.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -192,7 +192,7 @@ void setup()
     g_mode = s.mode < sc::REVDLY_MODE_COUNT ? s.mode : sc::REVDLY_REVERSE;
   }
 
-  reverseDelay.init(reverseArena, sizeof(reverseArena) / sizeof(reverseArena[0]));
+  core.init(reverseArena, sizeof(reverseArena) / sizeof(reverseArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

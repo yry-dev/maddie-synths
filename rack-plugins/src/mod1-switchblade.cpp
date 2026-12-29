@@ -80,7 +80,7 @@ struct Switchblade : Module {
 		LIGHTS_LEN
 	};
 
-	sc::SwitchbladeCore voice;
+	sc::SwitchbladeCore core;
 
 	Switchblade() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -100,12 +100,12 @@ struct Switchblade : Module {
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
 		// Latch stands in for the firmware's button-toggled MAN mode.
-		voice.manualMode = params[MANUAL_PARAM].getValue() > 0.5f;
+		core.manualMode = params[MANUAL_PARAM].getValue() > 0.5f;
 
 		const sc::SwitchbladeParams p = sc::switchbladeMapParams(
 			params[LEVEL_PARAM].getValue(),
@@ -120,12 +120,12 @@ struct Switchblade : Module {
 
 		// The engine ticks itself at its own 256 Hz control rate and holds
 		// between ticks, so it is safe (and correct) to call it every sample.
-		voice.process(args.sampleTime, inA, inB, p);
+		core.process(args.sampleTime, inA, inB, p);
 
-		outputs[F3_OUTPUT].setVoltage(voice.out() * 10.f);
-		outputs[F4_OUTPUT].setVoltage(voice.inverted() * 10.f);
+		outputs[F3_OUTPUT].setVoltage(core.out() * 10.f);
+		outputs[F4_OUTPUT].setVoltage(core.inverted() * 10.f);
 
-		lights[OUT_LIGHT].setBrightness(voice.out());
+		lights[OUT_LIGHT].setBrightness(core.out());
 	}
 };
 

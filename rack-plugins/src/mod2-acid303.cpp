@@ -62,7 +62,7 @@ struct Acid303 : Mod2Module {
 		LIGHTS_LEN
 	};
 
-	sc::Acid303Core voice;
+	sc::Acid303Core core;
 	dsp::SchmittTrigger clockTrigger;
 
 	// Single-button gesture decoder, shared with the firmware.
@@ -83,51 +83,51 @@ struct Acid303 : Mod2Module {
 
 	json_t* dataToJson() override {
 		json_t* root = json_object();
-		json_object_set_new(root, "scaleMode", json_integer(voice.scaleMode));
-		json_object_set_new(root, "waveMode", json_integer(voice.waveMode));
+		json_object_set_new(root, "scaleMode", json_integer(core.scaleMode));
+		json_object_set_new(root, "waveMode", json_integer(core.waveMode));
 		mod2WritePanelStyle(root, panelStyle);
 		return root;
 	}
 	void dataFromJson(json_t* root) override {
 		if (json_t* s = json_object_get(root, "scaleMode"))
-			voice.scaleMode = json_integer_value(s);
+			core.scaleMode = json_integer_value(s);
 		if (json_t* w = json_object_get(root, "waveMode"))
-			voice.waveMode = json_integer_value(w);
+			core.waveMode = json_integer_value(w);
 		mod2ReadPanelStyle(root, panelStyle);
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
 		// Short press = next scale, double click = next waveform, long hold =
 		// regenerate (sc::Acid303Button, the firmware's handleButton).
-		button.update(args.sampleTime, params[BUTTON_PARAM].getValue() > 0.5f, voice);
+		button.update(args.sampleTime, params[BUTTON_PARAM].getValue() > 0.5f, core);
 
 		// Controls
-		voice.setTuring(params[TURING_PARAM].getValue());
-		voice.decay01 = params[DECAY_PARAM].getValue();
+		core.setTuring(params[TURING_PARAM].getValue());
+		core.decay01 = params[DECAY_PARAM].getValue();
 
 		// Transpose: POT3 maps 0..1 -> -12..+12 semitones, plus CV as 1V/Oct.
 		int potSemis = (int)std::round(rescale(params[TRANSPOSE_PARAM].getValue(), 0.f, 1.f, -12.f, 12.f));
 		int cvSemis = (int)std::round(inputs[CV_INPUT].getVoltage() * 12.f);
-		voice.setTranspose(clamp(potSemis + cvSemis, -48, 48));
+		core.setTranspose(clamp(potSemis + cvSemis, -48, 48));
 
-		voice.accentHold = inputs[ACCENT_INPUT].getVoltage() > 1.f;
+		core.accentHold = inputs[ACCENT_INPUT].getVoltage() > 1.f;
 
 		// Free-run when no clock is patched; internal tempo from the TRANSPOSE
 		// knob (60..220 ms), matching the firmware's no-clock demo mode.
-		voice.freeRun = !inputs[CLOCK_INPUT].isConnected();
-		voice.internalInterval = rescale(params[TRANSPOSE_PARAM].getValue(), 0.f, 1.f, 0.060f, 0.220f);
+		core.freeRun = !inputs[CLOCK_INPUT].isConnected();
+		core.internalInterval = rescale(params[TRANSPOSE_PARAM].getValue(), 0.f, 1.f, 0.060f, 0.220f);
 
 		// External clock edge advances the sequence.
 		if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f))
-			voice.clock();
+			core.clock();
 
-		float out = voice.process(args.sampleTime);
+		float out = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(out * 5.f);  // -1..1 -> ±5 V
-		lights[STEP_LIGHT].setBrightnessSmooth(voice.lightLevel(), args.sampleTime);
+		lights[STEP_LIGHT].setBrightnessSmooth(core.lightLevel(), args.sampleTime);
 	}
 };
 

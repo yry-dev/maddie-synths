@@ -91,7 +91,7 @@ uint sliceLed;    // PWM slice for LED brightness
 /* -------------------- shared DSP core --------------------------------- */
 // 366 KB int16 arena in SRAM = 5.0 s at ~36.6 kHz (RP2350 has 520 KB).
 static int16_t delayArena[(uint32_t)(MAX_DELAY_SEC * mod2::AUDIO_FS)];
-sc::DelayFxCore delayFx;
+sc::DelayFxCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-bitcrusher). */
@@ -128,12 +128,12 @@ void __isr onPwmWrap()
   isrLastIn1 = in1;
 
   /* --- delay ---------------------------------------------------------- */
-  delayFx.timeSec  = g_timeSec;
-  delayFx.feedback = g_feedback;
-  delayFx.wet      = g_wet;
-  delayFx.mode     = g_mode;
-  delayFx.hold     = digitalRead(mod2::IN2_PIN) == HIGH;  // infinite-repeat gate
-  float out = delayFx.process(in, 1.0f / mod2::AUDIO_FS);
+  core.timeSec  = g_timeSec;
+  core.feedback = g_feedback;
+  core.wet      = g_wet;
+  core.mode     = g_mode;
+  core.hold     = digitalRead(mod2::IN2_PIN) == HIGH;  // infinite-repeat gate
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -177,7 +177,7 @@ void setup()
     g_mode = s.mode < sc::DELAYFX_MODE_COUNT ? s.mode : sc::DELAYFX_CLEAN;
   }
 
-  delayFx.init(delayArena, sizeof(delayArena) / sizeof(delayArena[0]));
+  core.init(delayArena, sizeof(delayArena) / sizeof(delayArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

@@ -88,7 +88,7 @@ uint sliceLed;    // PWM slice for LED brightness
 // ~0.84 s int16 tank arena in SRAM (~61 KB at 36.6 kHz — well under the
 // 200 KB budget; see ReverbCore.h for the memory rationale).
 static int16_t reverbArena[sc::reverbArenaSamples(mod2::AUDIO_FS)];
-sc::ReverbCore reverb;
+sc::ReverbCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes (already mapped to engine units), ISR reads
@@ -111,14 +111,14 @@ void __isr onPwmWrap()
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
 
   /* --- reverb --------------------------------------------------------- */
-  reverb.sizeScale = g_sizeScale;
-  reverb.decayGain = g_decayGain;
-  reverb.damping   = g_damping;
-  reverb.wet       = g_wet;
-  reverb.mode      = g_mode;
+  core.sizeScale = g_sizeScale;
+  core.decayGain = g_decayGain;
+  core.damping   = g_damping;
+  core.wet       = g_wet;
+  core.mode      = g_mode;
   // FREEZE = button latch OR IN2 gate held HIGH.
-  reverb.freeze    = g_freeze || (digitalRead(mod2::IN2_PIN) == HIGH);
-  float out = reverb.process(in, 1.0f / mod2::AUDIO_FS);
+  core.freeze    = g_freeze || (digitalRead(mod2::IN2_PIN) == HIGH);
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -136,7 +136,7 @@ void __isr onPwmWrap()
     ledPhase += rate / mod2::AUDIO_FS;
     if (ledPhase >= 1.0f) ledPhase -= 1.0f;
     const float pulse = 0.5f + 0.5f * sc::reverbLfo(ledPhase);
-    const float lvl = reverb.ledLevel() * pulse;
+    const float lvl = core.ledLevel() * pulse;
     pwm_set_chan_level(sliceLed, PWM_CHAN_B, (uint16_t)(lvl * mod2::PWM_FS));
   }
 
@@ -178,7 +178,7 @@ void setup()
     g_mode = s.mode < sc::REVERB_MODE_COUNT ? s.mode : sc::REVERB_HALL;
   }
 
-  reverb.init(reverbArena, sizeof(reverbArena) / sizeof(reverbArena[0]));
+  core.init(reverbArena, sizeof(reverbArena) / sizeof(reverbArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

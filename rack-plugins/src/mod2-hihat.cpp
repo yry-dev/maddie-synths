@@ -55,7 +55,7 @@ struct Hihat : Mod2Module {
 		LIGHTS_LEN
 	};
 
-	sc::HihatCore voice;
+	sc::HihatCore core;
 	float accentGain = 1.f; // captured at trigger time (1.0 or 0.5)
 
 	dsp::SchmittTrigger gateTrigger;
@@ -95,11 +95,11 @@ struct Hihat : Mod2Module {
 		// Accent: IN2 high lowers volume by 6 dB (captured at the strike).
 		accentGain = (accentTrigger.isHigh() || inputs[ACCENT_INPUT].getVoltage() > 1.f) ? 0.5f : 1.f;
 
-		voice.strike(decayBase, decayCurve, fc, mode, sampleRate);
+		core.strike(decayBase, decayCurve, fc, mode, sampleRate);
 	}
 
 	void onReset() override {
-		voice.reset();
+		core.reset();
 		accentGain = 1.f;
 	}
 
@@ -130,7 +130,7 @@ struct Hihat : Mod2Module {
 			strike(args.sampleRate);
 
 		// One sample from the shared core: audio in -1..1, envelope in 0..1.
-		const sc::HihatFrame f = voice.process(args.sampleTime);
+		const sc::HihatFrame f = core.process(args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(f.audio * accentGain * 5.f); // -1..1 -> +/-5V
 		lights[ENV_LIGHT].setBrightnessSmooth(f.env, args.sampleTime);
 	}

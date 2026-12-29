@@ -89,7 +89,7 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::FreqShifterCore shifter;
+sc::FreqShifterCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-ringmod). */
@@ -110,13 +110,13 @@ void __isr onPwmWrap()
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
 
   /* --- frequency shift ------------------------------------------------ */
-  shifter.shiftHz  = g_shiftHz;
-  shifter.feedback = g_feedback;
-  shifter.sideband = g_sideband;
-  shifter.wet      = g_wet;
-  shifter.range    = g_range;
-  shifter.flip     = digitalRead(mod2::IN1_PIN) == HIGH;  // direction flip gate
-  float out = shifter.process(in, 1.0f / mod2::AUDIO_FS);
+  core.shiftHz  = g_shiftHz;
+  core.feedback = g_feedback;
+  core.sideband = g_sideband;
+  core.wet      = g_wet;
+  core.range    = g_range;
+  core.flip     = digitalRead(mod2::IN1_PIN) == HIGH;  // direction flip gate
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   /* --- IN2: bypass gate (HIGH = pass the dry input) ------------------- */
   if (digitalRead(mod2::IN2_PIN) == HIGH)
@@ -130,7 +130,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(shifter.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -171,7 +171,7 @@ void setup()
     g_range = s.range < sc::FREQSHIFT_RANGE_COUNT ? s.range : sc::FREQSHIFT_1000;
   }
 
-  shifter.reset();
+  core.reset();
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */
   sliceLed = mod2::initPwmOutput10bit(mod2::LED_PIN);

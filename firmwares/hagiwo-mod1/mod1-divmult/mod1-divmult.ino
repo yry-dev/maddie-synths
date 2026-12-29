@@ -149,7 +149,7 @@ const uint8_t kLedA    = 255;
 const uint8_t kLedB    = 96;
 const uint8_t kLedThru = 20;
 
-sc::DivMultCore engine;
+sc::DivMultCore core;
 mod1::EdgeInput clockEdge(LOW);
 mod1::DebouncedInput resetButton(20, HIGH);
 
@@ -167,7 +167,7 @@ void setup() {
   digitalWrite(pinOutB,    LOW);
   digitalWrite(pinOutThru, LOW);
 
-  engine.reset();
+  core.reset();
   lastMicros = micros();
 }
 
@@ -180,21 +180,21 @@ void loop() {
 
   // Button resets every track, which is what upstream's reset input did.
   resetButton.update((uint8_t)digitalRead(pinButton), millis());
-  if (resetButton.fell()) engine.reset();
+  if (resetButton.fell()) core.reset();
 
   // Ratios and pulse width. The core applies the selector hysteresis and
   // debounces a ratio change itself.
-  engine.setRatioPot(0, analogRead(pinRatioA) / 1023.0f);
-  engine.setRatioPot(1, analogRead(pinRatioB) / 1023.0f);
-  engine.setOption(2, sc::kDivMultUnity);  // F4 is always the x1 thru
-  engine.setPulseWidth(analogRead(pinWidth) / 1023.0f);
+  core.setRatioPot(0, analogRead(pinRatioA) / 1023.0f);
+  core.setRatioPot(1, analogRead(pinRatioB) / 1023.0f);
+  core.setOption(2, sc::kDivMultUnity);  // F4 is always the x1 thru
+  core.setPulseWidth(analogRead(pinWidth) / 1023.0f);
 
   clockEdge.update((uint8_t)digitalRead(pinClockIn));
-  engine.step(dt, clockEdge.rose());
+  core.step(dt, clockEdge.rose());
 
-  const bool a    = engine.out(0);
-  const bool b    = engine.out(1);
-  const bool thru = engine.out(2);
+  const bool a    = core.out(0);
+  const bool b    = core.out(1);
+  const bool thru = core.out(2);
 
   digitalWrite(pinOutA,    a    ? HIGH : LOW);
   digitalWrite(pinOutB,    b    ? HIGH : LOW);

@@ -90,7 +90,7 @@ uint sliceLed;    // PWM slice for LED brightness
 // 5 delay segments, each a full period at the lowest pitch (~7.3 KB total).
 static int16_t resonatorArena[(uint32_t)sc::kResonatorStrings *
                               ((uint32_t)(mod2::AUDIO_FS / 50.0f) + 8)];
-sc::ResonatorCore resonator;
+sc::ResonatorCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-bitcrusher). */
@@ -117,19 +117,19 @@ void __isr onPwmWrap()
   /* --- IN1: strike trigger (sample-accurate edge detect) -------------- */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
   if ((in1 && !isrLastIn1) || g_strike) {
-    resonator.strike();
+    core.strike();
     g_strike = false;
   }
   isrLastIn1 = in1;
 
   /* --- resonate ------------------------------------------------------- */
-  resonator.pitchHz   = g_pitchHz;
-  resonator.structure = g_struct;
-  resonator.damping   = g_damping;
-  resonator.mode      = g_mode;
-  resonator.wet       = g_wet;
-  resonator.dampGate  = digitalRead(mod2::IN2_PIN) == HIGH;
-  float out = resonator.process(in, 1.0f / mod2::AUDIO_FS);
+  core.pitchHz   = g_pitchHz;
+  core.structure = g_struct;
+  core.damping   = g_damping;
+  core.mode      = g_mode;
+  core.wet       = g_wet;
+  core.dampGate  = digitalRead(mod2::IN2_PIN) == HIGH;
+  float out = core.process(in, 1.0f / mod2::AUDIO_FS);
 
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
@@ -139,7 +139,7 @@ void __isr onPwmWrap()
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
-                                : (uint16_t)(resonator.ledLevel() * mod2::PWM_FS));
+                                : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
   pwm_clear_irq(sliceIRQ);
 }
@@ -180,7 +180,7 @@ void setup()
     g_mode = s.mode < sc::RESONATOR_MODE_COUNT ? s.mode : sc::RESONATOR_MODAL;
   }
 
-  resonator.init(resonatorArena,
+  core.init(resonatorArena,
                  sizeof(resonatorArena) / sizeof(resonatorArena[0]));
 
   /* --- LED PWM + audio PWM + ~36.6 kHz wrap-IRQ (shared setup) ------- */

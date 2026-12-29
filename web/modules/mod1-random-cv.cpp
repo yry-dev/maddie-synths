@@ -62,7 +62,7 @@ enum InputId { CLOCK_INPUT, RESEED_INPUT, INPUTS_LEN };
 enum OutputId { CV_OUTPUT, GATE_OUTPUT, OUTPUTS_LEN };
 enum LightId { CV_LIGHT, LIGHTS_LEN };
 
-sc::RandomCvCore voice;
+sc::RandomCvCore core;
 wm::SchmittTrigger clockTrig;
 wm::SchmittTrigger reseedInputTrig;
 wm::BooleanTrigger reseedParamTrig;
@@ -87,7 +87,7 @@ void wm_init(float sampleRate) {
 }
 
 void wm_reset() {
-	voice.seed(0xDEADBEEFu);
+	core.seed(0xDEADBEEFu);
 	clockTrig.reset();
 	reseedInputTrig.reset();
 	reseedParamTrig.reset();
@@ -135,13 +135,13 @@ void wm_process(int n) {
 	float cv = 0.f;
 	for (int s = 0; s < n; s++) {
 		// Reseed: rising edge on F2 or a press of the button.
-		if (reseedInputTrig.process(inputs[RESEED_INPUT][s], 0.1f, 1.f)) voice.randomize();
-		if (buttonReseed) voice.randomize();
+		if (reseedInputTrig.process(inputs[RESEED_INPUT][s], 0.1f, 1.f)) core.randomize();
+		if (buttonReseed) core.randomize();
 		buttonReseed = false;
 
 		// Clock: advance the sequencer on a rising edge.
 		const bool clockRose = clockTrig.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f);
-		const sc::RandomCvFrame frame = voice.step(clockRose, p);
+		const sc::RandomCvFrame frame = core.step(clockRose, p);
 
 		// Gate: a 2 ms pulse on steps that fire.
 		if (clockRose && frame.gate) gatePulse.trigger(2e-3f);
