@@ -130,6 +130,9 @@ extern Model* modelRabidClk;
 // #error (library bodies are compiled once, in src/mi-libs.cpp).
 extern Model* modelTinyTides;
 extern Model* modelTinyBraids;
+// mod2 effects: maddie synths originals (no upstream firmware), reviewed and
+// moved out of the WIP list below.
+extern Model* modelTremolo;
 // WIP: Claude-generated maddie synths originals, excluded from the build.
 // See the matching WIP block in plugin.cpp for how to re-enable one.
 // extern Model* modelBitcrusher;
@@ -142,7 +145,6 @@ extern Model* modelTinyBraids;
 // extern Model* modelPhaser;
 // extern Model* modelRingMod;
 // mod2 FX batch (WIP: all Claude-generated originals)
-// extern Model* modelTremolo;
 // extern Model* modelWavefolder;
 // extern Model* modelFilter;
 // extern Model* modelDynamics;

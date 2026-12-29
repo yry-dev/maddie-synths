@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <TremoloCore.h>  // Shared tremolo DSP (also used by mod2-tremolo firmware)
 
 /*
 	Tremolo — LFO-driven VCA (amplitude modulation), clock-syncable.
 
-	Port of firmwares/mod2-tremolo/mod2-tremolo.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-tremolo/mod2-tremolo.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Tremolo firmware:
@@ -29,7 +26,7 @@
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-tremolo/mod2-tremolo.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-tremolo/mod2-tremolo.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

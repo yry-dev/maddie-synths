@@ -384,6 +384,16 @@
         "Drum",
         "Physical modeling"
       ]
+    },
+    {
+      "slug": "mod2-tremolo",
+      "name": "Tremolo",
+      "description": "LFO-driven VCA amplitude modulation with sine/triangle/square/ramp shapes, clock sync and phase reset. Port of the mod2-tremolo firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Voltage-controlled amplifier"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -479,16 +489,6 @@
       "tags": [
         "Effect",
         "Ring modulator"
-      ]
-    },
-    {
-      "slug": "mod2-tremolo",
-      "name": "Tremolo",
-      "description": "LFO-driven VCA amplitude modulation with sine/triangle/square/ramp shapes, clock sync and phase reset. Port of the mod2-tremolo firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Voltage-controlled amplifier"
       ]
     },
     {

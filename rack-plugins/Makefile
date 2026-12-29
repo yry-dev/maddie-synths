@@ -76,7 +76,6 @@ WIP_SOURCES := \
 	src/mod2-spectral-freeze.cpp \
 	src/mod2-stutter.cpp \
 	src/mod2-tape-echo.cpp \
-	src/mod2-tremolo.cpp \
 	src/mod2-wavefolder.cpp
 
 # Add .cpp files to the build (minus the WIP modules above)

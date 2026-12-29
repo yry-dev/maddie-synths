@@ -13171,3 +13171,130 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-braids'))('mod2-braids behav
     expect(Math.abs(hz - NOTE_44_HZ)).toBeLessThan(1.5)
   })
 })
+
+// ---- MOD2 effects -----------------------------------------------------------
+//
+// An effect reads audio on the CV jack. The bench's audio source feeds it: a
+// steady sine here, so that a change in level comes only from the effect.
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-tremolo'))('mod2-tremolo behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-tremolo')
+  const [RATE, DEPTH, MIX, SHAPE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const steady = ['audio', { wave: 2, pitch: 440, level: 5, mode: 0 }]
+
+  async function tremolo({ rate = 0.5, depth = 0.5, mix = 1, presses = 0, clock = false, bpm = 120 } = {}) {
+    const { engine } = await load(desc)
+    engine.setBpm(bpm)
+    engine.setControl(RATE, rate)
+    engine.setControl(DEPTH, depth)
+    engine.setControl(MIX, mix)
+    engine.setSource(CV, ...steady)
+    if (clock) engine.setSource(IN1, 'clock')
+    // Each press cycles the shape: Sine, Triangle, Square, Ramp. The button's
+    // trigger must see the button up for one block before the first press.
+    engine.process()
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(SHAPE, 1)
+      engine.process()
+      engine.setControl(SHAPE, 0)
+      engine.process()
+    }
+    return engine
+  }
+
+  // LFO cycles per second, from the LED after each block.
+  function ledHz(engine, seconds) {
+    const led = renderBlocks(engine, seconds).lights.map((l) => l[0])
+    return risingEdges(led, 0.5).length / seconds
+  }
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  it('passes the input with no change at depth 0', async () => {
+    const engine = await tremolo({ depth: 0 })
+    // The depth smoother starts at the core's default, so let it settle.
+    renderJacks(engine, 1)
+    const r = renderJacks(engine, 1)
+    expect(span(r.ins[CV])).toBeGreaterThan(9.9)
+    expect(worstDiff(r.outs[0], r.ins[CV])).toBeLessThan(1e-3)
+  })
+
+  it('passes the input with no change at mix 0, at full depth', async () => {
+    const engine = await tremolo({ depth: 1, mix: 0 })
+    renderJacks(engine, 1)
+    const r = renderJacks(engine, 1)
+    expect(span(r.ins[CV])).toBeGreaterThan(9.9)
+    expect(worstDiff(r.outs[0], r.ins[CV])).toBeLessThan(1e-3)
+  })
+
+  it('chops the input to silence for half of each cycle with the square shape at full depth', async () => {
+    const engine = await tremolo({ depth: 1, presses: 2 })
+    render(engine, 1)
+    const out = render(engine, 4)
+    // The peak of each 10 ms window: 440 Hz has more than four cycles in it.
+    const win = 480
+    const peaks = []
+    for (let i = 0; i + win <= out.length; i += win) peaks.push(Math.max(...out.subarray(i, i + win).map(Math.abs)))
+    const quiet = peaks.filter((p) => p < 0.25).length / peaks.length
+    const loud = peaks.filter((p) => p > 4.5).length / peaks.length
+    expect(quiet).toBeGreaterThan(0.35)
+    expect(loud).toBeGreaterThan(0.35)
+  })
+
+  it('runs free at the rate of the knob: 0.1 Hz times 300 to the power of the knob', async () => {
+    const engine = await tremolo({ rate: 1 })
+    render(engine, 1)
+    expect(Math.abs(ledHz(engine, 4) - 30)).toBeLessThan(1)
+  })
+
+  it('runs free at 1.73 Hz with the knob at the middle', async () => {
+    const engine = await tremolo({ rate: 0.5 })
+    render(engine, 1)
+    // 0.1 * 300 ** 0.5 = 1.732 Hz: 34 or 35 cycles in 20 s.
+    expect(Math.abs(ledHz(engine, 20) - 1.732)).toBeLessThan(0.06)
+  })
+
+  it('keeps the clock when the tempo falls to a third', async () => {
+    const engine = await tremolo({ rate: 0.5, clock: true })
+    render(engine, 2)
+    // The next tick comes after three old periods, inside the limit of four.
+    engine.setBpm(40)
+    render(engine, 4)
+    // 40 BPM is a 0.667 Hz clock at 1x; the knob rate would be 1.73 Hz.
+    expect(Math.abs(ledHz(engine, 12) - 0.667)).toBeLessThan(0.1)
+  })
+
+  it('follows a clock on IN1: the knob picks a ratio of the clock rate', async () => {
+    // 120 BPM is a 2 Hz clock. The top of the knob is 4x, the middle is 1x.
+    const fast = await tremolo({ rate: 1, clock: true })
+    render(fast, 2)
+    expect(Math.abs(ledHz(fast, 4) - 8)).toBeLessThan(0.5)
+    const even = await tremolo({ rate: 0.5, clock: true })
+    render(even, 2)
+    expect(Math.abs(ledHz(even, 4) - 2)).toBeLessThan(0.5)
+  })
+
+  it('goes back to the knob rate when the clock stops', async () => {
+    const engine = await tremolo({ rate: 1, clock: true })
+    render(engine, 2)
+    engine.setSource(IN1, 'off')
+    // The clock is lost after four periods (2 s at 120 BPM).
+    render(engine, 3)
+    expect(Math.abs(ledHz(engine, 4) - 30)).toBeLessThan(1)
+  })
+
+  it('restarts the LFO at its peak on an IN2 trigger', async () => {
+    const engine = await tremolo({ rate: 0, depth: 1 })
+    engine.setSource(IN2, 'trigger')
+    // 0.1 Hz: after 4 s the cosine LFO is near its trough.
+    render(engine, 4)
+    expect(engine.lights()[0]).toBeLessThan(0.5)
+    engine.fire(IN2)
+    render(engine, 0.1)
+    expect(engine.lights()[0]).toBeGreaterThan(0.95)
+  })
+})
