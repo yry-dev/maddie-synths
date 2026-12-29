@@ -3,8 +3,9 @@
 // Boolean-logic pair voice — the shared core of the LogicPair module.
 //
 // Used by:
-//   - firmwares/mod1-logic-pair/mod1-logic-pair.ino  (one step per loop)
-//   - rack-plugins/src/LogicPair.cpp                       (per-sample at audio rate)
+//   - firmwares/hagiwo-mod1/mod1-logic-pair/mod1-logic-pair.ino  (one step per loop)
+//   - rack-plugins/src/mod1-logic-pair.cpp                       (per-sample at audio rate)
+//   - web/modules/mod1-logic-pair.cpp                            (per sample)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //
@@ -49,19 +50,24 @@ struct LogicPairResult {
 };
 
 // Logic pair state. Only the FLIP-FLOP mode has persistent state; the other
-// five modes are purely combinational. reset() restores power-on values
-// (matches the firmware's global-variable initialisation: all false).
+// five modes are purely combinational. reset() restores power-on values.
+// The edge memory (lastA, lastB) follows the inputs in every mode, and the
+// first step after construction or reset takes the input levels as that
+// memory. So an input that is already high at start-up, at a reset or at a
+// switch into FLIP-FLOP mode does not count as a rising edge.
 struct LogicPairCore {
     bool flipA = false;  // T flip-flop latch for channel A
     bool flipB = false;  // T flip-flop latch for channel B
     bool lastA = false;  // previous gate state for A (rising-edge detection)
     bool lastB = false;  // previous gate state for B
+    bool primed = false; // false until the first step after reset
 
     void reset() {
         flipA = false;
         flipB = false;
         lastA = false;
         lastB = false;
+        primed = false;
     }
 
     // Compute one logic step. gateA/gateB are the digital (thresholded) gate
@@ -72,6 +78,11 @@ struct LogicPairCore {
     inline LogicPairResult step(bool gateA, bool gateB,
                                 float valA01, float valB01,
                                 uint8_t mode) {
+        if (!primed) {
+            lastA = gateA;
+            lastB = gateB;
+            primed = true;
+        }
         LogicPairResult r = {0.f, 0.f};
         switch (mode) {
             case LOGIC_AND_NAND:
@@ -113,12 +124,12 @@ struct LogicPairCore {
             case LOGIC_FLIPFLOP:
                 if (gateA && !lastA) flipA = !flipA;
                 if (gateB && !lastB) flipB = !flipB;
-                lastA = gateA;
-                lastB = gateB;
                 r.outA = flipA ? 1.f : 0.f;
                 r.outB = flipB ? 1.f : 0.f;
                 break;
         }
+        lastA = gateA;
+        lastB = gateB;
         return r;
     }
 };

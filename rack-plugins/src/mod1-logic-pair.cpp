@@ -12,7 +12,9 @@
 		2  XOR / XNOR
 		3  COMPARE   (A>B gate on F3, B>A gate on F4)
 		4  MAX / MIN (analogue passthrough of larger/smaller input, 0..10V)
-		5  FLIP-FLOP (T-type, toggled on rising edge per channel)
+		5  FLIP-FLOP (T-type, toggled on rising edge per channel; an input
+		             that is already high at start-up, at a reset or at a
+		             switch into this mode is not a rising edge)
 
 	This mirrors the Mod1 hardware: 3 pots, 1 PWM LED, and 4 flexible jacks.
 		MODE   -> selects one of 6 logic operations
