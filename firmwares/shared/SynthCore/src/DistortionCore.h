@@ -122,6 +122,8 @@ struct DistortionCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    in = audioIn(in);  // a NaN would stay in the filter states (sc_math.h)
+
     if (drive != lastDrive || mode != lastMode) {
       lastDrive = drive;
       lastMode = mode;

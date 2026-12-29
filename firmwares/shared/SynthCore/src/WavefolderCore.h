@@ -213,6 +213,8 @@ struct WavefolderCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    in = audioIn(in);  // a NaN would stay in the filter states (sc_math.h)
+
     // --- one-pole parameter smoothing (no zipper) ----------------------------
     const float pc = onePoleCoef(30.0f, dt);
     foldGainS += (foldGain - foldGainS) * pc;
