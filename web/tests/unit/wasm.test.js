@@ -9437,3 +9437,438 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-crackle'))('mod2-crackle beh
     }
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-droplets'))('mod2-droplets behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-droplets')
+  const [CHORD, RANGE, ROOT, OCT_BUTTON] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const TRANSPOSE = 0
+
+  // sc::DropletsCore's constants (DropletsCore.h), in 32-bit floats.
+  const REF_FS = 16384
+  const ATTACK_RATE = f(1 / f(31 / REF_FS))
+  const RELEASE_SEC = [16, 32, 64, 128, 255].map((n) => f((127 * n) / REF_FS))
+  const C0_HZ = f(32.7)
+  const MAX_OCT = f(f(1535 * 5) / 1023)
+  const CORE_SEED = 0x5eed1e77
+  const LONG_PRESS = f(0.5)
+
+  // kDropletChords: rows 0-11 full range, rows 12-23 the same chords
+  // shortened, copied from DropletsCore.h.
+  const CHORDS = [
+    [0, 0, 0, 4, 7, 12, 16, 19, 24, 28, 31, 36, 40, 43, 48],
+    [0, 0, 0, 3, 7, 12, 15, 19, 24, 27, 31, 36, 39, 43, 48],
+    [0, 0, 0, 4, 7, 11, 12, 16, 19, 23, 24, 28, 31, 35, 36],
+    [0, 0, 0, 3, 7, 10, 12, 15, 19, 22, 24, 27, 31, 34, 36],
+    [0, 0, 0, 4, 7, 10, 12, 3, 19, 22, 24, 3, 31, 34, 36],
+    [0, 0, 0, 3, 6, 9, 12, 3, 18, 21, 24, 3, 30, 9, 36],
+    [0, 0, 0, 4, 8, 12, 4, 20, 24, 4, 32, 36, 4, 32, 48],
+    [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33],
+    [0, 0, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+    [0, 0, 0, 3, 5, 6, 7, 10, 12, 15, 17, 18, 19, 22, 24],
+    [0, 0, 7, 12, 19, 24, 31, 36, 43, 48, 12, 19, 24, 31, 36],
+    [0, 0, 0, 12, 24, 36, 48, 12, 24, 36, 48, 12, 24, 36, 48],
+    [0, 0, 0, 4, 7, 12, 16, 19, 24, 4, 7, 12, 16, 19, 24],
+    [0, 0, 0, 3, 7, 12, 15, 19, 24, 3, 7, 12, 15, 19, 24],
+    [0, 0, 0, 4, 7, 11, 12, 4, 7, 11, 12, 16, 19, 23, 24],
+    [0, 0, 0, 3, 7, 10, 12, 3, 7, 10, 12, 15, 19, 22, 24],
+    [0, 0, 0, 4, 7, 10, 12, 4, 7, 10, 12, 3, 19, 22, 24],
+    [0, 0, 0, 3, 6, 9, 12, 3, 6, 9, 12, 3, 18, 21, 24],
+    [0, 0, 0, 4, 8, 12, 4, 20, 24, 4, 8, 12, 4, 20, 24],
+    [0, 2, 4, 7, 9, 0, 2, 4, 7, 9, 12, 14, 16, 19, 21],
+    [0, 0, 0, 2, 4, 6, 8, 10, 12, 2, 4, 6, 8, 10, 12],
+    [0, 0, 0, 3, 5, 6, 7, 10, 12, 3, 5, 6, 7, 10, 12],
+    [0, 0, 0, 7, 12, 19, 24, 31, 36, 7, 12, 19, 24, 31, 36],
+    [0, 0, 0, 12, 24, 12, 24, 12, 24, 12, 24, 12, 24, 12, 24],
+  ]
+
+  // Set the knobs (Chord and Range as steps, Root 0..1) and the transpose,
+  // then run. `hold` is [start, end) in seconds while the button is down.
+  // Returns the audio, the jacks as the sources filled them, the lights after
+  // each block, and the button state per sample as the wasm saw it.
+  async function droplets({
+    chord = 0,
+    range = 0,
+    root = 0,
+    transpose = 0,
+    trig = ['clock'],
+    accent = null,
+    cv = null,
+    hold = null,
+    bpm = 120,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    engine.setControl(CHORD, chord)
+    engine.setControl(RANGE, range)
+    engine.setControl(ROOT, root)
+    engine.setSetting(TRANSPOSE, transpose)
+    if (trig) engine.setSource(IN1, trig[0], trig[1])
+    if (accent) engine.setSource(IN2, accent[0], accent[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const btn = new Uint8Array(blocks * BLOCK)
+    const lights = []
+    let down = false
+    for (let b = 0; b < blocks; b++) {
+      const t = (b * BLOCK) / sampleRate
+      const want = hold !== null && t >= hold[0] && t < hold[1]
+      if (want !== down) engine.setControl(OCT_BUTTON, want ? 1 : 0)
+      down = want
+      btn.fill(down ? 1 : 0, b * BLOCK, (b + 1) * BLOCK)
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+    }
+    return { engine, out, ins, btn, lights }
+  }
+
+  // A plain JS copy of the Rack module's process(), strike() and onReset()
+  // state (rack-plugins/src/mod2-droplets.cpp) with DropletsCore's
+  // setParams, strike and process, in 32-bit floats. Chord and Range come in
+  // as steps; the glue sends the core the middle of each step. It returns
+  // the audio volts, the LED per sample and the transpose at the end.
+  function rackReference({ chord = 0, range = 0, root = 0, transpose = 0, ins, btn = null, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const maxHz = f(sampleRate * 0.5)
+    const chordPot = f(f(chord + 0.5) / 12)
+    const rangePot = f(f(range + 0.5) / 10)
+    const rootKnob = f(root)
+    const trigger = rackSchmitt()
+    const rng = xorshift32(CORE_SEED)
+    const drops = Array.from({ length: 4 }, () => ({
+      active: false,
+      phase: 0,
+      freq: 0,
+      attack: 0,
+      rel: 0,
+      rate: 1,
+      level: 1,
+    }))
+    let [next, lastPitch, oct, held, fired, light] = [0, 255, transpose, 0, false, 0]
+    let [rootHz, chordIdx, releaseIdx] = [C0_HZ, 0, 0]
+
+    const strike = (accent) => {
+      const level = accent > 1 ? 0.5 : 1
+      const table = CHORDS[chordIdx]
+      let ratio = 1
+      let pitch = lastPitch
+      for (let attempt = 0; attempt < 16; attempt++) {
+        for (let guard = 0; guard < 32; guard++) {
+          pitch = table[rng() % 15]
+          if (pitch !== lastPitch) break
+        }
+        const r = f(2 ** f(pitch * f(1 / 12)))
+        if (f(rootHz * r) < maxHz) {
+          ratio = r
+          break
+        }
+      }
+      lastPitch = pitch
+      Object.assign(drops[next], {
+        active: true,
+        phase: 0,
+        freq: f(rootHz * ratio),
+        attack: 0,
+        rel: 0,
+        rate: f(1 / RELEASE_SEC[releaseIdx]),
+        level,
+      })
+      next = (next + 1) % 4
+    }
+
+    const out = new Float64Array(ins[0].length)
+    const led = new Float64Array(out.length)
+    for (let s = 0; s < out.length; s++) {
+      if (btn && btn[s]) {
+        held = f(held + dt)
+        if (!fired && held >= LONG_PRESS) {
+          strike(ins[IN2][s])
+          fired = true
+        }
+      } else {
+        if (held > 0 && !fired) oct = (oct + 1) & 3
+        held = 0
+        fired = false
+      }
+
+      const octaves = f(f(f(rootKnob * 5) + ins[CV][s]) + oct)
+      rootHz = f(C0_HZ * f(2 ** scClamp(rackClamp(octaves, 0, MAX_OCT), 0, MAX_OCT)))
+      let sel = Math.min(9, Math.trunc(f(rangePot * 10)))
+      let c = Math.min(11, Math.trunc(f(chordPot * 12)))
+      if (sel > 4) {
+        sel -= 5
+        c += 12
+      }
+      releaseIdx = sel
+      chordIdx = c
+
+      if (trigger(ins[IN1][s])) strike(ins[IN2][s])
+
+      let sum = 0
+      let peak = 0
+      for (const d of drops) {
+        if (!d.active) continue
+        let env = d.attack < 1 ? d.attack : f(1 - d.rel)
+        if (env < 0) env = 0
+        env = f(env * d.level)
+        sum = f(sum + f(f(Math.sin(d.phase)) * env))
+        if (env > peak) peak = env
+        d.phase = f(d.phase + f(f(TWO_PI * d.freq) * dt))
+        if (d.phase >= TWO_PI) d.phase = f(d.phase - f(TWO_PI * Math.floor(f(d.phase * f(1 / TWO_PI)))))
+        if (d.attack < 1) {
+          d.attack = f(d.attack + f(dt * ATTACK_RATE))
+          if (d.attack > 1) d.attack = 1
+        } else {
+          d.rel = f(d.rel + f(dt * d.rate))
+          if (d.rel >= 1) d.active = false
+        }
+      }
+      out[s] = f(f(sum * 0.25) * 5)
+      const glow = f(f(0.1) * oct)
+      light = smoothLight(light, peak < glow ? glow : peak, dt)
+      led[s] = light
+    }
+    return { out, light: led, oct }
+  }
+
+  const peak = (xs) => xs.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+
+  // One droplet from the manual trigger, after one low block (the trigger
+  // starts uninitialized, as in Rack).
+  async function oneDroplet(opts = {}, seconds = 1) {
+    const { engine } = await droplets({ ...opts, trig: ['trigger'], seconds: 0.01 })
+    engine.fire(IN1)
+    return render(engine, seconds)
+  }
+
+  it('describes 12 chords, 10 ranges, a transpose setting, a clocked trigger, an accent gate and a 1 V/oct CV', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'gate'],
+      [CV, 'CV', 'voct'],
+    ])
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['clock', 'off', 'off'])
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([[TRANSPOSE, 0, 4]])
+    expect(desc.controls[OCT_BUTTON].type).toBe('button')
+    // The step names are the Rack tooltips: sc::dropletsChordName, and the
+    // width and release that DropletsRangeQuantity prints.
+    const chord = desc.controls[CHORD]
+    expect([chord.min, chord.max, chord.default, chord.snap]).toEqual([0, 11, 0, true])
+    expect(chord.choices[0]).toBe('Maj')
+    expect(chord.choices[11]).toBe('Oct')
+    const range = desc.controls[RANGE]
+    expect([range.min, range.max, range.default, range.snap]).toEqual([0, 9, 0, true])
+    const names = ['wide', 'narrow'].flatMap((w) => RELEASE_SEC.map((s) => `${w}, ${s.toFixed(2)} s`))
+    expect(range.choices).toEqual(names)
+    expect(controlText(range, 7)).toBe('narrow, 0.50 s')
+    expect(controlText(desc.controls[ROOT], 0.4)).toBe('2.00 oct above C0')
+  })
+
+  it('stays silent and dark with every source off', async () => {
+    const { out, lights } = await droplets({ trig: null })
+    expect(out.every((v) => v === 0)).toBe(true)
+    expect(lights.every((l) => l[0] === 0)).toBe(true)
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, and its LED within 0.001, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      // 300 BPM with a two-second ring: more than four droplets overlap, so
+      // the fifth steals the oldest. A square LFO on IN2 accents some.
+      { chord: 7, range: 4, root: 0.5, bpm: 300, accent: ['lfo', { rate: 0.7, level: 5, shape: 3 }] },
+      // Narrow voicings, with a sine LFO on CV.
+      { chord: 4, range: 7, root: 0.3, cv: ['lfo', { rate: 0.4, level: 1 }] },
+      // The top of the root range: the draw rejects notes above Nyquist.
+      { chord: 11, range: 2, root: 1, transpose: 3, bpm: 240 },
+      // CV past the ceiling, and below 0 V.
+      { chord: 10, range: 9, root: 1, cv: ['voltage', { volts: 4 }] },
+      { chord: 9, range: 5, cv: ['voltage', { volts: -2 }] },
+      // A click that steps the transpose under the clock, then a hold that
+      // drops one droplet with no clock.
+      { chord: 2, range: 3, root: 0.4, hold: [0.6, 0.62] },
+      { chord: 2, range: 3, root: 0.4, trig: null, hold: [0.2, 1.1], transpose: 1 },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const r = await droplets({ ...c, sampleRate, seconds: 2 })
+        const ref = rackReference({ ...c, ins: r.ins, btn: r.btn, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBeLessThan(1e-3)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-3)
+        expect(r.engine.settings()[TRANSPOSE], label).toBe(ref.oct)
+        expect(span(r.out), label).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('changes the sound with Chord and with Range, and rings for the release that Range names', async () => {
+    const base = await droplets({ seconds: 2 })
+    for (const c of [{ chord: 5 }, { range: 6 }]) {
+      const { out } = await droplets({ ...c, seconds: 2 })
+      expect(worstDiff(out, base.out), JSON.stringify(c)).toBeGreaterThan(0.5)
+    }
+    // A droplet lasts the fade-in plus the release, in either half of Range.
+    for (const range of [0, 3, 4, 5, 9]) {
+      const out = await oneDroplet({ range, root: 0.5 }, 2.5)
+      const seconds = (lastSound(out) + 1) / SR
+      const expected = 31 / REF_FS + RELEASE_SEC[range % 5]
+      expect(Math.abs(seconds - expected), `range ${range}`).toBeLessThan(0.005)
+    }
+  })
+
+  it('doubles the pitch for each octave of ROOT, of CV and of the transpose', async () => {
+    // Each run draws the same first note from the same seed, so the pitch
+    // ratio is the root's ratio.
+    const pitch = async (opts) => risingZeroCrossings((await oneDroplet({ range: 4, ...opts })).subarray(0, SR))
+    const base = await pitch({ root: 0.2 })
+    expect(base).toBeGreaterThan(30)
+    expect((await pitch({ root: 0.4 })) / base).toBeCloseTo(2, 1)
+    expect((await pitch({ root: 0.2, cv: ['voltage', { volts: 1 }] })) / base).toBeCloseTo(2, 1)
+    expect((await pitch({ root: 0.2, transpose: 1 })) / base).toBeCloseTo(2, 1)
+  })
+
+  it('steps the transpose on each click, wrapping after +3, and glows 0.1 per octave', async () => {
+    const { engine } = await load(desc)
+    engine.process()
+    expect([engine.settings()[TRANSPOSE], engine.lights()[0]]).toEqual([0, 0])
+    for (const want of [1, 2, 3, 0]) {
+      pressButton(engine, OCT_BUTTON)
+      engine.process()
+      engine.process()
+      // Let the LED settle on the glow after the fall of the last step.
+      render(engine, 0.5)
+      expect(engine.settings()[TRANSPOSE]).toBe(want)
+      expect(engine.lights()[0]).toBeCloseTo(0.1 * want, 3)
+    }
+    // A setting sent before the first block holds too, and clamps to 0..3.
+    const fresh = (await load(desc)).engine
+    fresh.setSetting(TRANSPOSE, 9)
+    fresh.process()
+    expect(fresh.settings()[TRANSPOSE]).toBe(3)
+  })
+
+  it('drops one droplet 0.5 s into a hold, and does not transpose on its release', async () => {
+    const r = await droplets({ trig: null, root: 0.4, range: 1, hold: [0.1, 1.5], seconds: 2 })
+    const starts = strikeStarts(r.out)
+    expect(starts.length).toBe(1)
+    const pressedAt = r.btn.indexOf(1)
+    // The droplet starts at phase 0 and level 0, so its first sample that is
+    // not 0 comes a sample or two after the strike.
+    expect(Math.abs((starts[0] - pressedAt) / SR - 0.5)).toBeLessThan(3 / SR)
+    expect(r.engine.settings()[TRANSPOSE]).toBe(0)
+    // A hold shorter than 0.5 s is a click.
+    const click = await droplets({ trig: null, hold: [0.1, 0.4], seconds: 0.6 })
+    expect(click.out.every((v) => v === 0)).toBe(true)
+    expect(click.engine.settings()[TRANSPOSE]).toBe(1)
+  })
+
+  it('fires at 1 V on IN1, not at 0.9 V, and needs the input to fall to 0.1 V before the next droplet', async () => {
+    const { engine } = await droplets({ trig: ['voltage', { volts: 0 }], root: 0.5, seconds: 0.01 })
+    const dropsAt = (volts) => {
+      engine.setSource(IN1, 'voltage', { volts })
+      return strikeStarts(render(engine, 0.4)).length
+    }
+    expect(dropsAt(0.9)).toBe(0)
+    expect(dropsAt(1)).toBe(1)
+    expect(dropsAt(0.5)).toBe(0)
+    expect(dropsAt(1)).toBe(0)
+    expect(dropsAt(0.1)).toBe(0)
+    expect(dropsAt(1)).toBe(1)
+  })
+
+  it('halves a droplet when IN2 is above 1 V at its strike, and reads a NaN there as no accent', async () => {
+    const plain = (await droplets({ root: 0.5, seconds: 1.5 })).out
+    const accented = (await droplets({ root: 0.5, accent: ['voltage', { volts: 5 }], seconds: 1.5 })).out
+    expect(
+      worstDiff(
+        accented,
+        plain.map((v) => f(v * 0.5)),
+      ),
+    ).toBeLessThan(1e-6)
+    expect(peak(plain)).toBeGreaterThan(1)
+    const nan = (await droplets({ root: 0.5, accent: ['voltage', { volts: NaN }], seconds: 1.5 })).out
+    expect(worstDiff(nan, plain)).toBe(0)
+  })
+
+  it('does not fire on a NaN at IN1, and plays on when IN1 is normal again', async () => {
+    const r = await droplets({ trig: ['voltage', { volts: NaN }], seconds: 0.5 })
+    expect(r.out.every((v) => v === 0)).toBe(true)
+    r.engine.setSource(IN1, 'clock')
+    const after = render(r.engine, 1.2)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(after)).toBeGreaterThan(1)
+  })
+
+  it('plays the top root for a NaN on CV, with no NaN, and recovers', async () => {
+    const r = await droplets({ root: 0.5, cv: ['voltage', { volts: NaN }], seconds: 1.2 })
+    expect(r.out.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(r.out)).toBeGreaterThan(1)
+    const top = await droplets({ root: 0.5, cv: ['voltage', { volts: 10 }], seconds: 1.2 })
+    expect(worstDiff(r.out, top.out)).toBe(0)
+    r.engine.setSource(CV, 'voltage', { volts: 0 })
+    const after = render(r.engine, 1.2)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(after)).toBeGreaterThan(1)
+  })
+
+  it('resets the droplets, the transpose and the LED, and goes on with the same draw', async () => {
+    const r = await droplets({ range: 4, root: 0.5, transpose: 2, seconds: 1 })
+    expect(peak(r.out)).toBeGreaterThan(1)
+    r.engine.wm.wm_reset()
+    r.engine.setSource(IN1, 'off')
+    expect(r.engine.settings()[TRANSPOSE]).toBe(0)
+    expect(r.engine.lights()[0]).toBe(0)
+    expect(render(r.engine, 0.1).every((v) => v === 0)).toBe(true)
+    // Rack's onReset() does not reseed the core, so the next droplet is not
+    // the first droplet of a new module.
+    r.engine.setSource(IN1, 'trigger')
+    r.engine.fire(IN1)
+    const after = render(r.engine, 1)
+    const fresh = await oneDroplet({ range: 4, root: 0.5 })
+    expect(peak(after)).toBeGreaterThan(1)
+    expect(worstDiff(after, fresh)).toBeGreaterThan(0.1)
+  })
+
+  it('plays its default sound after a NaN on each knob', async () => {
+    const run = async (index) => {
+      const { engine } = await load(desc)
+      if (index !== null) engine.wm.wm_set_control(index, NaN)
+      engine.setSource(IN1, 'clock')
+      return render(engine, 1.2)
+    }
+    const base = await run(null)
+    expect(span(base)).toBeGreaterThan(0.5)
+    for (const c of desc.controls.filter((x) => x.type === 'knob')) {
+      expect(worstDiff(await run(c.index), base), c.name).toBe(0)
+    }
+  })
+
+  it('stays inside +/-5 V with no NaN at every knob and transpose extreme', async () => {
+    for (const chord of [0, 11]) {
+      for (const range of [0, 4, 5, 9]) {
+        for (const root of [0, 1]) {
+          for (const transpose of [0, 3]) {
+            const opts = { chord, range, root, transpose }
+            const { out, lights } = await droplets({ ...opts, bpm: 600, seconds: 0.6 })
+            const label = JSON.stringify(opts)
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              label,
+            ).toBe(true)
+            expect(
+              lights.every((l) => l[0] >= 0 && l[0] <= 1),
+              label,
+            ).toBe(true)
+            expect(span(out), label).toBeGreaterThan(0.1)
+          }
+        }
+      }
+    }
+  })
+})
