@@ -88,10 +88,11 @@ DISTRIBUTABLES += res
 DISTRIBUTABLES += LICENSE.md
 DISTRIBUTABLES += $(wildcard presets)
 
-# The package also carries LICENSES/: the Apache 2.0 text and
+# The package also carries LICENSES/: the Apache 2.0 text, the GPL 3.0 text
+# (Tiny Braids is GPLv3, which puts the whole package under GPLv3) and
 # UPSTREAM-NOTICES.md, the notices of the upstream code in this build (the
-# GRAINS, Robert Heel and rabid.audio firmwares, and the Mutable Instruments
-# libraries when this build compiles them). scripts/_rack_notices.py writes the
+# GRAINS, Robert Heel, rabid.audio and MOD2 Braids firmwares, and the Mutable
+# Instruments libraries when this build compiles them). scripts/_rack_notices.py writes the
 # folder from SOURCES and each firmware's LICENSE.md before every `make dist`.
 # The folder is a build output (gitignored). scripts/check-rack-dist.sh checks
 # the built package.

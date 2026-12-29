@@ -82,6 +82,10 @@ bool debug = true;
 
 #include <STMLIB.h>
 #include <TIDES.h>
+// Shared Tiny Tides rules (also used by the Rack module and the web module).
+// tides.h uses them; the include is here so that arduino-cli finds the
+// SynthCore library from the sketch, and so that scripts/check-vcv.fish sees it.
+#include <TidesCore.h>
 #include "tides.h"
 
 #include <Bounce2.h>
@@ -220,7 +224,7 @@ void setup() {
   shape_in = potvalue[0] / 4095.0f;
   slope_in = potvalue[1] / 4095.0f;
   // Map pot to frequency range 20-2000 Hz
-  freq_in = 20.0f + (potvalue[2] / 4095.0f) * 1980.0f;
+  freq_in = sc::tidesKnobHz(potvalue[2] / 4095.0f);
 
   if (debug) {
     Serial.println(F("Setup complete"));
@@ -348,7 +352,7 @@ void loop1() {
     slope_in = potvalue[1] / 4095.0f;
 
     // POT3 (A2): Frequency (20-2000 Hz range)
-    freq_in = 20.0f + (potvalue[2] / 4095.0f) * 1980.0f;
+    freq_in = sc::tidesKnobHz(potvalue[2] / 4095.0f);
 
     // IN2 for smoothness modulation. Digital-only pin, so it's a gate:
     // unpatched/LOW = 0.5 (neutral: no low-pass, no folding),

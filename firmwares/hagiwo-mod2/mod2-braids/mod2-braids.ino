@@ -115,6 +115,10 @@ float mapping_upper_limit = (max_voltage_of_adc / voltage_division_ratio) * note
 #include "utility.h"
 #include <STMLIB.h>
 #include <BRAIDS.h>
+// Shared Tiny Braids rules (also used by the Rack module and the web module).
+// braids.h uses them; the include is here so that arduino-cli finds the
+// SynthCore library from the sketch, and so that scripts/check-vcv.fish sees it.
+#include <BraidsCore.h>
 #include "braids.h"
 
 

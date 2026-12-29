@@ -20,7 +20,7 @@ import json
 import os
 import sys
 
-from _web_module_scope import MI_MODULES, SCOPE_PREFIXES, exclusion_reasons, scope_problem
+from _web_module_scope import SCOPE_PREFIXES, exclusion_reasons, scope_problem
 
 
 def mirror(root):
@@ -52,13 +52,10 @@ def report(root):
     missing = sorted(s for s in built if not os.path.exists(os.path.join(root, "web", "modules", s + ".json")))
     print(
         f"  {len(built) - len(missing)} of {len(built)} MOD1 and MOD2 Rack modules in the build "
-        "have a web module. These have none:"
+        "have a web module." + (" These have none:" if missing else "")
     )
     for s in missing:
         print(f"    {s}")
-    waiting = [s for s in MI_MODULES if s in missing]
-    if waiting:
-        print(f"  ({' and '.join(waiting)} need the Mutable Instruments libraries; they stay on this list for now.)")
 
 
 def main():

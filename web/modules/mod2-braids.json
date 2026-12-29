@@ -1,0 +1,160 @@
+{
+  "slug": "mod2-braids",
+  "name": "Tiny Braids",
+  "description": "Mutable Instruments Braids on the MOD2: 48 synthesis engines behind one Timbre and Morph knob pair, with 1 V/oct pitch. The button, or the Engine setting, picks the engine. A trigger on IN1 strikes the plucked, struck and drum engines. The oscillator engines drone, or follow the gate on IN1 when the Trigger jack setting is Envelope.",
+  "panel": {
+    "svg": "mod2-braids.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Timbre",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Morph / colour",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Pitch (MIDI note)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 24,
+      "max": 64,
+      "default": 44
+    },
+    {
+      "index": 3,
+      "name": "Next engine",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Engine",
+      "default": 0,
+      "choices": [
+        "CSAW",
+        "Morph (saw-square-tri)",
+        "Saw x square",
+        "Sine-triangle",
+        "Buzz",
+        "Square sub",
+        "Saw sub",
+        "Square sync",
+        "Saw sync",
+        "Triple saw",
+        "Triple square",
+        "Triple triangle",
+        "Triple sine",
+        "Triple ring mod",
+        "Saw swarm",
+        "Saw comb",
+        "Toy",
+        "Digital filter LP",
+        "Digital filter PK",
+        "Digital filter BP",
+        "Digital filter HP",
+        "VOSIM",
+        "Vowel",
+        "Vowel FOF",
+        "Harmonics",
+        "FM",
+        "Feedback FM",
+        "Chaotic feedback FM",
+        "Plucked",
+        "Bowed",
+        "Blown",
+        "Fluted",
+        "Struck bell",
+        "Struck drum",
+        "Kick",
+        "Cymbal",
+        "Snare",
+        "Wavetables",
+        "Wave map",
+        "Wave line",
+        "Wave paraphonic",
+        "Filtered noise",
+        "Twin peaks noise",
+        "Clocked noise",
+        "Granular cloud",
+        "Particle noise",
+        "Digital modulation",
+        "Question mark"
+      ]
+    },
+    {
+      "index": 1,
+      "name": "Trigger jack",
+      "default": 0,
+      "choices": [
+        "Free-run: continuous engines drone (no cable in IN1)",
+        "Envelope: the gate on IN1 opens continuous engines"
+      ]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Gate",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger / gate (strikes a note)",
+      "short": "IN1",
+      "kind": "gate",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 2,
+      "name": "1V/Oct pitch",
+      "short": "CV",
+      "kind": "voct",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Tiny Braids: a MOD2 port, by poetaster, of Braids by Émilie Gillet (Mutable Instruments) (the link goes to the port author's arduinoMI libraries)",
+    "url": "https://github.com/poetaster/arduinoMI",
+    "license": "GNU General Public License v3.0",
+    "licenseUrl": "https://www.gnu.org/licenses/gpl-3.0.txt"
+  },
+  "glueLicense": "GNU General Public License v3.0"
+}

@@ -20,10 +20,22 @@ LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
+## The plugin package is GPLv3
+
+The MIT grant above is the licence of Madelyn Yeary's own Rack-side source
+files, one by one. The built plugin is a different thing: one binary that
+holds every module. One module, Tiny Braids, is under the GNU General Public
+License v3.0 (see "Carve-out: Tiny Braids" below), and GPLv3 covers the whole
+of a program that holds GPLv3 code. So the plugin package (`.vcvplugin`) is
+distributed under **GPL-3.0-only**, which is what `plugin.json` states. The
+MIT, Apache 2.0 and CC0 parts are compatible with that; each keeps its own
+licence as source, and its notice still ships with the package.
+
 ## Upstream firmware
 
-The MIT grant above covers the Rack side of every module: the panel layout,
-the parameter and jack mapping, the widgets, and the Rack plumbing in `src/`.
+The MIT grant above covers the Rack side of every module except Tiny Braids:
+the panel layout, the parameter and jack mapping, the widgets, and the Rack
+plumbing in `src/`.
 Each module's engine comes from the code listed below, and that code's
 licence applies to the engine:
 
@@ -56,7 +68,10 @@ licence applies to the engine:
   the Mutable Instruments Braids and Tides DSP, MIT License, Copyright (c)
   Émilie Gillet, compiled from an external package that is not vendored here
   (see the root `README.md`). The MOD2 firmware wrappers for these two are
-  GPLv3; the Rack files share no code with them.
+  GPLv3. `src/mod2-tides.cpp` shares with its wrapper only `TidesCore.h`,
+  which holds Madelyn Yeary's own rules under MIT. `src/mod2-braids.cpp`
+  shares `BraidsCore.h`, which holds rules from the GPLv3 wrapper; see the
+  Tiny Braids carve-out below.
 - **MIT, rabid.audio.** The CLK module; see the carve-out below.
 
 ## Carve-out: GRAINS modules
@@ -89,6 +104,25 @@ notice in its `LICENSE.md`, which also states that the port is a modified
 version, and each module's header says the same. Keep the notices there, and
 ship them and the licence text with any distribution of this plugin.
 
+## Carve-out: Tiny Braids
+
+`src/mod2-braids.cpp` and the `BraidsCore.h` rules it includes are **not**
+covered by the MIT grant above. The engine classes and the envelope in
+`BraidsCore.h` come from the MOD2 port of Mutable Instruments Braids,
+`firmwares/hagiwo-mod2/mod2-braids/`, and both files are under the GNU General
+Public License v3.0:
+
+> Copyright (c) 2025 blueprint@poetaster.de
+> Copyright (c) 2026 Madelyn Yeary
+
+GPLv3 requires that any copy of this code comes with the licence text and
+this notice, and that the complete source of the program is available on the
+same terms. The full licence text is at `LICENSES/GPL-3.0.txt` in the repo
+root, the firmware's notice is at
+`firmwares/hagiwo-mod2/mod2-braids/LICENSE.md`, and the source is this
+repository (`sourceUrl` in `plugin.json`). Keep the notices there, and ship
+them and the licence text with any distribution of this plugin.
+
 ## Carve-out: rabid.audio CLK
 
 `src/rabid-audio-clk.cpp` and the `ClkCore.h` engine it drives are **not**
@@ -106,12 +140,14 @@ distribution of this plugin.
 ## Notices in the plugin package
 
 `make rack-dist` puts a `LICENSES/` folder into the package beside this file.
-It holds `Apache-2.0.txt`, a copy of the repo's `LICENSES/Apache-2.0.txt`, and
+It holds `Apache-2.0.txt` and `GPL-3.0.txt`, copies of the repo's
+`LICENSES/Apache-2.0.txt` and `LICENSES/GPL-3.0.txt`, and
 `UPSTREAM-NOTICES.md`. `scripts/_rack_notices.py` writes that file for each
 build. It joins the notice of the shared cores, the `LICENSE.md` of each MIT
-or Apache 2.0 firmware named above whose module is in the build, and, when
-the build compiles them, the notices of the fetched Mutable Instruments
-libraries.
+or Apache 2.0 firmware named above whose module is in the build, the
+`LICENSE.md` of the GPLv3 Braids firmware when Tiny Braids is in the build,
+and, when the build compiles them, the notices of the fetched Mutable
+Instruments libraries.
 
 ## Not covered
 

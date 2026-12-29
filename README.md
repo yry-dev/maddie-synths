@@ -15,6 +15,11 @@ That default is **overridden per directory**: any directory containing its own
 overrides exist because the work there either came from somewhere else or is
 deliberately released on different terms
 
+The built VCV Rack plugin package is distributed under **GPL-3.0-only**. One
+module in it, Tiny Braids, holds code from a GPLv3 firmware, and GPLv3 covers
+the whole of a binary that holds GPLv3 code. The source files keep their own
+licences; `rack-plugins/LICENSE.md` explains this.
+
 ## Repo layout
 
 ```text
@@ -142,6 +147,12 @@ your Arduino libraries folder (default `~/Documents/Arduino/libraries`).
 `PWMAudio.h` (used by both) ships with the `rp2040:rp2040` core, so no extra
 install is needed for it. After this, `make mod2-braids` and `make mod2-tides`
 build cleanly.
+
+The Rack plugin (`make rack`) and the web modules (`make web`) compile the same
+three libraries for Tiny Braids and Tiny Tides. Both read them from
+`MI_LIB_DIR`, which defaults to `~/Documents/Arduino/libraries`; pass
+`MI_LIB_DIR=<folder>` to `make` if yours are somewhere else. Without the
+libraries those builds stop with an `#error` that points back to this section.
 
 The same libraries also power the **Tiny Tides** and **Tiny Braids** VCV Rack
 modules (`rack-plugins/src/mod2-{tides,braids}.cpp`, library bodies compiled

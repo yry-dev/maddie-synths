@@ -213,6 +213,19 @@ EMCC_FLAGS := -O2 -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti \
 	--no-entry -sSTANDALONE_WASM -sINITIAL_MEMORY=1MB -sSTACK_SIZE=64KB \
 	-sALLOW_MEMORY_GROWTH=0 -I $(SHARED_LIB_DIR)/SynthCore/src
 
+# The Mutable Instruments web modules (Tiny Braids and Tiny Tides) compile the
+# external STMLIB, TIDES and BRAIDS libraries (poetaster/arduinoMI packaging;
+# deliberately NOT vendored) into their wasm files, as rack-plugins/Makefile
+# does for the Rack plugin. Locally: install them per README.md, "MOD2 Braids /
+# Tides". CI: _web.yml fetches them at the commits pinned in
+# .github/mi-libs.env and passes MI_LIB_DIR. Without the libraries these two
+# glue files stop with a clear #error. Only these two targets get the include
+# paths, so no other web module can reach the libraries by accident.
+MI_LIB_DIR ?= $(HOME)/Documents/Arduino/libraries
+WEB_MI_MODULES := mod2-braids mod2-tides
+$(WEB_MI_MODULES:%=$(WEB_DIR)/public/wasm/%.wasm): EMCC_FLAGS += \
+	-I $(MI_LIB_DIR)/STMLIB/src -I $(MI_LIB_DIR)/TIDES/src -I $(MI_LIB_DIR)/BRAIDS/src
+
 .PHONY: web web-wasm web-embed web-clean
 
 # Build every web module and the development page (web/dist/).

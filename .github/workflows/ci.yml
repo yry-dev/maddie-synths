@@ -10,7 +10,8 @@ name: CI
 #     library (firmwares/shared/**) changes, every firmware is rebuilt.
 #   * The web modules and the development page build and test only when web/**,
 #     a core (firmwares/shared/SynthCore/**), a Rack panel SVG (the page shows
-#     them), or the root Makefile (it holds the wasm build) is touched.
+#     them), the root Makefile (it holds the wasm build), or the pinned
+#     Mutable Instruments commits (.github/mi-libs.env) is touched.
 #
 # Tag pushes are handled by release.yml, not here.
 on:
@@ -71,9 +72,10 @@ jobs:
           echo "rack=$rack" >> "$GITHUB_OUTPUT"
 
           # Web modules: the web project, the cores it compiles to wasm, the
-          # Rack panels it shows, or the web build workflows.
+          # Rack panels it shows, the web build workflows, or the pinned
+          # Mutable Instruments commits (two web modules compile them).
           web=false
-          if echo "$changed" | grep -qE '^(web/|firmwares/shared/SynthCore/|rack-plugins/res/|Makefile$|\.github/workflows/(_web|ci)\.yml$)'; then
+          if echo "$changed" | grep -qE '^(web/|firmwares/shared/SynthCore/|rack-plugins/res/|Makefile$|\.github/workflows/(_web|ci)\.yml$|\.github/mi-libs\.env$)'; then
             web=true
           fi
           echo "web=$web" >> "$GITHUB_OUTPUT"

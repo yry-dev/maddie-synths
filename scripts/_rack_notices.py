@@ -10,14 +10,21 @@ helper writes two files into <out_dir>:
   Apache-2.0.txt      an unchanged copy of the repo's LICENSES/Apache-2.0.txt
   UPSTREAM-NOTICES.md the notices of the upstream code in the build
 
+and, when a module in the build is under GPLv3, a third:
+
+  GPL-3.0.txt         an unchanged copy of the repo's LICENSES/GPL-3.0.txt
+
 UPSTREAM-NOTICES.md joins, each under its own heading:
   - firmwares/shared/SynthCore/LICENSE.md, the licence of the shared cores
     that every module compiles;
   - the LICENSE.md of each firmware whose Rack module is in the build and
     whose licence asks for a notice (MIT or Apache 2.0). The helper finds a
     module's firmware by its name: src/<name>.cpp ports firmwares/**/<name>/.
-    CC0 asks for no notice. The GPLv3 firmwares (MOD2 Braids and Tides) are
-    left out: their Rack modules share no code with the GPL wrappers;
+    CC0 asks for no notice. A GPLv3 firmware (MOD2 Braids and Tides) gets a
+    notice only when its Rack module holds code from the GPL wrapper. The
+    helper tells by the cores: a module is under GPLv3 when it includes a
+    SynthCore header that names the GNU General Public License as its own
+    licence. Tiny Braids does (BraidsCore.h); Tiny Tides does not;
   - with --mi-lib-dir, the notice of each fetched Mutable Instruments library
     (STMLIB, TIDES, BRAIDS): its LICENSE file, the copyright lines of the
     library files that the Rack sources include, and the MIT permission text
@@ -46,8 +53,12 @@ LICENCE_TITLES = {
     "# MIT License": True,
     "# Apache License 2.0": True,
     "# CC0 1.0 Universal (CC0 1.0) Public Domain Dedication": False,
+    # Only for a module that holds GPLv3 code; see gpl_cores().
     "# GNU General Public License v3.0": False,
 }
+GPL_TITLE = "# GNU General Public License v3.0"
+# How a core states that it is under GPLv3, in the License block of its header.
+GPL_CORE_MARK = "// GNU General Public License v3.0"
 
 
 def fail(msg):
@@ -80,9 +91,23 @@ def is_module(path):
     return "createModel<" in read(path)
 
 
+def gpl_cores(root, src_path):
+    """The SynthCore headers under GPLv3 that a Rack source includes."""
+    core_dir = os.path.join(root, "firmwares", "shared", "SynthCore", "src")
+    found = []
+    for name in INCLUDE_RE.findall(read(src_path)):
+        core = os.path.join(core_dir, name)
+        if os.path.isfile(core) and GPL_CORE_MARK in read(core):
+            found.append(name)
+    return found
+
+
 def firmware_sections(root, sources):
+    """Return (sections, has_gpl): the firmware notices, and whether a module
+    in the build is under GPLv3."""
     dirs = firmware_dirs(root)
     sections = []
+    has_gpl = False
     for src in sorted(sources):
         path = os.path.join(root, "rack-plugins", src)
         if not is_module(path):
@@ -98,14 +123,20 @@ def firmware_sections(root, sources):
         if title not in LICENCE_TITLES:
             fail("%s names a licence this helper does not know: %r"
                  % (os.path.relpath(lic_path, root), title))
-        if not LICENCE_TITLES[title]:
+        cores = gpl_cores(root, path)
+        if cores and title != GPL_TITLE:
+            fail("%s includes the GPLv3 core %s, but %s is not a GPLv3 notice"
+                 % (src, cores[0], os.path.relpath(lic_path, root)))
+        if cores:
+            has_gpl = True
+        elif not LICENCE_TITLES[title]:
             continue
         if title == "# MIT License" and MIT_PERMISSION not in text:
             fail("%s lacks the full MIT permission notice" % os.path.relpath(lic_path, root))
         rel = os.path.relpath(lic_path, root).replace(os.sep, "/")
         sections.append(("%s (%s)" % (name, title[2:]), "Module `%s`, from `%s`." % (src, rel),
                          demote(text)))
-    return sections
+    return sections, has_gpl
 
 
 def header_notice(path):
@@ -238,13 +269,15 @@ def main(argv):
 
     core_lic = os.path.join(root, "firmwares", "shared", "SynthCore", "LICENSE.md")
     apache = os.path.join(root, "LICENSES", "Apache-2.0.txt")
-    for path in [core_lic, apache] + [os.path.join(root, "rack-plugins", s) for s in sources]:
+    gpl = os.path.join(root, "LICENSES", "GPL-3.0.txt")
+    for path in [core_lic, apache, gpl] + [os.path.join(root, "rack-plugins", s) for s in sources]:
         if not os.path.isfile(path):
             fail("the file %s does not exist" % path)
     sections = [("Shared cores (SynthCore)",
                  "Every module compiles these cores, from `firmwares/shared/SynthCore/LICENSE.md`.",
                  demote(read(core_lic)))]
-    sections += firmware_sections(root, sources)
+    fw_sections, has_gpl = firmware_sections(root, sources)
+    sections += fw_sections
     if mi_dir:
         sections += mi_sections(root, sources, mi_dir)
 
@@ -255,11 +288,22 @@ def main(argv):
            "folder. The full text of the Apache License 2.0 is `LICENSES/Apache-2.0.txt`.",
            "A firmware notice below that names `LICENSES/Apache-2.0.txt` in the repo",
            "root means that same file.", ""]
+    if has_gpl:
+        out += ["A module in this build is under the GNU General Public License v3.0, so",
+                "the package as a whole is distributed under GPLv3. The full text is",
+                "`LICENSES/GPL-3.0.txt`. The source of the whole plugin is at the",
+                "`sourceUrl` in `plugin.json`.", ""]
     for heading, source, text in sections:
         out += ["---", "", "## " + heading, "", source, "", text.rstrip(), ""]
 
     os.makedirs(out_dir, exist_ok=True)
     shutil.copyfile(apache, os.path.join(out_dir, "Apache-2.0.txt"))
+    gpl_out = os.path.join(out_dir, "GPL-3.0.txt")
+    if has_gpl:
+        shutil.copyfile(gpl, gpl_out)
+    elif os.path.exists(gpl_out):
+        # A copy from an earlier build that held a GPLv3 module.
+        os.remove(gpl_out)
     with open(os.path.join(out_dir, "UPSTREAM-NOTICES.md"), "w", encoding="utf-8") as f:
         f.write("\n".join(out))
     print("wrote %s/UPSTREAM-NOTICES.md (%d notices%s)"

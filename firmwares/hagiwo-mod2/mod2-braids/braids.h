@@ -8,6 +8,13 @@
 
 #pragma once
 
+// Shared Tiny Braids rules (also used by the Rack module and the web module):
+// the engine classes and the envelope of the continuous engines.
+#include <BraidsCore.h>
+
+// BraidsCore.h names the library's engines by number; fail the build if they move.
+SC_BRAIDS_ASSERT_SHAPES(braids);
+
 // braids dsp
 
 //const uint16_t decimation_factors[] = { 1, 2, 3, 4, 6, 12, 24 };
@@ -23,6 +30,8 @@ const uint16_t bit_reduction_masks[] = {
 
 #define     MI_SAMPLERATE      96000.f
 #define     BLOCK_SIZE          32      // --> macro_oscillator.h !
+// The Rack module and the web module take their block size from the core.
+static_assert(BLOCK_SIZE == sc::kBraidsBlockSize, "braids block size");
 #define     SAMP_SCALE          (float)(1.0 / 32756.0)
 
 
@@ -102,26 +111,12 @@ void updateBraidsAudio() {
     bool trigger_release = (!trigger && voices[0].last_trig);
     voices[0].last_trig = trigger;
     
-    // Percussive models with built-in envelopes
-    bool is_percussive = (
-        shape == braids::MACRO_OSC_SHAPE_PLUCKED ||
-        shape == braids::MACRO_OSC_SHAPE_BOWED ||
-        shape == braids::MACRO_OSC_SHAPE_BLOWN ||
-        shape == braids::MACRO_OSC_SHAPE_FLUTED ||
-        shape == braids::MACRO_OSC_SHAPE_STRUCK_BELL ||
-        shape == braids::MACRO_OSC_SHAPE_STRUCK_DRUM ||
-        shape == braids::MACRO_OSC_SHAPE_KICK ||
-        shape == braids::MACRO_OSC_SHAPE_SNARE ||
-        shape == braids::MACRO_OSC_SHAPE_CYMBAL ||
-        shape == braids::MACRO_OSC_SHAPE_PARTICLE_NOISE ||
-        shape == braids::MACRO_OSC_SHAPE_DIGITAL_MODULATION
-    );
-    
-    // Models that respond to continuous gate
-    bool is_gated = (
-        shape == braids::MACRO_OSC_SHAPE_VOWEL ||
-        shape == braids::MACRO_OSC_SHAPE_VOWEL_FOF
-    );
+    // The engine classes live in BraidsCore.h, shared with the Rack module
+    // and the web module: percussive models have built-in envelopes, and
+    // gated models (the two vowels) respond to a continuous gate.
+    const sc::BraidsEngineClass engine_class = sc::braidsEngineClass(shape);
+    bool is_percussive = (engine_class == sc::BRAIDS_ENGINE_PERCUSSIVE);
+    bool is_gated = (engine_class == sc::BRAIDS_ENGINE_GATED);
     
     // Handle different envelope behaviors
     if (is_percussive) {
@@ -147,31 +142,20 @@ void updateBraidsAudio() {
         memset(sync_buffer, trigger ? 0xFF : 0x00, size);
         
     } else {
-        // Continuous oscillators: add simple AR envelope
-        static float envelope_level = 0.0f;
-        static float target_level = 0.0f;
+        // Continuous oscillators: add simple AR envelope. The envelope and
+        // its attack and release steps live in BraidsCore.h.
+        static sc::BraidsEnvelope envelope;
         
         // Trigger sets target
         if (trigger_flag) {
             osc->Strike();  // Reset phase
-            target_level = 1.0f;
+            envelope.open();
         } else if (trigger_release) {
-            target_level = 0.0f;
+            envelope.close();
         }
         
-        // Simple attack/release envelope
-        const float attack_rate = 0.01f;   // Adjust: smaller = slower
-        const float release_rate = 0.001f; // Adjust: smaller = slower
-        
-        if (target_level > envelope_level) {
-            envelope_level += attack_rate;
-            if (envelope_level > target_level) 
-                envelope_level = target_level;
-        } else {
-            envelope_level -= release_rate;
-            if (envelope_level < 0.0f) 
-                envelope_level = 0.0f;
-        }
+        // Simple attack/release envelope, one step per block
+        const float envelope_level = envelope.step();
         
         // Set oscillator parameters
         osc->set_parameters(timbre_in, morph_in);

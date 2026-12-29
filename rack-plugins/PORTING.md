@@ -112,6 +112,15 @@ setting (see `web/modules/mod2-kick.json`).
 `scripts/check-vcv.fish` lists the MOD1 and MOD2 Rack modules that have no
 web module yet.
 
+Tiny Braids and Tiny Tides are the two web modules whose engine is not a
+core. Their glue files compile the external Mutable Instruments libraries
+into the wasm (the root `Makefile` gives only those two targets the include
+paths, from `MI_LIB_DIR`). The rules that the firmware, the Rack module and
+the glue would otherwise each repeat live in `BraidsCore.h` and `TidesCore.h`.
+Those cores name the library's enum values by number, and each target checks
+the numbers at build time with `SC_BRAIDS_ASSERT_SHAPES(braids)` or
+`SC_TIDES_ASSERT_ENUMS(tides)`.
+
 When you change a Rack module's `process()`, change its web glue to match. If
 the code that both of them repeat is real algorithm, move it into the core.
 Share nothing else between `rack-plugins/` and `web/`.
