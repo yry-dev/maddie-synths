@@ -23,11 +23,12 @@
 
 	Timing translation: the firmware measured tap spacing with millis() and
 	scheduled outputs by comparing millisecond timestamps. The shared
-	TapTempoCore works in SECONDS and is dt-driven — it accumulates a phase per
-	output and emits a rising edge when an output should fire, so the tempo is
-	identical at any sample rate. Rack advances it by args.sampleTime; the
-	firmware by millis()/1000. Pulse width is owned here by a dsp::PulseGenerator
-	per output (the firmware uses a 5ms digitalWrite instead).
+	TapTempoCore works in SECONDS and is dt-driven — it accumulates one master
+	phase, counts its downbeats for the divide outputs, and emits a rising edge
+	when an output should fire, so the tempo is identical at any sample rate.
+	Rack advances it by args.sampleTime; the firmware by millis()/1000. Pulse
+	width is owned here by a dsp::PulseGenerator per output (the firmware uses a
+	5ms digitalWrite instead).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
