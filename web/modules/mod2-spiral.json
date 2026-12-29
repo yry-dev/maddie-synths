@@ -1,0 +1,110 @@
+{
+  "slug": "mod2-spiral",
+  "name": "Spiral",
+  "description": "Shepard tones and other sound illusions: a tone that rises or falls for ever, a barber pole, a Risset rhythm, tritone pairs, chord clusters and an Euler spiral. Tap the button for the next mode; hold it to flip the direction. CV moves the window center at 1 V/oct.",
+  "panel": {
+    "svg": "mod2-spiral.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Center frequency (32 Hz up 5 octaves)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Sweep speed",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "index": 2,
+      "name": "Width (pitch class in Tritone explorer, spread in Euler spiral, tempo in Risset rhythm)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "index": 3,
+      "name": "Mode (tap) / direction (hold)",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Mode",
+      "default": 0,
+      "choices": [
+        "Shepard rising",
+        "Shepard falling",
+        "Barber pole",
+        "Risset rhythm",
+        "Tritone paradox",
+        "Tritone explorer",
+        "Shepard cluster maj",
+        "Shepard cluster min",
+        "Euler spiral"
+      ]
+    },
+    {
+      "index": 1,
+      "name": "Direction",
+      "default": 1,
+      "choices": ["Down", "Up"]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Direction Up",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 2,
+      "name": "1V/Oct (center frequency)",
+      "short": "CV",
+      "kind": "voct",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Spiral 4Ever by HAGIWO (the link goes to the author's blog)",
+    "url": "https://note.com/solder_state",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

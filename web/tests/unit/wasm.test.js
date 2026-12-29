@@ -11005,3 +11005,604 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-acid303'))('mod2-acid303 beh
     }
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-spiral'))('mod2-spiral behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-spiral')
+  const [FREQ, SPEED, WIDTH, BTN] = [0, 1, 2, 3]
+  const [MODE, DIR] = [0, 1]
+  const CV = 2
+  const MODES = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+  // The Rack module's kLongPress, in seconds.
+  const LONG_PRESS = f(0.4)
+  // Constants of SpiralCore.h.
+  const NUM_PARTIALS = 12
+  const RISSET_LAYERS = 8
+  const AMP_SMOOTH_RATE = f(110.04)
+
+  // Run the web module and return its output, its CV input as the source
+  // filled it, the button state per block, and the light and the settings
+  // after each block. `button` lists presses as [first block, blocks held].
+  // The bench holds a press for at least one block, and a release after
+  // that goes straight in, so the wasm sees the button down for exactly
+  // those blocks. Pass `engine` to go on with a web module that already runs.
+  async function spiral({
+    engine = null,
+    mode = 0,
+    dir = 1,
+    freq = 0.5,
+    speed = 0.4,
+    width = 0.4,
+    cv = null,
+    button = [],
+    seconds = 0.5,
+    sampleRate = SR,
+  } = {}) {
+    if (!engine) {
+      ;({ engine } = await load(desc, sampleRate))
+      engine.setSetting(MODE, mode)
+      engine.setSetting(DIR, dir)
+    }
+    engine.setControl(FREQ, freq)
+    engine.setControl(SPEED, speed)
+    engine.setControl(WIDTH, width)
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const btn = new Array(blocks).fill(0)
+    for (const [start, held] of button) for (let b = start; b < start + held && b < blocks; b++) btn[b] = 1
+    const out = new Float32Array(blocks * BLOCK)
+    const cvIn = new Float32Array(blocks * BLOCK)
+    const lights = []
+    const settings = []
+    for (let b = 0; b < blocks; b++) {
+      engine.setControl(BTN, btn[b])
+      out.set(engine.process()[0].buf, b * BLOCK)
+      cvIn.set(engine.inputs[0].buf, b * BLOCK)
+      lights.push(engine.lights()[0])
+      settings.push(engine.settings())
+    }
+    return { engine, out, cvIn, btn, lights, settings }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-spiral.cpp) with all of SpiralCore (SpiralCore.h) and the output
+  // chain from sc_dsp.h (DcBlocker, two OutputLpBiquad, softSat), in 32-bit
+  // floats. It takes the button state per block, as spiral() returns it, and
+  // returns the audio volts and the light per sample.
+  function rackReference({ mode, dir, freq, speed, width, cvIn, btn, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const ampAlpha = f(1 - f(Math.exp(f(f(-dt) * AMP_SMOOTH_RATE))))
+    const smoothAmp = (current, target) => f(current + f(f(target - current) * ampAlpha))
+    const wrap01 = (p) => {
+      p = f(p - Math.floor(p))
+      return p < 0 ? f(p + 1) : p
+    }
+    const sine = (phase01) => f(Math.sin(f(phase01 * TWO_PI)))
+    const cosSqWindow = (distance, w) => {
+      const x = f(Math.abs(distance) / w)
+      if (x >= 1) return 0
+      const c = f(Math.cos(f(f(x * PI_F) * 0.5)))
+      return f(c * c)
+    }
+    const shepardAmp = (hz, center, w) => {
+      if (hz < 18 || hz > 20000) return 0
+      return cosSqWindow(f(Math.log2(f(hz / center))), w)
+    }
+    // fmodf by 12 is exact, as is JS % on the same floats.
+    const wrapOct = (octavePos) => {
+      octavePos = f(octavePos % NUM_PARTIALS)
+      return octavePos < 0 ? f(octavePos + NUM_PARTIALS) : octavePos
+    }
+    const octaveHz = (octavePos) => f(20 * f(2 ** octavePos))
+    const partialFreq = (i, sweep, rising) => octaveHz(wrapOct(rising ? f(i + sweep) : f(i + f(1 - sweep))))
+    const partials = (n) => Array.from({ length: n }, () => ({ phase: 0, amplitude: 0 }))
+
+    // One partial: smooth its amplitude toward `target`, then advance its
+    // phase and return its amplitude, or 0 if it is too quiet to play.
+    const advance = (p, hz, target, floor = f(0.0005)) => {
+      p.amplitude = smoothAmp(p.amplitude, target)
+      if (p.amplitude < floor) return 0
+      p.phase = wrap01(f(p.phase + f(hz * dt)))
+      return p.amplitude
+    }
+
+    const shepard = partials(NUM_PARTIALS)
+    const tritone = partials(2 * NUM_PARTIALS)
+    const cluster = partials(3 * NUM_PARTIALS)
+    const euler = partials(NUM_PARTIALS)
+    const rissetPhase = new Array(RISSET_LAYERS).fill(0)
+    const rissetAmp = new Array(RISSET_LAYERS).fill(0)
+    let [sweep, barberAM, eulerRotation] = [0, 0, 0]
+    let [dcX1, dcY1] = [0, 0]
+    const lp = [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ]
+    let [modeParam, dirParam] = [mode, dir]
+    let [btnHeld, btnPrev, longFired] = [0, false, false]
+    let [centerFreq, envW, aux, noteClass, eulerSpread] = [0, 0, 0, 0, 0]
+
+    const synthShepard = (rising, gain, widthScale, am) => {
+      let [mix, total] = [0, 0]
+      const amNorm = f(barberAM / TWO_PI)
+      for (let i = 0; i < NUM_PARTIALS; i++) {
+        const hz = partialFreq(i, sweep, rising)
+        const amp = advance(shepard[i], hz, shepardAmp(hz, centerFreq, widthScale ? f(envW * widthScale) : envW))
+        if (!amp) continue
+        let x = f(sine(shepard[i].phase) * amp)
+        if (am) {
+          const offset = f(i / NUM_PARTIALS)
+          x = f(x * f(0.75 + f(0.25 * f(Math.sin(f(TWO_PI * f(amNorm + offset)))))))
+        }
+        mix = f(mix + x)
+        total = f(total + amp)
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * gain)
+    }
+
+    const synthRisset = (accelerating) => {
+      let [mix, total] = [0, 0]
+      const baseBPM = f(72 * f(0.3 + f(aux * 2)))
+      for (let i = 0; i < RISSET_LAYERS; i++) {
+        const layerRatio = 2 ** i
+        const sweepMod = accelerating ? f(2 ** sweep) : f(2 ** f(1 - sweep))
+        const pulseFreq = f(f(f(baseBPM / 60) * layerRatio) * sweepMod)
+        const octaveFromCenter = f(f(Math.log2(f(layerRatio * sweepMod))) - RISSET_LAYERS / 2)
+        rissetAmp[i] = smoothAmp(rissetAmp[i], cosSqWindow(octaveFromCenter, envW))
+        const amp = rissetAmp[i]
+        if (amp < f(0.001)) continue
+        rissetPhase[i] = wrap01(f(rissetPhase[i] + f(pulseFreq * dt)))
+        const phase = rissetPhase[i]
+        const pulse = phase < f(0.12) ? f(0.5 + f(0.5 * f(Math.cos(f(PI_F * f(phase / f(0.12))))))) : 0
+        mix = f(mix + f(pulse * amp))
+        total = f(total + amp)
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(f(mix * 2) - 1)
+    }
+
+    // Tritone paradox (explorer false) and Tritone explorer (explorer true).
+    const synthTritone = (explorer) => {
+      let [mix, total] = [0, 0]
+      const pitchOffset = f(noteClass / 12)
+      for (let set = 0; set < 2; set++) {
+        for (let i = 0; i < NUM_PARTIALS; i++) {
+          let hz
+          if (explorer) {
+            const offset = set === 0 ? pitchOffset : f(f(pitchOffset + 0.5) % 1)
+            hz = octaveHz(f(f(i + offset) % NUM_PARTIALS))
+          } else {
+            hz = partialFreq(i, f(f(sweep + (set === 0 ? 0 : 0.5)) % 1), true)
+          }
+          const p = tritone[set * NUM_PARTIALS + i]
+          const amp = advance(p, hz, shepardAmp(hz, centerFreq, envW))
+          if (!amp) continue
+          mix = f(mix + f(sine(p.phase) * amp))
+          total = f(total + amp)
+        }
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * f(0.88))
+    }
+
+    const synthCluster = (rising, minor) => {
+      let [mix, total] = [0, 0]
+      const intervals = [0, minor ? f(3 / 12) : f(4 / 12), f(7 / 12)]
+      const gains = [1, f(0.72), f(0.6)]
+      for (let voice = 0; voice < 3; voice++) {
+        for (let i = 0; i < NUM_PARTIALS; i++) {
+          const pos = rising ? f(f(i + sweep) + intervals[voice]) : f(f(i + f(1 - sweep)) + intervals[voice])
+          const hz = octaveHz(wrapOct(pos))
+          const p = cluster[voice * NUM_PARTIALS + i]
+          const amp = advance(p, hz, f(shepardAmp(hz, centerFreq, f(envW * f(0.8))) * gains[voice]))
+          if (!amp) continue
+          mix = f(mix + f(sine(p.phase) * amp))
+          total = f(total + amp)
+        }
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * f(0.88))
+    }
+
+    const synthEuler = () => {
+      let [mix, total] = [0, 0]
+      for (let i = 0; i < NUM_PARTIALS; i++) {
+        const angle = f(eulerRotation + f(f(i * PI_F) * 0.25))
+        const radius = f(0.5 + f(f(i * f(0.15)) * eulerSpread))
+        const octaveOffset = f(radius * f(Math.cos(angle)))
+        const harmonicMix = f(0.5 + f(0.5 * f(Math.sin(angle))))
+        const hz = octaveHz(wrapOct(f(f(i + sweep) + f(octaveOffset * 0.5))))
+        const p = euler[i]
+        const amp = advance(p, hz, shepardAmp(hz, centerFreq, envW))
+        if (!amp) continue
+        const s = sine(p.phase)
+        const tri = f(f(2 / PI_F) * f(Math.asin(scClamp(s, -1, 1))))
+        const wave = f(f(s * f(1 - f(harmonicMix * f(0.4)))) + f(f(tri * harmonicMix) * f(0.4)))
+        mix = f(mix + f(wave * amp))
+        total = f(total + amp)
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * f(0.9))
+    }
+
+    const lpProcess = (st, x) => {
+      const y = f(
+        f(f(f(f(f(0.1518) * x) + f(f(0.3036) * st[0])) + f(f(0.1518) * st[1])) - f(f(-0.5765) * st[2])) -
+          f(f(0.1838) * st[3]),
+      )
+      st[1] = st[0]
+      st[0] = x
+      st[3] = st[2]
+      st[2] = y
+      return y
+    }
+
+    const out = new Float64Array(cvIn.length)
+    const light = new Float64Array(cvIn.length)
+    for (let s = 0; s < out.length; s++) {
+      // The button: a short press steps the mode, a long press flips the
+      // direction.
+      const down = btn[Math.floor(s / BLOCK)] > 0.5
+      if (down) {
+        btnHeld = f(btnHeld + dt)
+        if (!longFired && btnHeld >= LONG_PRESS) {
+          dirParam = dirParam > 0.5 ? 0 : 1
+          longFired = true
+        }
+      } else {
+        if (btnPrev && !longFired) modeParam = (Math.round(modeParam) + 1) % 9
+        btnHeld = 0
+        longFired = false
+      }
+      btnPrev = down
+      const m = modeParam
+      const up = dirParam > 0.5
+
+      // SpiralCore::setParams.
+      const centerOct = f(f(f(freq) * 5) + cvIn[s])
+      centerFreq = scClamp(f(32 * f(2 ** centerOct)), 32, 2000)
+      const speedParam = scClamp(f(speed), 0, 1)
+      aux = scClamp(f(width), 0, 1)
+      if (m === 5) {
+        noteClass = Math.trunc(f(aux * f(11.99)))
+        envW = f(1.8)
+      } else if (m === 8) {
+        eulerSpread = f(0.5 + f(aux * f(1.5)))
+        envW = f(1.5 + f(aux * f(0.8)))
+      } else if (m === 3) envW = f(1.8)
+      else envW = f(1 + f(aux * 2))
+
+      // SpiralCore::process.
+      let x
+      if (m === 0) x = synthShepard(true, f(0.92))
+      else if (m === 1) x = synthShepard(false, f(0.92))
+      else if (m === 2) x = synthShepard(up, f(0.92), f(0.65), true)
+      else if (m === 3) x = synthRisset(up)
+      else if (m === 4) x = synthTritone(false)
+      else if (m === 5) x = synthTritone(true)
+      else if (m === 6) x = synthCluster(up, false)
+      else if (m === 7) x = synthCluster(up, true)
+      else x = synthEuler()
+
+      const cyclesPerSec = f(0.008 * f(120 ** speedParam))
+      sweep = wrap01(f(sweep + f(cyclesPerSec * dt)))
+      if (m === 2) {
+        barberAM = f(barberAM + f(f(f(cyclesPerSec * TWO_PI) * f(0.35)) * dt))
+        if (barberAM >= TWO_PI) barberAM = f(barberAM - TWO_PI)
+      }
+      if (m === 8) {
+        eulerRotation = f(eulerRotation + f(f(f(cyclesPerSec * TWO_PI) * f(0.2)) * dt))
+        if (eulerRotation >= TWO_PI) eulerRotation = f(eulerRotation - TWO_PI)
+      }
+
+      const dcOut = f(f(x - dcX1) + f(f(0.998) * dcY1))
+      dcX1 = x
+      dcY1 = dcOut
+      x = lpProcess(lp[1], lpProcess(lp[0], dcOut))
+      if (x > 3) x = 1
+      else if (x < -3) x = -1
+      else {
+        const x2 = f(x * x)
+        x = f(f(x * f(27 + x2)) / f(27 + f(9 * x2)))
+      }
+      out[s] = f(x * 5)
+      light[s] = up ? 1 : 0
+    }
+    return { out, light }
+  }
+
+  // Power summed over partials 2..5 of a Shepard grid 20 * 2^(k + offset) Hz,
+  // in a 0.1 s window that starts at `start` seconds.
+  function gridPower(out, start, offset) {
+    const win = out.subarray(Math.round(start * SR), Math.round((start + 0.1) * SR))
+    let p = 0
+    for (let k = 2; k <= 5; k++) p += powerAt(win, 20 * 2 ** (k + offset), SR)
+    return p
+  }
+
+  it('describes one +/-5 V audio output, a 1 V/oct input, a button and the two Rack menu settings', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    // IN1 and IN2 do nothing in the Rack module, so the JSON leaves them out.
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([[CV, 'CV', 'voct']])
+    expect(desc.controls.map((c) => c.type)).toEqual(['knob', 'knob', 'knob', 'button'])
+    expect(desc.settings.map((s) => [s.name, s.default, s.choices.length])).toEqual([
+      ['Mode', 0, 9],
+      ['Direction', 1, 2],
+    ])
+    expect(desc.credit.license).toBe('CC0 1.0 Universal')
+    expect(defaultMonitor(desc.outputs)).toBe(null)
+  })
+
+  it('matches a JS copy of the Rack module in every mode, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      ...MODES.map((mode) => ({ mode, dir: 1, freq: 0.5, speed: 0.6, width: 0.4 })),
+      // Down in each mode that reads the direction, at other knob settings.
+      ...[2, 3, 6, 7].map((mode) => ({ mode, dir: 0, freq: 0.3, speed: 0.9, width: 0.8 })),
+      // Both ends of the width (pitch class 0 and 11 in Tritone explorer).
+      { mode: 5, freq: 0.7, speed: 0.2, width: 0 },
+      { mode: 5, freq: 0.7, speed: 0.2, width: 1 },
+      { mode: 8, freq: 0.2, speed: 1, width: 1 },
+      { mode: 3, freq: 0.5, speed: 1, width: 1 },
+      // A note sequence and an LFO on CV.
+      { mode: 0, freq: 0.4, speed: 0.5, width: 0.5, cv: ['sequence', { notes: '0 7 12 3', octave: 0 }] },
+      { mode: 6, freq: 0.5, speed: 0.5, width: 0.3, cv: ['lfo', { rate: 3, level: 1 }] },
+      // Two taps step the mode 0 -> 1 -> 2, and a long press flips the
+      // direction in Barber pole.
+      {
+        mode: 0,
+        freq: 0.5,
+        speed: 0.8,
+        width: 0.5,
+        button: [
+          [20, 1],
+          [60, 3],
+        ],
+        seconds: 1,
+      },
+      { mode: 2, freq: 0.5, speed: 0.8, width: 0.5, button: [[10, 170]], seconds: 1 },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const run = await spiral({ seconds: 0.5, ...c, sampleRate })
+        const ref = rackReference({ dir: 1, ...c, cvIn: run.cvIn, btn: run.btn, sampleRate })
+        // Math.sin, Math.exp, Math.log2 and 2 ** x round in double, then to
+        // float. The wasm's sinf, expf, log2f and powf can differ from that
+        // in the last bit, and a phase or a smoothed amplitude keeps such a
+        // difference. The worst case seen is 2 uV, a few float steps at 5 V;
+        // 10 uV allows for that and finds any real change.
+        expect(worstDiff(run.out, ref.out), `${sampleRate} Hz, ${JSON.stringify(c)}`).toBeLessThan(1e-5)
+        expect(span(run.out), JSON.stringify(c)).toBeGreaterThan(1)
+        expect(
+          worstLightDiff(
+            run.lights.map((l) => [l]),
+            ref.light,
+          ),
+        ).toBe(0)
+      }
+    }
+  })
+
+  it('gives nine different sounds across the modes', async () => {
+    const outs = []
+    for (const mode of MODES) outs.push((await spiral({ mode, seconds: 0.3 })).out)
+    for (let a = 0; a < outs.length; a++) {
+      for (let b = a + 1; b < outs.length; b++) {
+        expect(worstDiff(outs[a], outs[b]), `modes ${a} and ${b}`).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('steps the mode on each tap of the button, from Euler spiral back to Shepard rising', async () => {
+    const { engine } = await load(desc)
+    const tap = () => {
+      pressButton(engine, BTN)
+      engine.process()
+      engine.process()
+    }
+    for (let i = 1; i <= 9; i++) {
+      tap()
+      expect(engine.settings()[MODE]).toBe(i % 9)
+      // A tap does not flip the direction.
+      expect(engine.settings()[DIR]).toBe(1)
+    }
+  })
+
+  it('flips the direction and the light after 0.4 s on the button, and leaves the mode', async () => {
+    // At 48 kHz, 0.4 s is 150 blocks.
+    const { engine, settings, lights } = await spiral({ mode: 3, button: [[5, 152]], seconds: 0.5 })
+    expect(settings[5 + 148]).toEqual([3, 1])
+    expect(lights[5 + 148]).toBe(1)
+    expect(settings[5 + 151]).toEqual([3, 0])
+    expect(lights[5 + 151]).toBe(0)
+    // The release after a long press is not a tap.
+    expect(settings.at(-1)).toEqual([3, 0])
+    // A second long press flips it back.
+    const again = await spiral({ engine, button: [[2, 160]], seconds: 0.5 })
+    expect(again.settings.at(-1)).toEqual([3, 1])
+    expect(again.lights.at(-1)).toBe(1)
+    // A press just under 0.4 s is a tap.
+    const short = await spiral({ engine, button: [[2, 148]], seconds: 0.5 })
+    expect(short.settings.at(-1)).toEqual([4, 1])
+  })
+
+  it('lights the LED while the Direction setting is Up', async () => {
+    const { engine } = await load(desc)
+    engine.process()
+    expect(engine.lights()[0]).toBe(1)
+    engine.setSetting(DIR, 0)
+    engine.process()
+    expect(engine.lights()[0]).toBe(0)
+    expect(engine.settings()[DIR]).toBe(0)
+    engine.setSetting(DIR, 1)
+    engine.process()
+    expect(engine.lights()[0]).toBe(1)
+  })
+
+  it('clamps the settings into their ranges', async () => {
+    const { engine } = await load(desc)
+    engine.setSetting(MODE, 12)
+    engine.setSetting(DIR, 5)
+    expect(engine.settings()).toEqual([8, 1])
+    engine.setSetting(MODE, -3)
+    engine.setSetting(DIR, -1)
+    expect(engine.settings()).toEqual([0, 0])
+  })
+
+  it('glides the partials up in Shepard rising and down in Shepard falling, at the speed that SPEED sets', async () => {
+    // At SPEED 1 the sweep moves 0.96 octave per second, so near 0.26 s the
+    // partials sit a quarter octave above the 20 Hz grid when rising, and
+    // three quarters above it (a quarter below) when falling.
+    const rising = (await spiral({ mode: 0, speed: 1, seconds: 0.4 })).out
+    const falling = (await spiral({ mode: 1, speed: 1, seconds: 0.4 })).out
+    expect(gridPower(rising, 0.21, 0.25)).toBeGreaterThan(20 * gridPower(rising, 0.21, 0.75))
+    expect(gridPower(falling, 0.21, 0.75)).toBeGreaterThan(20 * gridPower(falling, 0.21, 0.25))
+    // At SPEED 0 the sweep moves 0.008 octave per second: the partials stay
+    // on the grid.
+    const slow = (await spiral({ mode: 0, speed: 0, seconds: 0.4 })).out
+    expect(gridPower(slow, 0.21, 0)).toBeGreaterThan(20 * gridPower(slow, 0.21, 0.5))
+  })
+
+  it('glides by the Direction setting in Barber pole and in both clusters', async () => {
+    for (const mode of [2, 6, 7]) {
+      const up = (await spiral({ mode, dir: 1, speed: 1, seconds: 0.4 })).out
+      const down = (await spiral({ mode, dir: 0, speed: 1, seconds: 0.4 })).out
+      // The root voice of each cluster sits on the same grid as Shepard.
+      expect(gridPower(up, 0.21, 0.25), `mode ${mode}`).toBeGreaterThan(5 * gridPower(up, 0.21, 0.75))
+      expect(gridPower(down, 0.21, 0.75), `mode ${mode}`).toBeGreaterThan(5 * gridPower(down, 0.21, 0.25))
+    }
+  })
+
+  it('moves the window center with FREQ, and +1 V on CV moves it as FREQ + 0.2 does', async () => {
+    // Shepard rising at SPEED 0: partials at 20 * 2^k Hz. The window center
+    // is 32 * 2^(5 * FREQ) Hz, so FREQ 0.2 puts it on 64 Hz and FREQ 0.8 on
+    // 512 Hz.
+    const low = (await spiral({ freq: 0.2, speed: 0, width: 0, seconds: 0.3 })).out.subarray(SR / 10)
+    const high = (await spiral({ freq: 0.8, speed: 0, width: 0, seconds: 0.3 })).out.subarray(SR / 10)
+    expect(powerAt(low, 80, SR)).toBeGreaterThan(10 * powerAt(low, 640, SR))
+    expect(powerAt(high, 640, SR)).toBeGreaterThan(10 * powerAt(high, 80, SR))
+    for (const mode of MODES) {
+      const a = (await spiral({ mode, freq: 0.4, cv: ['voltage', { volts: 1 }], seconds: 0.3 })).out
+      const b = (await spiral({ mode, freq: 0.6, cv: ['voltage', { volts: 0 }], seconds: 0.3 })).out
+      expect(worstDiff(a, b), `mode ${mode}`).toBeLessThan(1e-3)
+    }
+  })
+
+  it('keeps the window center between 32 Hz and 2 kHz', async () => {
+    // Past either end the center stops, so more CV gives the same sound.
+    const a = (await spiral({ freq: 1, cv: ['voltage', { volts: 2 }], seconds: 0.2 })).out
+    const b = (await spiral({ freq: 1, cv: ['voltage', { volts: 5 }], seconds: 0.2 })).out
+    expect(worstDiff(a, b)).toBe(0)
+    const c = (await spiral({ freq: 0, cv: ['voltage', { volts: -1 }], seconds: 0.2 })).out
+    const d = (await spiral({ freq: 0, cv: ['voltage', { volts: -5 }], seconds: 0.2 })).out
+    expect(worstDiff(c, d)).toBe(0)
+  })
+
+  it('widens the window with WIDTH in Shepard rising', async () => {
+    // FREQ 0.5 puts the center on 181 Hz. The partials at 40 and 640 Hz are
+    // about 2 octaves away: outside a 1-octave window (WIDTH 0), inside a
+    // 3-octave window (WIDTH 1).
+    const far = (out) => powerAt(out, 40, SR) + powerAt(out, 640, SR)
+    const narrow = (await spiral({ speed: 0, width: 0, seconds: 0.3 })).out.subarray(SR / 10)
+    const wide = (await spiral({ speed: 0, width: 1, seconds: 0.3 })).out.subarray(SR / 10)
+    expect(far(wide)).toBeGreaterThan(100 * far(narrow))
+  })
+
+  it('picks the pitch class with WIDTH in Tritone explorer', async () => {
+    // Pitch class c puts the partials on 20 * 2^(k + c/12) Hz and a tritone
+    // above. Class 6 is class 0 with the two sets swapped.
+    const at = async (width) => (await spiral({ mode: 5, width, seconds: 0.3 })).out
+    const class0 = await at(0)
+    // The core truncates WIDTH * 11.99, so aim at the middle of each class.
+    const class3 = await at(3.5 / 11.99)
+    const class6 = await at(6.5 / 11.99)
+    expect(gridPower(class0, 0.15, 0)).toBeGreaterThan(20 * gridPower(class0, 0.15, 0.25))
+    expect(gridPower(class3, 0.15, 0.25)).toBeGreaterThan(20 * gridPower(class3, 0.15, 0))
+    expect(worstDiff(class0, class6)).toBeLessThan(1e-3)
+  })
+
+  it('sets the tempo of the Risset rhythm with WIDTH', async () => {
+    // The pulses repeat faster as WIDTH goes up: count the rising edges
+    // through 0 V.
+    const pulses = async (width) => risingZeroCrossings((await spiral({ mode: 3, width, speed: 0, seconds: 2 })).out)
+    const slow = await pulses(0)
+    const fast = await pulses(1)
+    expect(slow).toBeGreaterThan(0)
+    expect(fast).toBeGreaterThan(3 * slow)
+  })
+
+  it('spreads the partials with WIDTH in Euler spiral', async () => {
+    const a = (await spiral({ mode: 8, width: 0, seconds: 0.3 })).out
+    const b = (await spiral({ mode: 8, width: 1, seconds: 0.3 })).out
+    expect(worstDiff(a, b)).toBeGreaterThan(0.5)
+  })
+
+  it('starts again from mode 0, direction Up and a silent core on reset', async () => {
+    const { engine } = await spiral({ mode: 6, dir: 0, button: [[3, 1]], seconds: 0.3 })
+    expect(engine.settings()).toEqual([7, 0])
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([0, 1])
+    const after = await spiral({ engine, seconds: 0.3 })
+    const fresh = await spiral({ seconds: 0.3 })
+    expect(worstDiff(after.out, fresh.out)).toBe(0)
+    expect(after.lights.at(-1)).toBe(1)
+  })
+
+  it('puts a knob back to its default on a NaN, in every mode', async () => {
+    for (const mode of MODES) {
+      for (const knob of [FREQ, SPEED, WIDTH]) {
+        const { engine } = await load(desc)
+        engine.setSetting(MODE, mode)
+        const values = { freq: 0.5, speed: 0.4, width: 0.4 }
+        const name = ['freq', 'speed', 'width'][knob]
+        const run = await spiral({ engine, ...values, seconds: 0.01 })
+        engine.setControl(knob, NaN)
+        const during = render(engine, 0.2)
+        engine.setControl(knob, values[name])
+        const after = render(engine, 0.2)
+        const ref = await spiral({ mode, ...values, seconds: run.out.length / SR + 0.4 })
+        const both = Float32Array.from([...run.out, ...during, ...after])
+        expect(worstDiff(both, ref.out), `mode ${mode} knob ${knob}`).toBe(0)
+      }
+    }
+  })
+
+  it('reads a NaN on CV as 0 V, in every mode', async () => {
+    for (const mode of MODES) {
+      const a = (await spiral({ mode, cv: ['voltage', { volts: NaN }], seconds: 0.2 })).out
+      const b = (await spiral({ mode, cv: ['voltage', { volts: 0 }], seconds: 0.2 })).out
+      expect(
+        a.every((v) => Number.isFinite(v)),
+        `mode ${mode}`,
+      ).toBe(true)
+      expect(worstDiff(a, b), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('stays inside +/-5 V with no NaN in every mode, at every knob and CV extreme', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      for (const mode of MODES) {
+        for (const [freq, volts] of [
+          [1, 10],
+          [0, -10],
+        ]) {
+          for (const knob of [0, 1]) {
+            const { out } = await spiral({
+              mode,
+              dir: knob,
+              freq,
+              speed: knob,
+              width: knob,
+              cv: ['voltage', { volts }],
+              sampleRate,
+              seconds: 0.25,
+            })
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              JSON.stringify({ sampleRate, mode, freq, volts, knob }),
+            ).toBe(true)
+          }
+        }
+      }
+    }
+  })
+})
