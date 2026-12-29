@@ -40,7 +40,7 @@ first. Do the items in order, one at a time.
 ## 2. Modulation effects (short delay line)
 
 - [ ] mod2-chorus (all steps done but step 8: listen in Rack and on the page)
-- [ ] mod2-flanger
+- [ ] mod2-flanger (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-phaser
 - [ ] mod2-comb
 - [ ] mod2-freq-shifter

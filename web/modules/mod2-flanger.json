@@ -1,0 +1,96 @@
+{
+  "slug": "mod2-flanger",
+  "name": "Flanger",
+  "description": "Flanger: one delay tap that sweeps from 0.2 to 12 ms, with feedback of either sign, for the audio on the CV jack. The button or the Shape setting picks a triangle LFO, a sine LFO or the input level to drive the sweep, the first knob sets the LFO rate (fully left, the second knob sweeps by hand), the second the feedback, the third the mix, and the Depth setting the sweep range. A trigger on IN1 restarts the sweep, and a gate on IN2 bypasses the effect.",
+  "panel": { "svg": "mod2-flanger.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "LFO rate (0.02 → 5 Hz; full CCW = manual)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "index": 1,
+      "name": "Feedback (CCW − / CW +, centre off)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Sweep shape (triangle / sine / env-follow)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    { "index": 0, "name": "Shape", "default": 0, "choices": ["Triangle", "Sine", "Envelope"] },
+    {
+      "index": 1,
+      "name": "Depth",
+      "default": 7,
+      "choices": ["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"]
+    }
+  ],
+  "lights": [{ "index": 0, "name": "Sweep", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "LFO retrigger",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Bypass gate (>1 V = dry)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Flanger by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

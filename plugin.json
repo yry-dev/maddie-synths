@@ -469,6 +469,16 @@
         "Effect",
         "Chorus"
       ]
+    },
+    {
+      "slug": "mod2-flanger",
+      "name": "Flanger",
+      "description": "Swept-comb flanger: a fractional tap sweeps 0.2-12 ms with bipolar screaming feedback, triangle/sine/envelope-follow sweep sources and a manual hand-sweep mode. Port of the mod2-flanger firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Flanger"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -503,16 +513,6 @@
         "Effect",
         "Physical modeling",
         "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-flanger",
-      "name": "Flanger",
-      "description": "Swept-comb flanger: a fractional tap sweeps 0.2-12 ms with bipolar screaming feedback, triangle/sine/envelope-follow sweep sources and a manual hand-sweep mode. Port of the mod2-flanger firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Flanger"
       ]
     },
     {

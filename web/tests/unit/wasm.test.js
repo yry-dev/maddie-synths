@@ -16056,6 +16056,528 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-flanger')
+  const [RATE, FEEDBACK, MIX, SHAPE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [SHAPE_SETTING, DEPTH_SETTING] = [0, 1]
+  const [TRI, SINE, ENV] = [0, 1, 2]
+  const sine = (pitch, level = 5) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const noise = (level = 5) => ['audio', { wave: 3, pitch: 110, level, mode: 0 }]
+
+  // The mappings, as the core's comments state them. The tap sweeps from
+  // 12 ms at position 0 to 0.2 ms at position 1, on an exponential curve.
+  const delayMs = (pos) => 12 * (0.2 / 12) ** pos
+  const rateHz = (knob) => 0.02 * 250 ** knob
+  function feedbackOf(pot) {
+    const t = pot * 2 - 1
+    const mag = Math.abs(t)
+    if (mag < 0.08) return 0
+    const m = (mag - 0.08) / 0.92
+    const fb = 0.9 * m + (m > 0.95 ? (m - 0.95) * 3 : 0)
+    return t < 0 ? -fb : fb
+  }
+
+  // depth is the Depth setting's step: 0 to 10, each 10 %.
+  async function flanger({ rate = 0.4, feedback = 0.5, mix = 1, shape = TRI, depth = 10, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(RATE, rate)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(SHAPE_SETTING, shape)
+    engine.setSetting(DEPTH_SETTING, depth)
+    return engine
+  }
+
+  // Manual mode with feedback: the Feedback knob sets the feedback while
+  // the LFO runs, and keeps it when Rate goes fully left and the knob then
+  // sweeps the tap.
+  function goManual(engine, fbPot, pos) {
+    engine.setControl(RATE, 0.5)
+    engine.setControl(FEEDBACK, fbPot)
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(RATE, 0)
+    engine.setControl(FEEDBACK, pos)
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN1 and IN2 low unless `in1` gives IN1. Returns the output
+  // and the LED after each block.
+  function play(engine, xs, in1 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN1].buf.fill(0)
+      if (in1) engine.inputs[IN1].buf.set(in1.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // A click of `volts` every `period` samples, from sample 0.
+  function clicks(sampleRate, seconds, periodMs, volts = 2) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    const period = Math.round((periodMs * sampleRate) / 1000)
+    for (let i = 0; i < xs.length; i += period) xs[i] = volts
+    return { xs, period }
+  }
+
+  // The taps that one click made: the centroid of each run of samples above
+  // `level` volts after the click, in ms after it. A tap that reads between
+  // two samples splits the click over both, so the centroid is the
+  // fractional delay.
+  function tapsAfter(out, start, length, sampleRate, level = 0.05) {
+    const taps = []
+    let i = start
+    while (i < start + length) {
+      if (out[i] > level) {
+        let s = 0
+        let w = 0
+        while (out[i] > level) {
+          s += (i - start) * out[i]
+          w += out[i]
+          i++
+        }
+        taps.push(((s / w) * 1000) / sampleRate)
+      } else i++
+    }
+    return taps
+  }
+
+  // The sum of the samples within 3 of `center`: the size of one tap, with
+  // its sign.
+  function tapSize(out, center) {
+    let s = 0
+    for (let i = Math.round(center) - 3; i <= Math.round(center) + 3; i++) s += out[i]
+    return s
+  }
+
+  // Output power over input power at `freq`, in dB.
+  const gainDb = (r, freq, sampleRate = SR) =>
+    10 * Math.log10(powerAt(r.out, freq, sampleRate) / powerAt(r.input, freq, sampleRate))
+
+  it('starts with the audio source on the CV jack, at Triangle and 70 % depth', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([TRI, 7])
+  })
+
+  // In manual mode the tap sits where the Feedback knob puts it. The core's
+  // read(1) is the sample just written, so the tap is one sample shorter
+  // than its time in ms (0.02 ms at 48 kHz).
+  for (const sampleRate of [SR, 44100]) {
+    it(`puts a click out at 12 * (0.2 / 12) ** pos ms (less one sample) in manual mode, at ${sampleRate} Hz`, async () => {
+      for (const pos of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1]) {
+        const engine = await flanger({ rate: 0, feedback: pos, sampleRate })
+        const { xs } = clicks(sampleRate, 0.02, 1000)
+        const out = play(engine, xs)
+        const taps = tapsAfter(out, 0, xs.length, sampleRate)
+        expect(taps.length, `pos ${pos}`).toBe(1)
+        expect(Math.abs(taps[0] - (delayMs(pos) - 1000 / sampleRate)), `pos ${pos}`).toBeLessThan(0.002)
+      }
+    })
+  }
+
+  it('scales the sweep position by the Depth setting', async () => {
+    // Position 1 at 50 % depth is position 0.5: 1.55 ms. At 0 % depth the
+    // tap stays on 12 ms.
+    for (const [depth, pos] of [
+      [5, 0.5],
+      [0, 0],
+      [3, 0.3],
+    ]) {
+      const engine = await flanger({ rate: 0, feedback: 1, depth })
+      const { xs } = clicks(SR, 0.02, 1000)
+      const taps = tapsAfter(play(engine, xs), 0, xs.length, SR)
+      expect(taps.length, `depth ${depth}`).toBe(1)
+      expect(Math.abs(taps[0] - (delayMs(pos) - 1000 / SR)), `depth ${depth}`).toBeLessThan(0.002)
+    }
+  })
+
+  it('holds the tap still in manual mode, and the LED shows the position', async () => {
+    const engine = await flanger({ rate: 0, feedback: 0.6, depth: 10 })
+    const { xs, period } = clicks(SR, 1, 20)
+    const out = play(engine, xs)
+    const taps = []
+    for (let m = 0; m + period < xs.length; m += period) taps.push(...tapsAfter(out, m, period, SR))
+    expect(taps.length).toBeGreaterThan(45)
+    expect(span(taps)).toBeLessThan(1e-4)
+    expect(Math.abs(taps[0] - (delayMs(0.6) - 1000 / SR))).toBeLessThan(0.002)
+    expect(out.lights.every((l) => Math.abs(l - 0.6) < 1e-6)).toBe(true)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats a click every 12 ms at 0 % depth, each repeat the feedback times the last, at ${sampleRate} Hz`, async () => {
+      // The first tap is one sample short (see above), but the loop is the
+      // full 12 ms: the tap goes back into the line on the next sample.
+      const d = (12 * sampleRate) / 1000
+      for (const pot of [0.1, 0.25, 0.4, 0.6, 0.75, 0.9]) {
+        const fb = feedbackOf(pot)
+        const engine = await flanger({ feedback: pot, depth: 0, sampleRate })
+        const { xs } = clicks(sampleRate, 0.1, 1000, 1)
+        const out = play(engine, xs)
+        const first = tapSize(out, d - 1)
+        const second = tapSize(out, 2 * d - 1)
+        const third = tapSize(out, 3 * d - 1)
+        expect(first, `pot ${pot}`).toBeGreaterThan(0.9)
+        expect(Math.abs(second / first - fb), `pot ${pot}`).toBeLessThan(0.02 * Math.abs(fb))
+        // The int16 line truncates each sample, which matters for a small
+        // third tap: up to 0.005 off.
+        expect(Math.abs(third / second - fb), `pot ${pot}`).toBeLessThan(0.02 * Math.abs(fb) + 0.005)
+      }
+    })
+  }
+
+  it('gives no repeat with the Feedback knob near its center', async () => {
+    for (const pot of [0.5, 0.47, 0.53]) {
+      const engine = await flanger({ feedback: pot, depth: 0 })
+      const { xs } = clicks(SR, 0.1, 1000, 1)
+      const out = play(engine, xs)
+      expect(tapSize(out, 575)).toBeGreaterThan(0.9)
+      expect(Math.abs(tapSize(out, 2 * 576 - 1))).toBeLessThan(1e-3)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`cuts notches at odd multiples of 1 / (2 * delay) at mix 0.5, at ${sampleRate} Hz`, async () => {
+      // With no feedback, half the input plus half the tap cancels where the
+      // tap is half a period late, and doubles where it is a whole period
+      // late. The tap is one sample short of the formula.
+      for (const pos of [0.3, 0.6]) {
+        const tap = delayMs(pos) / 1000 - 1 / sampleRate
+        for (const k of [1, 3]) {
+          const engine = await flanger({ rate: 0, feedback: pos, mix: 0.5, sampleRate })
+          engine.setSource(CV, ...sine(Math.round(k / (2 * tap)), 1))
+          run(engine, 0.1)
+          const notch = run(engine, 0.5)
+          expect(span(notch.input)).toBeGreaterThan(1.99)
+          // A whole number of hertz is up to 0.5 Hz off the notch.
+          expect(gainDb(notch, Math.round(k / (2 * tap)), sampleRate), `pos ${pos} k ${k}`).toBeLessThan(-25)
+          const peakHz = Math.round((k + 1) / (2 * tap))
+          engine.setSource(CV, ...sine(peakHz, 1))
+          run(engine, 0.1)
+          const peak = run(engine, 0.5)
+          expect(Math.abs(gainDb(peak, peakHz, sampleRate)), `pos ${pos} k ${k}`).toBeLessThan(0.3)
+        }
+      }
+    })
+  }
+
+  it('puts the comb peaks at multiples of 1 / delay with positive feedback and half a step up with negative', async () => {
+    // Wet only, tap at 1.55 ms: peaks every 645.5 Hz. The peak gain is
+    // 1 / (1 - |fb|), and halfway between two peaks it is 1 / (1 + |fb|).
+    const loop = delayMs(0.5) / 1000
+    for (const pot of [0.9, 0.1, 0.75, 0.25]) {
+      const fb = feedbackOf(pot)
+      const engine = await flanger({ mix: 1 })
+      goManual(engine, pot, 0.5)
+      const at = fb > 0 ? [2, 2.5] : [2.5, 2]
+      const [peakHz, dipHz] = at.map((k) => k / loop)
+      // A quiet sine keeps the soft clip in the loop out of the way.
+      engine.setSource(CV, ...sine(peakHz, 0.1))
+      run(engine, 0.3)
+      const peak = run(engine, 0.5)
+      expect(span(peak.input)).toBeGreaterThan(0.19)
+      engine.setSource(CV, ...sine(dipHz, 0.1))
+      run(engine, 0.3)
+      const dip = run(engine, 0.5)
+      const peakDb = gainDb(peak, peakHz)
+      const dipDb = gainDb(dip, dipHz)
+      expect(Math.abs(peakDb - 20 * Math.log10(1 / (1 - Math.abs(fb)))), `pot ${pot}`).toBeLessThan(0.5)
+      expect(Math.abs(dipDb - 20 * Math.log10(1 / (1 + Math.abs(fb)))), `pot ${pot}`).toBeLessThan(0.5)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`sweeps the LED at 0.02 * 250 ** knob Hz with the triangle and the sine, at ${sampleRate} Hz`, async () => {
+      for (const shape of [TRI, SINE]) {
+        for (const rate of [0.5, 0.8, 1]) {
+          const engine = await flanger({ rate, shape, sampleRate })
+          const want = rateHz(rate)
+          const r = run(engine, (rate === 0.5 ? 8 : 20) / want)
+          const rises = risingEdges(r.lights, 0.5)
+          const hz = (rises.length - 1) / (((rises.at(-1) - rises[0]) * BLOCK) / sampleRate)
+          expect(Math.abs(hz / want - 1), `shape ${shape} rate ${rate}`).toBeLessThan(0.01)
+          expect(Math.min(...r.lights)).toBeLessThan(0.02)
+          expect(Math.max(...r.lights)).toBeGreaterThan(0.98)
+        }
+      }
+    })
+  }
+
+  it('sweeps linearly with the triangle and dwells at the ends with the sine', async () => {
+    // A triangle spends half its time in the middle half of its range, a
+    // raised cosine one third.
+    for (const [shape, want] of [
+      [TRI, 1 / 2],
+      [SINE, 1 / 3],
+    ]) {
+      const engine = await flanger({ rate: 0.9, shape })
+      const r = run(engine, 10 / rateHz(0.9))
+      const middle = r.lights.filter((l) => l > 0.25 && l < 0.75).length / r.lights.length
+      expect(Math.abs(middle - want), `shape ${shape}`).toBeLessThan(0.02)
+    }
+  })
+
+  it('limits the sweep to the Depth setting', async () => {
+    for (const depth of [3, 5, 8]) {
+      const engine = await flanger({ rate: 0.7, depth })
+      const r = run(engine, 3 / rateHz(0.7))
+      expect(Math.abs(Math.max(...r.lights) - depth / 10), `depth ${depth}`).toBeLessThan(0.01)
+      expect(Math.min(...r.lights)).toBeLessThan(0.01)
+    }
+  })
+
+  it('starts the sweep again from its long end on a rising edge at IN1', async () => {
+    const engine = await flanger({ rate: 0.3 })
+    const before = play(engine, new Float32Array(Math.round(1.5 * SR)))
+    expect(before.lights.at(-1)).toBeGreaterThan(0.2)
+    // IN1 low for one block, then high: the trigger starts uninitialized.
+    const in1 = new Float32Array(2 * BLOCK).fill(5, BLOCK)
+    const after = play(engine, new Float32Array(2 * BLOCK), in1)
+    expect(after.lights[0]).toBeGreaterThan(0.2)
+    expect(after.lights[1]).toBeLessThan(0.01)
+  })
+
+  it('drives the sweep with the input level in Envelope: a 30 Hz attack and a 2 Hz release', async () => {
+    // A steady 1 V is a level of 0.2, and the sweep position is twice the
+    // level. A one-pole follower at fc Hz has a time constant of
+    // 1 / (2 pi fc): 5.3 ms up and 79.6 ms down.
+    const engine = await flanger({ shape: ENV })
+    play(engine, new Float32Array(BLOCK))
+    const up = play(engine, new Float32Array(SR / 2).fill(1))
+    const tUp = (4 * BLOCK) / SR
+    const tauUp = -tUp / Math.log(1 - up.lights[3] / 0.4)
+    expect(Math.abs(tauUp / (1 / (2 * Math.PI * 30)) - 1)).toBeLessThan(0.02)
+    expect(Math.abs(up.lights.at(-1) - 0.4)).toBeLessThan(1e-4)
+    const down = play(engine, new Float32Array(SR / 2))
+    const tDown = (40 * BLOCK) / SR
+    const tauDown = -tDown / Math.log(down.lights[39] / 0.4)
+    expect(Math.abs(tauDown / (1 / (2 * Math.PI * 2)) - 1)).toBeLessThan(0.02)
+  })
+
+  it('moves the tap with the input level in Envelope: shorter when louder', async () => {
+    const taps = []
+    for (const volts of [0.5, 1.5]) {
+      const engine = await flanger({ shape: ENV, depth: 10 })
+      // A steady level, then a click on top of it. The click is short, so it
+      // moves the follower only a little: the tap gets up to 0.7 % shorter.
+      const xs = new Float32Array(SR / 2).fill(volts)
+      xs[SR / 4] += 1
+      const out = play(engine, xs)
+      const base = out[SR / 4 - 1]
+      const pos = (2 * volts) / 5
+      const t = tapsAfter(
+        out.map((v) => v - base),
+        SR / 4,
+        SR / 8,
+        SR,
+        0.01,
+      )
+      expect(t.length, `${volts} V`).toBe(1)
+      const want = delayMs(pos) - 1000 / SR
+      expect(Math.abs(t[0] / want - 1), `${volts} V`).toBeLessThan(0.015)
+      taps.push(t[0])
+    }
+    expect(taps[1]).toBeLessThan(taps[0] / 2)
+  })
+
+  it('stays bounded at the full feedback of either sign, and still moves after 10 s', async () => {
+    // The last few percent of the knob take the loop gain above 1, and the
+    // soft clip in the loop limits it below full scale.
+    for (const pot of [0, 1]) {
+      for (const src of [sine(440), noise()]) {
+        const engine = await flanger({ rate: 0.6, feedback: pot, mix: 1 })
+        engine.setSource(CV, ...src)
+        const r = run(engine, 10)
+        expect(span(r.input)).toBeGreaterThan(9)
+        expect(r.out.every(Number.isFinite)).toBe(true)
+        expect(
+          r.out.reduce((m, v) => Math.max(m, Math.abs(v)), 0),
+          `pot ${pot}`,
+        ).toBeLessThan(4.99)
+        const tail = r.out.subarray(r.out.length - SR / 2)
+        expect(span(tail), `pot ${pot}`).toBeGreaterThan(4)
+        expect(Math.abs(mean(tail)), `pot ${pot}`).toBeLessThan(0.1)
+      }
+    }
+  })
+
+  it('ends a feedback tail at exactly 0 V', async () => {
+    // The delay line holds int16 samples, so a decaying tail stops below one
+    // step and the output is then exactly 0. This says nothing about the DC
+    // blocker in the feedback loop: its state does not reach the output, so
+    // no test here can see whether it stops on a subnormal number.
+    for (const pot of [0.05, 0.95]) {
+      const engine = await flanger({ feedback: pot, mix: 1 })
+      engine.setSource(CV, ...noise())
+      const loud = run(engine, 0.3)
+      expect(span(loud.out)).toBeGreaterThan(4)
+      const quiet = play(engine, new Float32Array(SR))
+      expect(quiet.slice(-BLOCK).every((v) => v === 0)).toBe(true)
+    }
+  })
+
+  it('plays on in Envelope mode after a NaN on the audio input', async () => {
+    // The shared NaN test runs the Triangle shape, which does not read the
+    // envelope follower. A NaN used to stay in the follower for good.
+    const engine = await flanger({ shape: ENV, mix: 0.5 })
+    engine.setSource(CV, 'voltage', { volts: NaN })
+    run(engine, 0.1)
+    engine.setSource(CV, ...sine(440, 2))
+    run(engine, 0.5)
+    const loud = run(engine, 0.3)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    expect(loud.lights.every((v) => Number.isFinite(v) && v > 0.3)).toBe(true)
+    // The follower still follows: the LED falls when the input goes quiet.
+    engine.setSource(CV, ...sine(440, 0.2))
+    expect(run(engine, 1).lights.at(-1)).toBeLessThan(0.3)
+  })
+
+  it('stays bounded at 192 kHz, where the delay memory is full, at full feedback of each sign', async () => {
+    for (const pot of [0, 1]) {
+      const engine = await flanger({ feedback: pot, mix: 1, sampleRate: 192000 })
+      engine.setSource(CV, ...noise())
+      const r = run(engine, 2)
+      expect(span(r.input)).toBeGreaterThan(9)
+      expect(span(r.out)).toBeGreaterThan(4)
+      expect(shareAbove(r.out, 4.99), `feedback ${pot}`).toBeLessThan(0.01)
+      expect(Math.abs(mean(r.out)), `feedback ${pot}`).toBeLessThan(0.5)
+    }
+  })
+
+  it('puts the Envelope LED at exactly 0 after 10 s of silence', async () => {
+    // The follower state must reach 0, not stop on a subnormal number.
+    const engine = await flanger({ shape: ENV })
+    play(engine, new Float32Array(SR / 2).fill(5))
+    expect(engine.lights()[0]).toBeGreaterThan(0.99)
+    engine.setSource(CV, 'off')
+    engine.process()
+    runSilent(engine, 10)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    for (const shape of [TRI, SINE, ENV]) {
+      const engine = await flanger({ feedback: 0.9, mix: 0, shape })
+      engine.setSource(CV, ...sine(440))
+      const r = run(engine, 0.3)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    }
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const opts = { rate: 0.7, feedback: 0.8, shape: SINE }
+    const half = await flanger({ ...opts, mix: 0.5 })
+    const full = await flanger({ ...opts, mix: 1 })
+    half.setSource(CV, ...sine(330, 2))
+    full.setSource(CV, ...sine(330, 2))
+    const h = run(half, 0.5)
+    const f = run(full, 0.5)
+    expect(span(h.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
+    const blend = h.input.map((x, i) => (x + f.out[i]) / 2)
+    expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V', async () => {
+    const engine = await flanger({ feedback: 0.9, mix: 1 })
+    engine.setSource(CV, ...sine(2000))
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(engine, 0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(engine, 0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+  })
+
+  it('cycles the shape with the button and shows it in the setting: Triangle, Sine, Envelope, Triangle', async () => {
+    const engine = await flanger()
+    run(engine, BLOCK / SR)
+    for (const want of [SINE, ENV, TRI]) {
+      engine.setControl(SHAPE, 1)
+      run(engine, BLOCK / SR)
+      engine.setControl(SHAPE, 0)
+      run(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want, 10])
+    }
+  })
+
+  it('sounds the shape that the button picked, and steps on from the shape that the setting picked', async () => {
+    // From Sine, one press gives Envelope. In silence the envelope sweep
+    // sits at 0, where an LFO would move the LED.
+    const engine = await flanger({ rate: 1, shape: SINE })
+    engine.setSource(CV, 'off')
+    run(engine, BLOCK / SR)
+    engine.setControl(SHAPE, 1)
+    run(engine, BLOCK / SR)
+    engine.setControl(SHAPE, 0)
+    expect(engine.settings()).toEqual([ENV, 10])
+    const r = run(engine, 0.5)
+    expect(r.lights.every((l) => l === 0)).toBe(true)
+    engine.setSetting(SHAPE_SETTING, TRI)
+    expect(Math.max(...run(engine, 0.5).lights)).toBeGreaterThan(0.9)
+  })
+
+  it('ignores a shape outside 0 to 2 and a depth outside 0 to 10', async () => {
+    const engine = await flanger({ shape: ENV, depth: 4 })
+    for (const v of [-1, 3]) engine.setSetting(SHAPE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DEPTH_SETTING, v)
+    expect(engine.settings()).toEqual([ENV, 4])
+  })
+
+  it('clears the delay line and goes back to Triangle and 70 % depth on reset', async () => {
+    const engine = await flanger({ feedback: 0.95, shape: SINE, depth: 3 })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.2)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([TRI, 7])
+    // A line that kept its audio would play its last 12 ms again.
+    const out = play(engine, new Float32Array(2048))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Every default is above 0 (rate 0.4, feedback 0.5, mix 0.5). A NaN
+    // clamped to 0 would give manual mode, full negative feedback and a
+    // dry output. The NaNs come before any audio, so both engines start
+    // from the same LFO phase.
+    const nan = await flanger({ rate: 1, feedback: 1, mix: 1, depth: 7 })
+    for (const c of [RATE, FEEDBACK, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await flanger({ rate: 0.4, feedback: 0.5, mix: 0.5, depth: 7 })
+    nan.setSource(CV, ...sine(440))
+    ref.setSource(CV, ...sine(440))
+    const a = run(nan, 0.5)
+    const b = run(ref, 0.5)
+    expect(worstDiff(a.out, a.input)).toBeGreaterThan(0.5)
+    expect(worstDiff(a.out, b.out)).toBe(0)
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <FlangerCore.h>  // Shared flanger DSP (also used by mod2-flanger firmware)
 
 /*
 	Flanger — swept-comb flanger.
 
-	Port of firmwares/mod2-flanger/mod2-flanger.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-flanger/mod2-flanger.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Flanger firmware:
@@ -28,11 +25,26 @@
 	knob at all, so Depth lives in the context menu. In manual mode (Rate
 	fully CCW) the Feedback knob sweeps the comb by hand and the feedback
 	amount freezes, exactly as on hardware. The shape persists in the patch
-	(firmware: flash).
+	(firmware: flash; it also stores the mix and the depth there).
+	The delay arena is sized for Rack's engine rate; the firmware runs at
+	36,621 Hz. The core sets the tap and the LFO rate in milliseconds and
+	hertz, so they are the same at any rate. The DC blocker in the feedback
+	loop has a fixed coefficient per sample, so its corner moves with the
+	rate: 11.6 Hz at 36,621 Hz, 15.3 Hz at 48 kHz, 30.6 Hz at 96 kHz.
+	With no shift layer, the button changes the shape when it goes down; the
+	firmware waits for the release of a short press (under 600 ms), and it
+	makes POT1 and POT2 pick up their old values after a shift turn. The LED
+	only follows the sweep; the firmware also blinks the new shape's number
+	on it. IN1 uses a Schmitt trigger (high at 1 V, low at 0.1 V) and IN2 a
+	voltage threshold (high above 1 V); the firmware reads both as digital
+	pins. The firmware smooths its pots, but a Rack knob is not smoothed, so
+	a jump of the Feedback knob in manual mode moves the tap at once. The
+	firmware DC-blocks its audio input to remove the ADC's bias; a Rack input
+	is already bipolar, so here the input goes to the core as it is.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-flanger/mod2-flanger.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-flanger/mod2-flanger.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -147,8 +159,10 @@ struct Flanger : Mod2Module {
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).
+		// audioIn() turns a NaN into silence; the clamp below would make it
+		// +5 V.
 		if (inputs[BYPASS_INPUT].getVoltage() > 1.f)
-			out = in;
+			out = sc::audioIn(in);
 
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 
