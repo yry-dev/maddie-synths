@@ -4,8 +4,7 @@ scripts/_new_web_module.py and scripts/_check_web_modules.py, so the scaffold
 and the check-vcv report use one rule.
 
 A Rack module may have a web module when:
-  - its name starts with one of SCOPE_PREFIXES (MOD1 and MOD2 only),
-  - it is not in MI_MODULES, and
+  - its name starts with one of SCOPE_PREFIXES (MOD1 and MOD2 only), and
   - it is in the Rack build: none of the exclusion places marks it excluded.
 """
 # License: MIT, Copyright (c) 2026 Madelyn Yeary. See LICENSE.md at the repo root.
@@ -17,17 +16,11 @@ import re
 # Web modules cover the MOD1 and MOD2 platforms only.
 SCOPE_PREFIXES = ("mod1-", "mod2-")
 
-# These need the Mutable Instruments libraries, which the web module build
-# does not have. Whether they get a web module is decided later.
-MI_MODULES = ("mod2-braids", "mod2-tides")
-
 
 def scope_problem(name):
     """Why `name` may not have a web module, or None. Ignores the Rack build."""
     if not name.startswith(SCOPE_PREFIXES):
         return f"web modules cover only {' and '.join(p + '*' for p in SCOPE_PREFIXES)} modules"
-    if name in MI_MODULES:
-        return "decide later; it needs the Mutable Instruments libraries"
     return None
 
 

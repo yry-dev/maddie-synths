@@ -1,0 +1,129 @@
+{
+  "slug": "mod2-tides",
+  "name": "Tiny Tides",
+  "description": "Mutable Instruments Tides (tides2) on one jack: a looping slope that works as an oscillator or, in the Control range, as an LFO. Shape, Slope and Frequency set the wave. The button, or the Output mode setting, steps through four ways to mix the four channels onto OUT. In the AD and AR ramp modes a trigger or gate on IN1 starts each slope.",
+  "panel": {
+    "svg": "mod2-tides.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Shape",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Slope",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Frequency",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 20,
+      "max": 2000,
+      "default": 1010,
+      "unit": "Hz"
+    },
+    {
+      "index": 3,
+      "name": "Next output mode",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Output mode",
+      "default": 1,
+      "choices": ["Gates (raw ramp)", "Amplitudes (slope)", "Phases (4-phase stack)", "Frequencies (chord)"]
+    },
+    {
+      "index": 1,
+      "name": "Ramp mode",
+      "default": 1,
+      "choices": ["AD (envelope)", "Looping (cycle)", "AR (gate)"]
+    },
+    {
+      "index": 2,
+      "name": "Range",
+      "default": 1,
+      "choices": ["Control (LFO)", "Audio"]
+    },
+    {
+      "index": 3,
+      "name": "Smoothness",
+      "default": 0,
+      "choices": ["Fixed at 0.5 (no cable in IN2)", "From IN2 (0–10 V)"]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Output level",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger / gate (starts a slope in the AD and AR ramp modes)",
+      "short": "IN1",
+      "kind": "gate",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Smoothness CV (0–10 V; set Smoothness to From IN2)",
+      "short": "IN2",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "1V/Oct frequency",
+      "short": "CV",
+      "kind": "voct",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Out (the channels mixed by the output mode)",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Tiny Tides: a MOD2 port of Tides by Émilie Gillet (Mutable Instruments), based on mi_Ugens by Volker Boehm (the link goes to the arduinoMI libraries that the port builds on)",
+    "url": "https://github.com/poetaster/arduinoMI",
+    "license": "GNU General Public License v3.0",
+    "licenseUrl": "https://www.gnu.org/licenses/gpl-3.0.txt"
+  },
+  "glueLicense": "MIT"
+}

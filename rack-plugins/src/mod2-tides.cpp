@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include <TidesCore.h>  // Shared Tiny Tides rules (also used by the firmware and the web module)
 
 /*
 	Tiny Tides — Mutable Instruments Tides (tides2) tidal wave generator:
@@ -44,7 +45,8 @@
 	License), compiled from the external poetaster/arduinoMI packaging rather
 	than vendored here. (The firmware wrapper this mirrors is GPLv3 because it
 	derives from Volker Boehm's mi_Ugens; this file calls the MIT-licensed MI
-	sources directly and shares no code with it.)
+	sources directly. The two share only the rules in TidesCore.h, which are
+	MIT and were written for maddie synths.)
 */
 
 #if !__has_include(<tides2/poly_slope_generator.h>)
@@ -59,6 +61,9 @@
 #include <TIDES.h>
 // The library bodies (lookup tables + out-of-line definitions) are compiled
 // exactly once, in src/mi-libs.cpp — this file uses only the headers.
+
+// TidesCore.h names the library's modes by number; fail the build if they move.
+SC_TIDES_ASSERT_ENUMS(tides);
 
 struct TinyTides : Mod2Module {
 	enum ParamId {
@@ -83,15 +88,13 @@ struct TinyTides : Mod2Module {
 		LIGHTS_LEN
 	};
 
-	// Frequency knob range — matches firmware POT3 (20 Hz + 0..1980 Hz).
-	static constexpr float FREQ_MIN_HZ   =   20.0f;
-	static constexpr float FREQ_RANGE_HZ = 1980.0f;
-	// Control (LFO) range divides the knob frequency down to ~0.16–15.6 Hz.
-	static constexpr float CONTROL_DIV = 128.0f;
+	// The frequency knob's range (20–2000 Hz), the Control range's divisor and
+	// the output-mode rules live in TidesCore.h, shared with the firmware and
+	// the web module.
 
 	// Same block size as the firmware; parameters interpolate across a block
 	// inside Render(), so one block is also the control granularity (~0.3 ms).
-	static constexpr int BLOCK = 16;
+	static constexpr int BLOCK = sc::kTidesBlockSize;
 
 	tides::PolySlopeGenerator generator;
 	tides::PolySlopeGenerator::OutputSample out[BLOCK] = {};
@@ -99,44 +102,22 @@ struct TinyTides : Mod2Module {
 	int blockPos = 0;
 
 	// Firmware boot defaults: Amplitudes / Looping / Audio.
-	int outputMode = 1;  // 0=Gates 1=Amplitudes 2=Phases 3=Frequencies
-	int rampMode = 1;    // 0=AD 1=Looping 2=AR
-	int range = 1;       // 0=Control (LFO) 1=Audio
+	int outputMode = sc::kTidesDefaultOutputMode;  // 0=Gates 1=Amplitudes 2=Phases 3=Frequencies
+	int rampMode = sc::kTidesDefaultRampMode;      // 0=AD 1=Looping 2=AR
+	int range = sc::kTidesDefaultRange;            // 0=Control (LFO) 1=Audio
 
 	dsp::BooleanTrigger modeButton;
 
-	// Shift/level per output mode — same table as shiftForOutputMode() in the
-	// firmware (firmwares/mod2-tides/tides.h), where the derivation is
-	// documented. Paired with mixForOutputMode() below: the single OUT jack
-	// emulates Tides' four outputs by tapping/mixing channels per mode.
-	static float shiftForOutputMode(int mode) {
-		switch (mode) {
-			case 0:  return 1.0f;    // Gates (shift unused by the channel-1 tap)
-			case 1:  return 0.598f;  // Amplitudes (channel 0 at full crossfade gain)
-			case 2:  return 0.875f;  // Phases (quarter-phase spread)
-			default: return 0.7f;    // Frequencies (ratio row 14 = C-E-G-C chord)
-		}
-	}
-
-	// Single-jack multi-output emulation, same mapping as the firmware:
-	//   Gates       channel 1 — the un-shaped ramp (raw saw / gate wave)
-	//   Amplitudes  channel 0 — the classic shaped slope
-	//   Phases      4 quarter-phase copies mixed — comb/chorus thickening
-	//   Frequencies 4 ratio'd channels mixed — C-E-G-C chord stack
-	static float mixForOutputMode(int mode, const tides::PolySlopeGenerator::OutputSample& s) {
-		switch (mode) {
-			case 0:  return s.channel[1];
-			case 2:  return 0.4f * (s.channel[0] + s.channel[1] + s.channel[2] + s.channel[3]);
-			case 3:  return 0.3f * (s.channel[0] + s.channel[1] + s.channel[2] + s.channel[3]);
-			default: return s.channel[0];
-		}
-	}
+	// The single OUT jack stands in for Tides' four outputs: each output mode
+	// has a fixed shift (sc::tidesShiftForOutputMode) and taps or mixes the
+	// channels (sc::tidesMixForOutputMode). Both rules, and why each number
+	// is what it is, are in TidesCore.h.
 
 	TinyTides() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		configParam(SHAPE_PARAM, 0.f, 1.f, 0.5f, "Shape");
 		configParam(SLOPE_PARAM, 0.f, 1.f, 0.5f, "Slope");
-		configParam(FREQ_PARAM, 0.f, 1.f, 0.5f, "Frequency", " Hz", 0.f, FREQ_RANGE_HZ, FREQ_MIN_HZ);
+		configParam(FREQ_PARAM, 0.f, 1.f, 0.5f, "Frequency", " Hz", 0.f, sc::kTidesFreqRangeHz, sc::kTidesFreqMinHz);
 		configButton(MODE_PARAM, "Output mode (Gates/Amplitudes/Phases/Frequencies)");
 
 		configInput(TRIG_INPUT, "Trigger / gate");
@@ -151,9 +132,9 @@ struct TinyTides : Mod2Module {
 		generator.Init();
 		previousGateFlags = stmlib::GATE_FLAG_LOW;
 		blockPos = 0;
-		outputMode = 1;
-		rampMode = 1;
-		range = 1;
+		outputMode = sc::kTidesDefaultOutputMode;
+		rampMode = sc::kTidesDefaultRampMode;
+		range = sc::kTidesDefaultRange;
 	}
 
 	json_t* dataToJson() override {
@@ -166,22 +147,21 @@ struct TinyTides : Mod2Module {
 	}
 	void dataFromJson(json_t* root) override {
 		if (json_t* j = json_object_get(root, "outputMode"))
-			outputMode = clamp((int) json_integer_value(j), 0, 3);
+			outputMode = clamp((int) json_integer_value(j), 0, sc::kTidesOutputModeCount - 1);
 		if (json_t* j = json_object_get(root, "rampMode"))
-			rampMode = clamp((int) json_integer_value(j), 0, 2);
+			rampMode = clamp((int) json_integer_value(j), 0, sc::kTidesRampModeCount - 1);
 		if (json_t* j = json_object_get(root, "range"))
-			range = clamp((int) json_integer_value(j), 0, 1);
+			range = clamp((int) json_integer_value(j), 0, sc::kTidesRangeCount - 1);
 		mod2ReadPanelStyle(root, panelStyle);
 	}
 
 	void renderBlock(const ProcessArgs& args) {
 		// Frequency: knob 20–2000 Hz, standard 1V/Oct on the Freq jack, then
 		// normalized to cycles/sample (Render() clamps the top at 0.25).
-		float freq = FREQ_MIN_HZ + FREQ_RANGE_HZ * params[FREQ_PARAM].getValue();
-		freq *= std::pow(2.0f, inputs[CV_INPUT].getVoltage());
-		if (range == 0)
-			freq /= CONTROL_DIV;
-		const float normalizedFreq = clamp(freq * args.sampleTime, 0.0001f, 0.25f);
+		// The Control range divides it by 128 first (the core holds the rule).
+		const float freq = sc::tidesKnobHz(params[FREQ_PARAM].getValue())
+			* std::pow(2.0f, inputs[CV_INPUT].getVoltage());
+		const float normalizedFreq = sc::tidesNormalizedFreq(freq, range, args.sampleTime);
 
 		// Smoothness: 0–10 V CV -> 0..1, neutral 0.5 unpatched (hardware is a
 		// gate mapped to 0.2 / 0.8).
@@ -206,7 +186,7 @@ struct TinyTides : Mod2Module {
 			params[SLOPE_PARAM].getValue(),   // pw / slope
 			params[SHAPE_PARAM].getValue(),   // shape
 			smoothness,
-			shiftForOutputMode(outputMode),
+			sc::tidesShiftForOutputMode(outputMode),
 			gateFlags,
 			nullptr,                          // no external ramp/clock input
 			out,
@@ -216,14 +196,15 @@ struct TinyTides : Mod2Module {
 	void process(const ProcessArgs& args) override {
 		// Mode button: cycle output mode (matches the firmware short press).
 		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f))
-			outputMode = (outputMode + 1) % 4;
+			outputMode = sc::tidesNextOutputMode(outputMode);
 
 		if (blockPos == 0)
 			renderBlock(args);
 
 		// Channels are normalized floats (roughly -1..+1) -> ±5 V, the same
 		// full-scale conversion as the firmware's Clip16(x * 32768).
-		const float sample = clamp(mixForOutputMode(outputMode, out[blockPos]), -1.f, 1.f);
+		const float* c = out[blockPos].channel;
+		const float sample = clamp(sc::tidesMixForOutputMode(outputMode, c[0], c[1], c[2], c[3]), -1.f, 1.f);
 		outputs[AUDIO_OUTPUT].setVoltage(sample * 5.f);
 		lights[FEEDBACK_LIGHT].setBrightnessSmooth(std::fabs(sample), args.sampleTime);
 

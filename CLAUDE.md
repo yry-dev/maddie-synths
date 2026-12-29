@@ -109,7 +109,9 @@ with a package manager (pnpm) and a test framework (Vitest).
 - Firmware: Arduino C++ sketches built with `arduino-cli` (repo-local config
   `arduino-cli.yaml`; RP2040 core from Earle Philhower's board index).
 - VCV Rack plugin: C++11-style Rack 2 plugin (`rack-plugins/`, slug
-  `maddie-synths`, MIT), built via the SDK's `plugin.mk`.
+  `maddie-synths`), built via the SDK's `plugin.mk`. The source files are MIT
+  one by one, except Tiny Braids (`mod2-braids.cpp` and `BraidsCore.h`, GPLv3);
+  so the built package is GPL-3.0-only, as `plugin.json` states.
 - Scripts: fish (`scripts/*.fish`) wrapping Python 3 (`scripts/_*.py`,
   `scripts/panels/`, `scripts/tools/`). No Python deps manifest.
 - Hardware: KiCad projects (`hardware/`, `panels/`), OpenSCAD
@@ -222,10 +224,11 @@ Two exclusion reasons, don't conflate them:
 - **License-gated**: `mod2-breakbeats` and `mod2-sample` need a generated
   `sample.h` (Patreon-gated PCM data) that is gitignored and must never be
   committed; CI tolerates their compile failures on purpose (`_firmware.yml`
-  warns and skips). `mod2-braids`/`mod2-tides` (and the Tiny Tides Rack
-  module) need un-vendored Mutable Instruments libraries — install steps in
-  the root `README.md`; CI fetches them at the commits pinned in
-  `.github/mi-libs.env` and builds these for real.
+  warns and skips). `mod2-braids`/`mod2-tides` (the firmwares, the Tiny
+  Braids and Tiny Tides Rack modules, and their web modules) need un-vendored
+  Mutable Instruments libraries — install steps in the root `README.md`; CI
+  fetches them at the commits pinned in `.github/mi-libs.env` and builds
+  these for real. `make rack` and `make web` read them from `MI_LIB_DIR`.
 
 ## Testing / verification
 
@@ -244,7 +247,7 @@ Unit tests exist only in `web/` (`pnpm test`). The verify harness is:
   flip-flop. Run it after any porting work.
 - `make rack-dist` then `make rack-dist-check` (add `MI=1` when the build
   compiled the Mutable Instruments libraries) — checks that the package
-  carries `LICENSE.md`, `LICENSES/Apache-2.0.txt` and
+  carries `LICENSE.md`, `LICENSES/Apache-2.0.txt`, `LICENSES/GPL-3.0.txt` and
   `LICENSES/UPSTREAM-NOTICES.md` with each upstream author. `make rack-dist`
   writes that folder with `scripts/_rack_notices.py`; CI runs the same check.
 - `make dist` locally / CI — batch firmware build that skips (not aborts on)

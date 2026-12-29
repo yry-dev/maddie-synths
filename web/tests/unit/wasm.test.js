@@ -12500,3 +12500,385 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flux'))('mod2-flux behavior'
     }
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-tides'))('mod2-tides behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-tides')
+  const [SHAPE, SLOPE, FREQ, MODE] = [0, 1, 2, 3]
+  const [OUTPUT_MODE, RAMP_MODE, RANGE, SMOOTH_FROM] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [GATES, AMPLITUDES, PHASES, FREQUENCIES] = [0, 1, 2, 3]
+  const [AD, LOOPING] = [0, 1]
+
+  // One loaded web module with settings, knobs and sources applied.
+  async function tides({ settings = {}, knobs = {}, sources = {}, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    for (const [i, v] of Object.entries(settings)) engine.setSetting(Number(i), v)
+    for (const [i, v] of Object.entries(knobs)) engine.setControl(Number(i), v)
+    for (const [i, [kind, params]] of Object.entries(sources)) engine.setSource(Number(i), kind, params)
+    return engine
+  }
+
+  it('starts as the firmware boots: Amplitudes, Looping, Audio', async () => {
+    const engine = await tides()
+    expect(engine.settings().slice(0, 3)).toEqual([AMPLITUDES, LOOPING, 1])
+  })
+
+  it('steps the output mode with the button and wraps after Frequencies', async () => {
+    const engine = await tides()
+    engine.process()
+    const seen = []
+    for (let i = 0; i < 4; i++) {
+      pressButton(engine, MODE)
+      engine.process()
+      seen.push(engine.settings()[OUTPUT_MODE])
+      // One block with the button up, so the next press is a new edge.
+      engine.process()
+    }
+    expect(seen).toEqual([PHASES, FREQUENCIES, GATES, AMPLITUDES])
+  })
+
+  // The knob spans 20 to 2000 Hz, so its middle is 1010 Hz.
+  it('loops at the knob frequency, and at twice that for +1 V on CV', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      const f0 = risingZeroCrossings(render(await tides({ sampleRate }), 1))
+      const f1 = risingZeroCrossings(
+        render(await tides({ sampleRate, sources: { [CV]: ['voltage', { volts: 1 }] } }), 1),
+      )
+      expect(Math.abs(f0 - 1010), `${sampleRate} Hz`).toBeLessThan(15)
+      expect(f1 / f0, `${sampleRate} Hz`).toBeCloseTo(2, 1)
+    }
+  })
+
+  it('reads the knob in Hz at both ends', async () => {
+    const low = risingZeroCrossings(render(await tides({ knobs: { [FREQ]: 20 } }), 2)) / 2
+    const high = risingZeroCrossings(render(await tides({ knobs: { [FREQ]: 2000 } }), 1))
+    expect(Math.abs(low - 20)).toBeLessThan(1.5)
+    expect(Math.abs(high - 2000)).toBeLessThan(30)
+  })
+
+  it('divides the frequency by 128 in the Control range', async () => {
+    // 1010 Hz / 128 = 7.89 Hz: about 32 cycles in 4 s.
+    const cycles = risingZeroCrossings(render(await tides({ settings: { [RANGE]: 0 } }), 4))
+    expect(cycles).toBeGreaterThanOrEqual(30)
+    expect(cycles).toBeLessThanOrEqual(33)
+  })
+
+  it('gives a different wave in each output mode, inside +/-5 V', async () => {
+    const outs = []
+    for (const mode of [GATES, AMPLITUDES, PHASES, FREQUENCIES]) {
+      const out = render(await tides({ settings: { [OUTPUT_MODE]: mode } }), 0.5)
+      expect(
+        out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5),
+        `mode ${mode}`,
+      ).toBe(true)
+      expect(span(out), `mode ${mode}`).toBeGreaterThan(1)
+      outs.push(out)
+    }
+    for (let a = 0; a < 4; a++) {
+      for (let b = a + 1; b < 4; b++) expect(worstDiff(outs[a], outs[b]), `modes ${a} and ${b}`).toBeGreaterThan(0.5)
+    }
+  })
+
+  // TidesCore.h: the Frequencies shift picks row 14 of the library's ratio
+  // table (tides2/poly_slope_generator), the C-E-G-C chord: 1, 81/64, 3/2
+  // and 2 times the knob frequency. Amplitudes taps the one shaped slope,
+  // which has odd harmonics only.
+  it('plays a C-E-G-C chord in the Frequencies output mode, and one pitch in Amplitudes', async () => {
+    const hz = 200
+    const run = async (mode) => render(await tides({ settings: { [OUTPUT_MODE]: mode }, knobs: { [FREQ]: hz } }), 2)
+    const chord = await run(FREQUENCIES)
+    const single = await run(AMPLITUDES)
+    const share = (out, ratio) => powerAt(out, hz * ratio, SR) / powerAt(out, hz, SR)
+    expect(share(chord, 3 / 2)).toBeGreaterThan(0.2)
+    expect(share(chord, 2)).toBeGreaterThan(0.2)
+    // The third is the weakest voice of the mix, but it is there.
+    expect(share(chord, 81 / 64)).toBeGreaterThan(0.005)
+    for (const ratio of [81 / 64, 3 / 2, 2]) expect(share(single, ratio), `single, ratio ${ratio}`).toBeLessThan(0.0005)
+  })
+
+  it('holds the slope up while the gate is high in the AR ramp mode', async () => {
+    const AR = 2
+    const engine = await tides({
+      settings: { [RAMP_MODE]: AR },
+      knobs: { [FREQ]: 20 },
+      sources: { [IN1]: ['voltage', { volts: 0 }] },
+    })
+    render(engine, 0.25)
+    const low = mean(render(engine, 0.1))
+    engine.setSource(IN1, 'voltage', { volts: 5 })
+    render(engine, 0.25)
+    const held = render(engine, 0.1)
+    expect(span(held)).toBeLessThan(0.01)
+    expect(mean(held) - low).toBeGreaterThan(2)
+    engine.setSource(IN1, 'voltage', { volts: 0 })
+    render(engine, 0.25)
+    expect(Math.abs(mean(render(engine, 0.1)) - low)).toBeLessThan(0.01)
+  })
+
+  it('makes one slope for each trigger in the AD ramp mode', async () => {
+    // 20 Hz: one slope lasts 50 ms.
+    const engine = await tides({
+      settings: { [RAMP_MODE]: AD },
+      knobs: { [FREQ]: 20 },
+      sources: { [IN1]: ['trigger'] },
+    })
+    // The generator runs one slope when it starts. Let it end first.
+    render(engine, 0.25)
+    const idle = render(engine, 0.25)
+    expect(span(idle)).toBeLessThan(0.01)
+    engine.fire(IN1)
+    const slope = render(engine, 0.1)
+    expect(span(slope)).toBeGreaterThan(2)
+    const after = render(engine, 0.25)
+    expect(span(after.subarray(after.length / 2))).toBeLessThan(0.01)
+  })
+
+  it('holds smoothness at 0.5 unless the Smoothness setting reads IN2', async () => {
+    const run = async (from, volts) =>
+      render(await tides({ settings: { [SMOOTH_FROM]: from }, sources: { [IN2]: ['voltage', { volts }] } }), 0.25)
+    // Fixed: the voltage on IN2 changes nothing.
+    expect(worstDiff(await run(0, 0), await run(0, 10))).toBe(0)
+    // From IN2: 5 V is smoothness 0.5, the same as the fixed value.
+    expect(worstDiff(await run(1, 5), await run(0, 0))).toBeLessThan(1e-3)
+    // 0 V smooths the wave (a low-pass), 10 V folds it: both differ from 5 V.
+    expect(worstDiff(await run(1, 0), await run(1, 5))).toBeGreaterThan(0.2)
+    expect(worstDiff(await run(1, 10), await run(1, 5))).toBeGreaterThan(0.2)
+  })
+
+  it('shows the output level on the LED', async () => {
+    const engine = await tides()
+    render(engine, 0.1)
+    expect(engine.lights()[0]).toBeGreaterThan(0.2)
+    expect(engine.lights()[0]).toBeLessThanOrEqual(1)
+  })
+
+  it('stays inside +/-5 V with no NaN at every knob, mode and CV extreme', async () => {
+    for (const mode of [GATES, AMPLITUDES, PHASES, FREQUENCIES]) {
+      for (const ramp of [0, 1, 2]) {
+        for (const range of [0, 1]) {
+          for (const k of [0, 1]) {
+            for (const volts of [-5, 10]) {
+              const c = { mode, ramp, range, k, volts }
+              const engine = await tides({
+                settings: { [OUTPUT_MODE]: mode, [RAMP_MODE]: ramp, [RANGE]: range, [SMOOTH_FROM]: 1 },
+                knobs: { [SHAPE]: k, [SLOPE]: k, [FREQ]: k ? 2000 : 20 },
+                sources: { [IN1]: ['clock'], [IN2]: ['voltage', { volts }], [CV]: ['voltage', { volts }] },
+              })
+              const out = render(engine, 0.25)
+              expect(
+                out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5),
+                JSON.stringify(c),
+              ).toBe(true)
+            }
+          }
+        }
+      }
+    }
+  })
+
+  it('makes no sound change from a NaN on CV after the NaN is gone', async () => {
+    const engine = await tides({ sources: { [CV]: ['voltage', { volts: NaN }] } })
+    const during = render(engine, 0.1)
+    expect(during.every(Number.isFinite)).toBe(true)
+    engine.setSource(CV, 'off')
+    const after = risingZeroCrossings(render(engine, 1))
+    expect(Math.abs(after - 1010)).toBeLessThan(15)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-braids'))('mod2-braids behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-braids')
+  const [TIMBRE, MORPH, PITCH, NEXT] = [0, 1, 2, 3]
+  const [ENGINE, TRIGGER_JACK] = [0, 1]
+  const [IN1, CV] = [0, 2]
+  // Engine numbers (braids::MacroOscillatorShape).
+  const [CSAW, SINE_TRIANGLE, VOWEL, KICK, QUESTION_MARK] = [0, 3, 22, 34, 47]
+  const [FREE_RUN, ENVELOPE] = [0, 1]
+  // MIDI note 44, the middle of the pitch knob: 440 Hz * 2^((44 - 69) / 12).
+  const NOTE_44_HZ = 103.83
+
+  // One loaded web module with settings, knobs and sources applied.
+  async function braids({ settings = {}, knobs = {}, sources = {}, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    for (const [i, v] of Object.entries(settings)) engine.setSetting(Number(i), v)
+    for (const [i, v] of Object.entries(knobs)) engine.setControl(Number(i), v)
+    for (const [i, [kind, params]] of Object.entries(sources)) engine.setSource(Number(i), kind, params)
+    return engine
+  }
+
+  it('lists all 48 engines and starts on the first, free-running', async () => {
+    expect(desc.settings[ENGINE].choices).toHaveLength(48)
+    const engine = await braids()
+    expect(engine.settings()).toEqual([CSAW, FREE_RUN])
+  })
+
+  it('steps the engine with the button, and wraps after the last engine', async () => {
+    const engine = await braids()
+    engine.process()
+    pressButton(engine, NEXT)
+    engine.process()
+    expect(engine.settings()[ENGINE]).toBe(1)
+    engine.process()
+    engine.setSetting(ENGINE, QUESTION_MARK)
+    pressButton(engine, NEXT)
+    engine.process()
+    expect(engine.settings()[ENGINE]).toBe(CSAW)
+  })
+
+  // The sine end of the Sine-triangle engine has one rising zero crossing
+  // per cycle.
+  const sine = { settings: { [ENGINE]: SINE_TRIANGLE }, knobs: { [TIMBRE]: 0, [MORPH]: 0 } }
+
+  it('plays MIDI note 44 at the middle of the pitch knob, at any sample rate', async () => {
+    for (const sampleRate of [44100, 48000, 96000]) {
+      const hz = risingZeroCrossings(render(await braids({ ...sine, sampleRate }), 2)) / 2
+      expect(Math.abs(hz - NOTE_44_HZ), `${sampleRate} Hz`).toBeLessThan(1.5)
+    }
+  })
+
+  it('spans MIDI notes 24 to 64 on the pitch knob, and doubles the pitch for +1 V on CV', async () => {
+    const hz = async (note, volts = 0) => {
+      const engine = await braids({
+        ...sine,
+        knobs: { ...sine.knobs, [PITCH]: note },
+        sources: { [CV]: ['voltage', { volts }] },
+      })
+      return risingZeroCrossings(render(engine, 2)) / 2
+    }
+    expect(Math.abs((await hz(24)) - 32.7)).toBeLessThan(1)
+    expect(Math.abs((await hz(64)) - 329.63)).toBeLessThan(4)
+    expect((await hz(44, 1)) / (await hz(44))).toBeCloseTo(2, 1)
+  })
+
+  it('changes the sound with Timbre and with Morph', async () => {
+    const run = async (knobs) => render(await braids({ knobs }), 0.25)
+    const base = await run({})
+    expect(worstDiff(await run({ [TIMBRE]: 1 }), base)).toBeGreaterThan(0.5)
+    expect(worstDiff(await run({ [MORPH]: 1 }), base)).toBeGreaterThan(0.5)
+  })
+
+  it('keeps a percussive engine silent until a trigger strikes it', async () => {
+    const engine = await braids({ settings: { [ENGINE]: KICK }, sources: { [IN1]: ['trigger'] } })
+    // The oscillator strikes once when it starts, in Rack too. Let that end.
+    render(engine, 3)
+    expect(span(render(engine, 0.25))).toBeLessThan(0.05)
+    engine.fire(IN1)
+    expect(span(render(engine, 0.1))).toBeGreaterThan(1)
+    // The kick decays by itself.
+    render(engine, 3)
+    expect(span(render(engine, 0.1))).toBeLessThan(0.05)
+  })
+
+  // BraidsCore.h: engines 28..36 (Plucked to Snare), 45 and 46 get no
+  // envelope; the engines beside them (27, 37, 44, 47) are continuous. With
+  // the Trigger jack setting on Envelope and the gate low, the envelope stays
+  // shut, so a continuous engine gives exactly 0 V and the others do not.
+  it('puts the envelope on the continuous engines only', async () => {
+    const shut = async (shape) => {
+      const engine = await braids({
+        settings: { [ENGINE]: shape, [TRIGGER_JACK]: ENVELOPE },
+        sources: { [IN1]: ['trigger'] },
+      })
+      return span(render(engine, 0.25)) === 0
+    }
+    for (const shape of [27, 37, 44, QUESTION_MARK]) expect(await shut(shape), `engine ${shape}`).toBe(true)
+    for (const shape of [28, 29, 30, 31, 35, 45, 46]) expect(await shut(shape), `engine ${shape}`).toBe(false)
+  })
+
+  // A struck engine sounds at full level at once. The envelope would hold a
+  // continuous engine under 10 % in the first 5 ms (7 blocks of 32 samples,
+  // 0.01 a block).
+  it('strikes the last struck engine, Snare, at full level on a trigger', async () => {
+    const first5ms = async (shape) => {
+      const engine = await braids({
+        settings: { [ENGINE]: shape, [TRIGGER_JACK]: ENVELOPE },
+        sources: { [IN1]: ['trigger'] },
+      })
+      // Let the strike at the start end.
+      render(engine, 3)
+      engine.fire(IN1)
+      return span(render(engine, 0.005))
+    }
+    expect(await first5ms(36)).toBeGreaterThan(2)
+    expect(await first5ms(37)).toBeLessThan(1)
+  })
+
+  it('lets a continuous engine drone with the Trigger jack setting on Free-run', async () => {
+    const engine = await braids()
+    expect(span(render(engine, 0.25))).toBeGreaterThan(2)
+  })
+
+  it('opens and closes a continuous engine with the gate when the setting is Envelope', async () => {
+    const engine = await braids({
+      settings: { [TRIGGER_JACK]: ENVELOPE },
+      sources: { [IN1]: ['voltage', { volts: 0 }] },
+    })
+    expect(span(render(engine, 0.25))).toBe(0)
+    engine.setSource(IN1, 'voltage', { volts: 5 })
+    // Attack: 100 blocks of 32 samples, about 67 ms at 48 kHz.
+    const attack = render(engine, 0.2)
+    expect(span(attack.subarray(0, 480))).toBeLessThan(span(attack.subarray(attack.length - 480)))
+    expect(span(attack.subarray(attack.length - 480))).toBeGreaterThan(2)
+    engine.setSource(IN1, 'voltage', { volts: 0 })
+    // Release: 1000 blocks, about 670 ms. Half-way it is still open.
+    const release = render(engine, 0.33)
+    expect(span(release.subarray(release.length - 480))).toBeGreaterThan(0.5)
+    render(engine, 0.5)
+    expect(span(render(engine, 0.1))).toBe(0)
+  })
+
+  it('gates the vowel engines from IN1', async () => {
+    const engine = await braids({ settings: { [ENGINE]: VOWEL }, sources: { [IN1]: ['voltage', { volts: 5 }] } })
+    const open = render(engine, 0.25)
+    expect(span(open)).toBeGreaterThan(1)
+    expect(open.every(Number.isFinite)).toBe(true)
+  })
+
+  it('lights the LED while the gate is high', async () => {
+    const engine = await braids({ sources: { [IN1]: ['voltage', { volts: 5 }] } })
+    render(engine, 0.05)
+    expect(engine.lights()[0]).toBe(1)
+    engine.setSource(IN1, 'voltage', { volts: 0 })
+    render(engine, 0.5)
+    expect(engine.lights()[0]).toBeLessThan(0.01)
+  })
+
+  it('stays inside +/-5 V with no NaN in every engine at the knob and CV extremes', async () => {
+    for (let shape = 0; shape < 48; shape++) {
+      for (const k of [0, 1]) {
+        for (const volts of [-5, 10]) {
+          const engine = await braids({
+            settings: { [ENGINE]: shape, [TRIGGER_JACK]: k },
+            knobs: { [TIMBRE]: k, [MORPH]: 1 - k, [PITCH]: k ? 64 : 24 },
+            sources: { [IN1]: ['clock'], [CV]: ['voltage', { volts }] },
+          })
+          engine.setBpm(480)
+          const out = render(engine, 0.25)
+          expect(
+            out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5),
+            JSON.stringify({ shape, k, volts }),
+          ).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('sounds in every engine when a clock strikes it', async () => {
+    const silent = []
+    for (let shape = 0; shape < 48; shape++) {
+      const engine = await braids({ settings: { [ENGINE]: shape }, sources: { [IN1]: ['clock'] } })
+      if (span(render(engine, 1.5)) < 0.1) silent.push(desc.settings[ENGINE].choices[shape])
+    }
+    expect(silent).toEqual([])
+  })
+
+  it('takes a NaN on CV with no NaN on OUT, and plays on after it', async () => {
+    const engine = await braids({ ...sine, sources: { [CV]: ['voltage', { volts: NaN }] } })
+    expect(render(engine, 0.1).every(Number.isFinite)).toBe(true)
+    engine.setSource(CV, 'off')
+    // The first cycles after the change are not whole cycles of the new pitch.
+    render(engine, 0.5)
+    const hz = risingZeroCrossings(render(engine, 2)) / 2
+    expect(Math.abs(hz - NOTE_44_HZ)).toBeLessThan(1.5)
+  })
+})

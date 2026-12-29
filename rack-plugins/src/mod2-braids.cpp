@@ -1,4 +1,5 @@
 #include "plugin.hpp"
+#include <BraidsCore.h>  // Shared Tiny Braids rules (also used by the firmware and the web module)
 
 /*
 	Tiny Braids — Mutable Instruments Braids macro-oscillator: 48 synthesis
@@ -39,12 +40,16 @@
 	Library bodies are compiled once in src/mi-libs.cpp.
 
 	License:
-	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
+	GNU General Public License v3.0 — see "Carve-out: Tiny Braids" in
+	rack-plugins/LICENSE.md, and LICENSES/GPL-3.0.txt in the repo root.
+	Copyright (c) 2025 blueprint@poetaster.de (the MOD2 Braids firmware this
+	mirrors; its engine classes and envelope reach this file through
+	BraidsCore.h)
+	Copyright (c) 2026 Madelyn Yeary (the Rack module)
+	The notice lives at firmwares/hagiwo-mod2/mod2-braids/LICENSE.md.
 	Wraps the Mutable Instruments Braids DSP, Copyright (c) Émilie Gillet (MIT
 	License), compiled from the external poetaster/arduinoMI packaging rather
-	than vendored here. (The firmware wrapper this mirrors is GPLv3, (c) 2025
-	blueprint@poetaster.de; this file calls the MIT-licensed MI sources
-	directly and shares no code with it.)
+	than vendored here.
 */
 
 #if !__has_include(<braids/macro_oscillator.h>)
@@ -57,6 +62,9 @@
 #include <BRAIDS.h>
 // The library bodies (lookup tables + out-of-line definitions) are compiled
 // exactly once, in src/mi-libs.cpp — this file uses only the headers.
+
+// BraidsCore.h names the library's engines by number; fail the build if they move.
+SC_BRAIDS_ASSERT_SHAPES(braids);
 
 struct TinyBraids : Mod2Module {
 	enum ParamId {
@@ -81,13 +89,12 @@ struct TinyBraids : Mod2Module {
 		LIGHTS_LEN
 	};
 
-	// Pitch knob range — matches the firmware POT3 mapping (pitch units
-	// 3072..8192 = MIDI notes 24..64).
-	static constexpr float PITCH_MIN_NOTE = 24.0f;
-	static constexpr float PITCH_RANGE    = 40.0f;
+	// The pitch knob's range (MIDI notes 24..64), the engine classes and the
+	// envelope live in BraidsCore.h, shared with the firmware and the web
+	// module.
 
 	// Same block size as the firmware (braids.h BLOCK_SIZE).
-	static constexpr int BLOCK = 32;
+	static constexpr int BLOCK = sc::kBraidsBlockSize;
 
 	braids::MacroOscillator osc;
 	int16_t buffer[BLOCK] = {};
@@ -98,8 +105,7 @@ struct TinyBraids : Mod2Module {
 	int engine = 0;  // MacroOscillatorShape index (firmware boots at 0 = CSAW)
 	bool lastGate = false;
 	// Firmware's per-block attack/release envelope for continuous engines.
-	float envLevel = 0.f;
-	float envTarget = 0.f;
+	sc::BraidsEnvelope env;
 
 	dsp::BooleanTrigger engineButton;
 
@@ -107,7 +113,7 @@ struct TinyBraids : Mod2Module {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		configParam(TIMBRE_PARAM, 0.f, 1.f, 0.5f, "Timbre");
 		configParam(MORPH_PARAM, 0.f, 1.f, 0.5f, "Morph / colour");
-		configParam(PITCH_PARAM, 0.f, 1.f, 0.5f, "Pitch (MIDI note)", "", 0.f, PITCH_RANGE, PITCH_MIN_NOTE);
+		configParam(PITCH_PARAM, 0.f, 1.f, 0.5f, "Pitch (MIDI note)", "", 0.f, sc::kBraidsPitchRangeNote, sc::kBraidsPitchMinNote);
 		configButton(ENGINE_PARAM, "Next engine");
 
 		configInput(TRIG_INPUT, "Trigger / gate");
@@ -129,7 +135,7 @@ struct TinyBraids : Mod2Module {
 		initOsc(oscSampleRate > 0.f ? oscSampleRate : 48000.f);
 		engine = 0;
 		lastGate = false;
-		envLevel = envTarget = 0.f;
+		env.reset();
 		blockPos = 0;
 	}
 
@@ -141,7 +147,7 @@ struct TinyBraids : Mod2Module {
 	}
 	void dataFromJson(json_t* root) override {
 		if (json_t* j = json_object_get(root, "engine"))
-			engine = clamp((int) json_integer_value(j), 0, (int) braids::MACRO_OSC_SHAPE_LAST - 1);
+			engine = sc::braidsClampEngine((int) json_integer_value(j));
 		mod2ReadPanelStyle(root, panelStyle);
 	}
 
@@ -150,16 +156,13 @@ struct TinyBraids : Mod2Module {
 			initOsc(args.sampleRate);
 
 		// Pitch: knob MIDI 24-64 + 1V/Oct CV, in Braids' 1/128-semitone units.
-		const float note = PITCH_MIN_NOTE + PITCH_RANGE * params[PITCH_PARAM].getValue()
-			+ 12.f * inputs[CV_INPUT].getVoltage();
-		osc.set_pitch(clamp((int) (note * 128.f), 0, 16383));
+		osc.set_pitch(sc::braidsPitch(params[PITCH_PARAM].getValue(), inputs[CV_INPUT].getVoltage()));
 
-		const int shape = clamp(engine, 0, (int) braids::MACRO_OSC_SHAPE_LAST - 1);
+		const int shape = sc::braidsClampEngine(engine);
 		osc.set_shape(static_cast<braids::MacroOscillatorShape>(shape));
 
-		const int16_t timbre = (int16_t) (params[TIMBRE_PARAM].getValue() * 32767.f);
-		const int16_t morph = (int16_t) (params[MORPH_PARAM].getValue() * 32767.f);
-		osc.set_parameters(timbre, morph);
+		osc.set_parameters(sc::braidsParam(params[TIMBRE_PARAM].getValue()),
+			sc::braidsParam(params[MORPH_PARAM].getValue()));
 
 		// Trigger edge detection (same as the firmware).
 		const bool gateConnected = inputs[TRIG_INPUT].isConnected();
@@ -168,29 +171,15 @@ struct TinyBraids : Mod2Module {
 		const bool triggerRelease = !gate && lastGate;
 		lastGate = gate;
 
-		// Engine classes, straight from the firmware's updateBraidsAudio().
-		const bool isPercussive =
-			shape == braids::MACRO_OSC_SHAPE_PLUCKED ||
-			shape == braids::MACRO_OSC_SHAPE_BOWED ||
-			shape == braids::MACRO_OSC_SHAPE_BLOWN ||
-			shape == braids::MACRO_OSC_SHAPE_FLUTED ||
-			shape == braids::MACRO_OSC_SHAPE_STRUCK_BELL ||
-			shape == braids::MACRO_OSC_SHAPE_STRUCK_DRUM ||
-			shape == braids::MACRO_OSC_SHAPE_KICK ||
-			shape == braids::MACRO_OSC_SHAPE_SNARE ||
-			shape == braids::MACRO_OSC_SHAPE_CYMBAL ||
-			shape == braids::MACRO_OSC_SHAPE_PARTICLE_NOISE ||
-			shape == braids::MACRO_OSC_SHAPE_DIGITAL_MODULATION;
-		const bool isGated =
-			shape == braids::MACRO_OSC_SHAPE_VOWEL ||
-			shape == braids::MACRO_OSC_SHAPE_VOWEL_FOF;
+		// Engine classes: the same rule as the firmware's updateBraidsAudio().
+		const sc::BraidsEngineClass engineClass = sc::braidsEngineClass(shape);
 
-		if (isPercussive) {
+		if (engineClass == sc::BRAIDS_ENGINE_PERCUSSIVE) {
 			if (triggerFlag)
 				osc.Strike();
 			osc.Render(syncBuffer, buffer, BLOCK);
 		}
-		else if (isGated) {
+		else if (engineClass == sc::BRAIDS_ENGINE_GATED) {
 			if (triggerFlag)
 				osc.Strike();
 			memset(syncBuffer, gate ? 0xFF : 0x00, BLOCK);
@@ -203,17 +192,14 @@ struct TinyBraids : Mod2Module {
 			// free-runs — see the header comment.
 			if (triggerFlag) {
 				osc.Strike();  // reset phase
-				envTarget = 1.f;
+				env.open();
 			}
 			else if (triggerRelease) {
-				envTarget = 0.f;
+				env.close();
 			}
 			// Same per-block rates as the firmware (~67 ms attack, ~670 ms
 			// release at 48 kHz).
-			if (envTarget > envLevel)
-				envLevel = std::min(envLevel + 0.01f, envTarget);
-			else
-				envLevel = std::max(envLevel - 0.001f, 0.f);
+			const float envLevel = env.step();
 
 			osc.Render(syncBuffer, buffer, BLOCK);
 
@@ -228,7 +214,7 @@ struct TinyBraids : Mod2Module {
 		// Engine button: step to the next engine, wrapping (firmware short
 		// press; long-press-for-previous lives in the context menu instead).
 		if (engineButton.process(params[ENGINE_PARAM].getValue() > 0.5f))
-			engine = (engine + 1) % (int) braids::MACRO_OSC_SHAPE_LAST;
+			engine = sc::braidsNextEngine(engine);
 
 		if (blockPos == 0)
 			renderBlock(args);

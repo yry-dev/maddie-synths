@@ -8,8 +8,9 @@ name: Build web modules
 #
 # Called by ci.yml when one of these changes: web/**, a core
 # (firmwares/shared/SynthCore/**), a Rack panel SVG (rack-plugins/res/**, the
-# page shows them), the root Makefile (it holds the wasm build), or this
-# workflow or ci.yml. Nothing is published from here. The blog site copies the
+# page shows them), the root Makefile (it holds the wasm build), the pinned
+# Mutable Instruments commits (.github/mi-libs.env), or this workflow or
+# ci.yml. Nothing is published from here. The blog site copies the
 # embed build with its own scripts/sync-tools.sh.
 on:
   workflow_call:
@@ -72,6 +73,26 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           cache: pnpm
           cache-dependency-path: web/pnpm-lock.yaml
+
+      # The Tiny Braids and Tiny Tides web modules compile the Mutable
+      # Instruments libraries into their wasm files. The repo does not vendor
+      # them, so fetch the poetaster/arduinoMI packaging at the commits pinned
+      # in .github/mi-libs.env, as _rack.yml does. MI_LIB_DIR goes into the
+      # environment, where the root Makefile reads it in each later step. No
+      # packaging fix is needed: each glue file compiles the libraries as one
+      # translation unit.
+      - name: Install Mutable Instruments libraries
+        run: |
+          set -euo pipefail
+          source .github/mi-libs.env
+          mkdir -p mi-libs
+          curl -fsSL "https://github.com/poetaster/STMLIB/archive/${MI_STMLIB_SHA}.tar.gz" | tar xz -C mi-libs
+          curl -fsSL "https://github.com/poetaster/TIDES/archive/${MI_TIDES_SHA}.tar.gz" | tar xz -C mi-libs
+          curl -fsSL "https://github.com/poetaster/BRAIDS/archive/${MI_BRAIDS_SHA}.tar.gz" | tar xz -C mi-libs
+          mv "mi-libs/STMLIB-${MI_STMLIB_SHA}" mi-libs/STMLIB
+          mv "mi-libs/TIDES-${MI_TIDES_SHA}" mi-libs/TIDES
+          mv "mi-libs/BRAIDS-${MI_BRAIDS_SHA}" mi-libs/BRAIDS
+          echo "MI_LIB_DIR=$PWD/mi-libs" >> "$GITHUB_ENV"
 
       - name: Build web modules and page
         run: make web

@@ -22,8 +22,8 @@
 # not sure of or left out. The script prints the steps that finish the module.
 #
 # Only MOD1 and MOD2 modules in the Rack build get a web module
-# (scripts/_web_module_scope.py). The script refuses any other module, refuses
-# mod2-braids and mod2-tides for now, and never overwrites a file.
+# (scripts/_web_module_scope.py). The script refuses any other module and never
+# overwrites a file.
 #
 # License: MIT, Copyright (c) 2026 Madelyn Yeary. See LICENSE.md at the repo root.
 

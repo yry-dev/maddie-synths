@@ -12,7 +12,12 @@
 #     The line must be in a firmware or library notice, not in the notice of
 #     the shared cores. The file must also hold one "## <module> (" notice
 #     for each module in the package's plugin.json whose firmware LICENSE.md
-#     in the repo is MIT or Apache 2.0, and no other module notice.
+#     in the repo is MIT or Apache 2.0, and no other module notice;
+#   - when plugin.json lists a GPLv3 module (GPL_MODULES below, Tiny Braids):
+#     maddie-synths/LICENSES/GPL-3.0.txt, the same bytes as the repo's
+#     LICENSES/GPL-3.0.txt; that module's notice, with a line that names the
+#     firmware author (blueprint@poetaster.de); and "GPL-3.0-only" as the
+#     licence in plugin.json.
 # scripts/_rack_notices.py writes the LICENSES/ folder at `make rack-dist`.
 #
 # Usage: scripts/check-rack-dist.sh [--mi] [package.vcvplugin ...]
@@ -27,6 +32,10 @@ set -u
 
 repo_root=$(cd "$(dirname "$0")/.." && pwd)
 slug=maddie-synths
+# The Rack modules that hold GPLv3 code (rack-plugins/LICENSE.md, "Carve-out:
+# Tiny Braids"). This list is kept here by hand, apart from
+# scripts/_rack_notices.py, so a fault there still fails here.
+GPL_MODULES="mod2-braids"
 mi=0
 pkgs=""
 for arg in "$@"; do
@@ -108,11 +117,17 @@ for pkg in $pkgs; do
     fi
     want=0
     got=0
+    gpl=0
     for m in $modules; do
         lic=$(find "$repo_root/firmwares" -path "*/$m/LICENSE.md" | head -n 1)
         title=$(head -n 1 "$lic" 2>/dev/null)
         case "$title" in
             "# MIT License"|"# Apache License 2.0") ;;
+            "# GNU General Public License v3.0")
+                case " $GPL_MODULES " in
+                    *" $m "*) gpl=1 ;;
+                    *) continue ;;
+                esac ;;
             *) continue ;;
         esac
         want=$((want + 1))
@@ -124,9 +139,32 @@ for pkg in $pkgs; do
     done
     have=$(printf '%s\n' "$notices" | grep -c '^## [a-z0-9-]* (')
     if [ "$got" -eq "$want" ] && [ "$have" -eq "$want" ]; then
-        ok "$have module notices, one for each MIT or Apache 2.0 module in plugin.json"
+        ok "$have module notices, one for each MIT, Apache 2.0 or GPLv3 module in plugin.json"
     elif [ "$have" -ne "$want" ]; then
         bad "UPSTREAM-NOTICES.md has $have module notices; plugin.json needs $want"
+    fi
+
+    # A GPLv3 module puts the whole package under GPLv3: it must carry the
+    # licence text, name the firmware author, and say so in plugin.json.
+    if [ "$gpl" -eq 1 ]; then
+        if zstd -dc "$pkg" | tar -xOf - "$slug/LICENSES/GPL-3.0.txt" 2>/dev/null \
+            | cmp -s - "$repo_root/LICENSES/GPL-3.0.txt"; then
+            ok "LICENSES/GPL-3.0.txt is the repo's GPL 3.0 text"
+        else
+            bad "LICENSES/GPL-3.0.txt is missing or differs from the repo's LICENSES/GPL-3.0.txt"
+        fi
+        line=$(printf '%s\n' "$notices" | grep -m1 "Copyright.*blueprint@poetaster.de")
+        if [ -n "$line" ]; then
+            ok "notice /Copyright.*blueprint@poetaster.de/: $(printf '%s' "$line" | sed 's/^ *//')"
+        else
+            bad "UPSTREAM-NOTICES.md has no line that matches /Copyright.*blueprint@poetaster.de/"
+        fi
+        lic_id=$(zstd -dc "$pkg" | tar -xOf - "$slug/plugin.json" 2>/dev/null | jq -r '.license')
+        if [ "$lic_id" = "GPL-3.0-only" ]; then
+            ok "plugin.json license is GPL-3.0-only"
+        else
+            bad "plugin.json license is \"$lic_id\"; a package with a GPLv3 module needs GPL-3.0-only"
+        fi
     fi
     IFS='
 '
