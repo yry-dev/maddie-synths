@@ -139,7 +139,7 @@
     {
       "slug": "mod2-vco",
       "name": "VCO",
-      "description": "Six-waveform PolyBLEP oscillator (sine/tri/square/saw/FM) with 1V/Oct and octave shift. Port of the mod2-vco firmware.",
+      "description": "Six-waveform PolyBLEP oscillator (sine/tri/square/saw/FM) with 1V/Oct, octave shift, and hard sync or a gate on IN1. Port of the mod2-vco firmware.",
       "manualUrl": "",
       "tags": [
         "Oscillator"

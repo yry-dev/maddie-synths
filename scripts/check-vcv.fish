@@ -15,6 +15,7 @@
 #   8. the shared-core timers stay correct after ten minutes (scripts/_check_timers.cpp,
 #      built with the host c++), and the first edges of the Trigger Burst clock and the
 #      Logic Pair flip-flop (scripts/_check_first_edges_burst.cpp, _check_first_edges_logic.cpp)
+#      and the sync and gate of the VCO core (scripts/_check_vco_sync.cpp)
 #
 # Usage: scripts/check-vcv.fish
 # Exit status is non-zero if any check fails.
@@ -118,11 +119,11 @@ echo "== 7. MOD1 and MOD2 Rack modules with no web module (report only) =="
 # This section never changes the exit status.
 python3 "$repo_root/scripts/_check_web_modules.py" "$repo_root" report
 
-echo "== 8. core timers after ten minutes, and first edges =="
+echo "== 8. core timers after ten minutes, first edges, and the VCO sync and gate =="
 # A float timer that adds dt each sample stops after some minutes (issue #51).
 # The check program includes the pure cores directly, so it needs only the host c++.
 set -l timer_dir (mktemp -d)
-for check in _check_timers _check_first_edges_burst _check_first_edges_logic
+for check in _check_timers _check_first_edges_burst _check_first_edges_logic _check_vco_sync
     if c++ -std=c++11 -O2 -Wall -I "$core_dir" "$repo_root/scripts/$check.cpp" -o "$timer_dir/$check"
         "$timer_dir/$check"; or set fails (math $fails + 1)
     else
