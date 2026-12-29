@@ -3,7 +3,7 @@
 // Dynamics — one-knob compressor + limiter (+ trigger ducker) core.
 //
 // Used by:
-//   - firmwares/mod2-dynamics/mod2-dynamics.ino
+//   - firmwares/hagiwo-mod2/mod2-dynamics/mod2-dynamics.ino
 //   - rack-plugins/src/mod2-dynamics.cpp
 //
 // A tiny mono dynamics processor built for the 10-bit PWM output, where

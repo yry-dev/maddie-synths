@@ -3,7 +3,7 @@
 // Tremolo — LFO-driven VCA (amplitude modulation), clock-syncable.
 //
 // Used by:
-//   - firmwares/mod2-tremolo/mod2-tremolo.ino
+//   - firmwares/hagiwo-mod2/mod2-tremolo/mod2-tremolo.ino
 //   - rack-plugins/src/mod2-tremolo.cpp
 //
 // One LFO, one multiply: the whole audio-in -> process -> out path with

@@ -3,7 +3,7 @@
 // Spectral Freeze — FFT-domain infinite sustain / phase-vocoder freeze core.
 //
 // Used by:
-//   - firmwares/mod2-spectral-freeze/mod2-spectral-freeze.ino
+//   - firmwares/hagiwo-mod2/mod2-spectral-freeze/mod2-spectral-freeze.ino
 //   - rack-plugins/src/mod2-spectral-freeze.cpp
 //
 // Freeze the *spectrum* rather than the waveform: an STFT analyses the input,

@@ -3,8 +3,8 @@
 // Spiral 4Ever — auditory-illusion / Shepard-tone multi-mode generator.
 //
 // Shared core of the Spiral module. Used by:
-//   - firmwares/mod2-spiral/mod2-spiral.ino  (audio ISR calls process(1/AUDIO_FS))
-//   - rack-plugins/src/Spiral.cpp                  (process(args.sampleTime))
+//   - firmwares/hagiwo-mod2/mod2-spiral/mod2-spiral.ino  (audio ISR calls process(1/AUDIO_FS))
+//   - rack-plugins/src/mod2-spiral.cpp                   (process(args.sampleTime))
 //
 // Original "Spiral 4Ever" firmware by HAGIWO (MOD2, RP2350), refactored here so
 // the firmware and the VCV Rack port run the exact same synthesis. Nine modes:
@@ -33,8 +33,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-spiral/mod2-spiral.ino, HAGIWO's CC0
-// 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-spiral/mod2-spiral.ino,
+// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 #include "sc_dsp.h"

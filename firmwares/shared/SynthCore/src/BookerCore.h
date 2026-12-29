@@ -4,8 +4,8 @@
 // drawbars over one fundamental.
 //
 // Used by:
-//   - firmwares/mod2-booker/mod2-booker.ino  (one sample per PWM-wrap ISR)
-//   - rack-plugins/src/mod2-booker.cpp       (one sample per process())
+//   - firmwares/hagiwo-mod2/mod2-booker/mod2-booker.ino  (one sample per PWM-wrap ISR)
+//   - rack-plugins/src/mod2-booker.cpp                   (one sample per process())
 //
 // Ported from Sean Luke's GRAINS `booker` firmware. Upstream is a Mozzi sketch:
 // nine int8 sine oscillators at 16384 Hz, summed through a table of drawbar
@@ -42,9 +42,9 @@
 // License:
 // Derived from the GRAINS `booker` firmware (github.com/eclab/grains) under the
 // Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives at
-// firmwares/mod2-booker/LICENSE.md and Apache 2.0 requires it to ship with any
-// copy of this header — the cores next to it come under other terms, so don't
-// fold this one into them.
+// firmwares/hagiwo-mod2/mod2-booker/LICENSE.md and Apache 2.0 requires it to
+// ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 #include "sc_math.h"
 #include "sc_dsp.h"

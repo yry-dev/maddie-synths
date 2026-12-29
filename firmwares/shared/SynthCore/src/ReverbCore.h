@@ -3,7 +3,7 @@
 // Reverb — hall & plate algorithmic reverb core.
 //
 // Used by:
-//   - firmwares/mod2-reverb/mod2-reverb.ino
+//   - firmwares/hagiwo-mod2/mod2-reverb/mod2-reverb.ino
 //   - rack-plugins/src/mod2-reverb.cpp
 //
 // A Dattorro-style figure-8 tank (Griesinger topology): a pre-delay feeds four

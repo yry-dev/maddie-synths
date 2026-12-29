@@ -5,6 +5,7 @@
 // Used by:
 //   - firmwares/hagiwo-mod1/mod1-random-lag/mod1-random-lag.ino  (one update per loop)
 //   - rack-plugins/src/mod1-random-lag.cpp  (at audio sample rate)
+//   - web/modules/mod1-random-lag.cpp  (per sample, dt from sample rate)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //

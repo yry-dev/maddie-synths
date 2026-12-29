@@ -3,7 +3,7 @@
 // Distortion — multi-algorithm drive core.
 //
 // Used by:
-//   - firmwares/mod2-distortion/mod2-distortion.ino
+//   - firmwares/hagiwo-mod2/mod2-distortion/mod2-distortion.ino
 //   - rack-plugins/src/mod2-distortion.cpp
 //
 // Five drive flavours behind one mode switch: soft saturation (tanh), hard

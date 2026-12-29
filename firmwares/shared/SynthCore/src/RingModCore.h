@@ -3,7 +3,7 @@
 // Ring Mod — carrier-oscillator ring modulator core.
 //
 // Used by:
-//   - firmwares/mod2-ringmod/mod2-ringmod.ino
+//   - firmwares/hagiwo-mod2/mod2-ringmod/mod2-ringmod.ino
 //   - rack-plugins/src/mod2-ringmod.cpp
 //
 // Classic ring modulation of the input against an internal carrier (a phase

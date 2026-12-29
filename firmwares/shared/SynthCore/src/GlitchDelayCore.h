@@ -3,7 +3,7 @@
 // Glitch Delay — a delay whose read head misbehaves on purpose.
 //
 // Used by:
-//   - firmwares/mod2-glitch-delay/mod2-glitch-delay.ino
+//   - firmwares/hagiwo-mod2/mod2-glitch-delay/mod2-glitch-delay.ino
 //   - rack-plugins/src/mod2-glitch-delay.cpp
 //
 // Built on the same sc::DelayLine engine as DelayFxCore, but instead of one

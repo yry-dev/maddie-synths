@@ -3,7 +3,7 @@
 // Stutter — clock-aware beat-repeat / glitch core.
 //
 // Used by:
-//   - firmwares/mod2-stutter/mod2-stutter.ino
+//   - firmwares/hagiwo-mod2/mod2-stutter/mod2-stutter.ino
 //   - rack-plugins/src/mod2-stutter.cpp
 //
 // Always-recording circular buffer (sc::DelayLine over a caller-provided int16

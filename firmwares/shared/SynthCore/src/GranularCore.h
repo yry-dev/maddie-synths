@@ -3,7 +3,7 @@
 // Granular — live-buffer granular delay / cloud-texture core.
 //
 // Used by:
-//   - firmwares/mod2-granular/mod2-granular.ino
+//   - firmwares/hagiwo-mod2/mod2-granular/mod2-granular.ino
 //   - rack-plugins/src/mod2-granular.cpp
 //
 // Tiny grains scattered from a continuously-recorded buffer: Clouds-adjacent

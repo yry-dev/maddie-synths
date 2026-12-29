@@ -4,8 +4,8 @@
 // of the Flux module.
 //
 // Used by:
-//   - firmwares/mod2-flux/mod2-flux.ino  (one sample per PWM-wrap ISR)
-//   - rack-plugins/src/Flux.cpp               (one sample per process())
+//   - firmwares/hagiwo-mod2/mod2-flux/mod2-flux.ino  (one sample per PWM-wrap ISR)
+//   - rack-plugins/src/mod2-flux.cpp                 (one sample per process())
 //
 // Seven modes in three groups (selected by setMode, 0..6):
 //   RESONANCE: 0 Modal (tuned resonator bank), 1 Karplus (plucked string)
@@ -33,8 +33,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-flux/mod2-flux.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod2/mod2-flux/mod2-flux.ino, HAGIWO's
+// CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 #include "sc_dsp.h"

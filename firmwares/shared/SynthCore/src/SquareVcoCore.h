@@ -3,8 +3,8 @@
 // SquareVcoCore — square-wave VCO with sine LFO vibrato and chiptune mode.
 //
 // Used by:
-//   - firmwares/mod2-square-vco/mod2-square-vco.ino  (RP2350 @ ~36621 Hz)
-//   - rack-plugins/src/SquareVCO.cpp                       (host sample rate)
+//   - firmwares/hagiwo-mod2/mod2-square-vco/mod2-square-vco.ino  (RP2350 @ ~36621 Hz)
+//   - rack-plugins/src/mod2-square-vco.cpp                       (host sample rate)
 //
 // A phase-accumulator square oscillator (±1) whose pitch is modulated by a
 // 10 Hz sine LFO (vibrato). An optional chiptune mode imposes a 20 Hz square
@@ -15,8 +15,9 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod2-square-vco/mod2-square-vco.ino,
-// HAGIWO's CC0 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from
+// firmwares/hagiwo-mod2/mod2-square-vco/mod2-square-vco.ino, HAGIWO's CC0 1.0
+// firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 

@@ -4,8 +4,8 @@
 // one of 30 scales and chords, back out as 1 V/oct.
 //
 // Used by:
-//   - firmwares/mod1-quant/mod1-quant.ino   (HAGIWO MOD1, ATmega328P)
-//   - rack-plugins/src/mod1-quant.cpp       (VCV Rack)
+//   - firmwares/hagiwo-mod1/mod1-quant/mod1-quant.ino  (HAGIWO MOD1, ATmega328P)
+//   - rack-plugins/src/mod1-quant.cpp                  (VCV Rack)
 //
 // Pure C++: includes only sc_math.h. NO Arduino.h, rack.hpp, Pico SDK.
 // float only, no heap, no STL — must compile on AVR, RP2350 and desktop.
@@ -25,9 +25,9 @@
 // License:
 // Derived from the GRAINS `quant` firmware (github.com/eclab/grains) under the
 // Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives at
-// firmwares/mod1-quant/LICENSE.md and Apache 2.0 requires it to ship with any
-// copy of this header — the cores next to it come under other terms, so don't
-// fold this one into them.
+// firmwares/hagiwo-mod1/mod1-quant/LICENSE.md and Apache 2.0 requires it to
+// ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 #include "sc_math.h"
 

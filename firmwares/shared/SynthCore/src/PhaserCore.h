@@ -3,7 +3,7 @@
 // Phaser — 4/6/8-stage allpass phaser core.
 //
 // Used by:
-//   - firmwares/mod2-phaser/mod2-phaser.ino
+//   - firmwares/hagiwo-mod2/mod2-phaser/mod2-phaser.ino
 //   - rack-plugins/src/mod2-phaser.cpp
 //
 // A chain of first-order allpass sections (y = -a*x + x1 + a*y1) swept by a

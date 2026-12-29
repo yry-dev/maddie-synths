@@ -3,7 +3,7 @@
 // Karplus — dedicated Karplus-Strong plucked-string voice / audio processor.
 //
 // Used by:
-//   - firmwares/mod2-karplus/mod2-karplus.ino
+//   - firmwares/hagiwo-mod2/mod2-karplus/mod2-karplus.ino
 //   - rack-plugins/src/mod2-karplus.cpp
 //
 // A single tuned feedback delay line (the "string") is excited either by an

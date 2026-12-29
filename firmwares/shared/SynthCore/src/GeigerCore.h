@@ -3,8 +3,8 @@
 // Geiger engine — three-output random trigger generator / Bernoulli gate.
 //
 // Used by:
-//   - firmwares/mod1-geiger/mod1-geiger.ino  (one step per loop, dt from millis)
-//   - rack-plugins/src/mod1-geiger.cpp       (driven at audio rate, dt = args.sampleTime)
+//   - firmwares/hagiwo-mod1/mod1-geiger/mod1-geiger.ino  (one step per loop, dt from millis)
+//   - rack-plugins/src/mod1-geiger.cpp                   (driven at audio rate, dt = args.sampleTime)
 //
 // This is a *clocked utility*, not a voice: nothing is synthesised per sample.
 // A clock edge draws fresh random numbers and latches the three trigger
@@ -18,9 +18,9 @@
 // License:
 // Derived from the GRAINS `geiger` firmware (github.com/eclab/grains) under the
 // Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives at
-// firmwares/mod1-geiger/LICENSE.md and Apache 2.0 requires it to ship with any
-// copy of this header — the cores next to it come under other terms, so don't
-// fold this one into them.
+// firmwares/hagiwo-mod1/mod1-geiger/LICENSE.md and Apache 2.0 requires it to
+// ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 // sc_math.h only. sc_dsp.h would be the natural home for the PRNG, but it
 // cannot be included from a MOD1 sketch: its Biquad names coefficients B0..B2 /

@@ -3,8 +3,9 @@
 // LFO voice — shared core for the mod1-lfo module.
 //
 // Used by:
-//   - firmwares/mod1-lfo/mod1-lfo.ino  (stepped every 1 ms)
-//   - rack-plugins/src/LFO.cpp               (stepped at audio rate via args.sampleTime)
+//   - firmwares/hagiwo-mod1/mod1-lfo/mod1-lfo.ino  (stepped every 1 ms)
+//   - rack-plugins/src/mod1-lfo.cpp                (stepped at audio rate via args.sampleTime)
+//   - web/modules/mod1-lfo.cpp                     (per sample, dt from sample rate)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //
@@ -35,8 +36,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod1-lfo/mod1-lfo.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod1/mod1-lfo/mod1-lfo.ino, HAGIWO's
+// CC0 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 

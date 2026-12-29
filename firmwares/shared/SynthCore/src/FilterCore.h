@@ -3,7 +3,7 @@
 // Filter — tilt EQ + resonant cleanup filters core.
 //
 // Used by:
-//   - firmwares/mod2-filter/mod2-filter.ino
+//   - firmwares/hagiwo-mod2/mod2-filter/mod2-filter.ino
 //   - rack-plugins/src/mod2-filter.cpp
 //
 // The unglamorous patch-saver: tame a harsh source, clean rumble, tilt a mix

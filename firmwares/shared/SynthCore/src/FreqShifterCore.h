@@ -3,7 +3,7 @@
 // Freq Shifter — Bode-style single-sideband frequency shifter core.
 //
 // Used by:
-//   - firmwares/mod2-freq-shifter/mod2-freq-shifter.ino
+//   - firmwares/hagiwo-mod2/mod2-freq-shifter/mod2-freq-shifter.ino
 //   - rack-plugins/src/mod2-freq-shifter.cpp
 //
 // Very Buchla: shifts every partial by a fixed Hz amount (not a ratio), so a

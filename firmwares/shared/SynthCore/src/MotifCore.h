@@ -9,7 +9,7 @@
 // re-derived from the pattern.
 //
 // Used by:
-//   - firmwares/mod1-motif/mod1-motif.ino
+//   - firmwares/hagiwo-mod1/mod1-motif/mod1-motif.ino
 //   - rack-plugins/src/mod1-motif.cpp
 //
 // Pure C++: sc_math.h only. NO Arduino.h, rack.hpp, Pico SDK.
@@ -26,9 +26,9 @@
 //
 // Derived from the GRAINS `motif` firmware (github.com/eclab/grains) under the
 // Apache License 2.0, Copyright 2023 Sean Luke. The upstream notice lives at
-// firmwares/mod1-motif/LICENSE.md and Apache 2.0 requires it to ship with any
-// copy of this header — the cores next to it come under other terms, so don't
-// fold this one into them.
+// firmwares/hagiwo-mod1/mod1-motif/LICENSE.md and Apache 2.0 requires it to
+// ship with any copy of this header — the cores next to it come under other
+// terms, so don't fold this one into them.
 
 #include "sc_math.h"
 

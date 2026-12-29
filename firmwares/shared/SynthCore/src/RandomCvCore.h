@@ -3,15 +3,17 @@
 // Random CV sequencer core — shared by mod1-random-cv firmware and VCV Rack.
 //
 // Used by:
-//   - firmwares/mod1-random-cv/mod1-random-cv.ino  (advances on digital clock edge)
-//   - rack-plugins/src/RandomCV.cpp                       (clock from SchmittTrigger)
+//   - firmwares/hagiwo-mod1/mod1-random-cv/mod1-random-cv.ino  (advances on digital clock edge)
+//   - rack-plugins/src/mod1-random-cv.cpp                      (clock from SchmittTrigger)
+//   - web/modules/mod1-random-cv.cpp                           (per sample, one step per clock edge)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod1-random-cv/mod1-random-cv.ino, HAGIWO's
-// CC0 1.0 firmware; CC0 places no conditions on derivative works.
+// library. Derived from
+// firmwares/hagiwo-mod1/mod1-random-cv/mod1-random-cv.ino, HAGIWO's CC0 1.0
+// firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 

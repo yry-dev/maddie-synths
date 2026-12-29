@@ -3,8 +3,9 @@
 // Envelope-generator voice — the shared core of the EG module.
 //
 // Used by:
-//   - firmwares/mod1-eg/mod1-eg.ino   (1 ms loop tick, analogRead/PWM)
-//   - rack-plugins/src/Eg.cpp               (audio rate, Rack params/outputs)
+//   - firmwares/hagiwo-mod1/mod1-eg/mod1-eg.ino  (1 ms loop tick, analogRead/PWM)
+//   - rack-plugins/src/mod1-eg.cpp               (audio rate, Rack params/outputs)
+//   - web/modules/mod1-eg.cpp                    (per sample, dt from sample rate)
 //
 // 3-output AR envelope with an end-of-cycle (EoC) gate pulse.
 //
@@ -12,8 +13,8 @@
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
-// library. Derived from firmwares/mod1-eg/mod1-eg.ino, HAGIWO's CC0 1.0
-// firmware; CC0 places no conditions on derivative works.
+// library. Derived from firmwares/hagiwo-mod1/mod1-eg/mod1-eg.ino, HAGIWO's CC0
+// 1.0 firmware; CC0 places no conditions on derivative works.
 
 #include "sc_math.h"
 

@@ -11,8 +11,8 @@
 // so the interface is step()-per-tick rather than process(dt).
 //
 // Used by:
-//   - firmwares/mod1-arp/mod1-arp.ino    (clock jack edge -> step())
-//   - rack-plugins/src/mod1-arp.cpp      (clock from dsp::SchmittTrigger)
+//   - firmwares/hagiwo-mod1/mod1-arp/mod1-arp.ino  (clock jack edge -> step())
+//   - rack-plugins/src/mod1-arp.cpp                (clock from dsp::SchmittTrigger)
 //
 // Pure C++: depends only on sc_math.h. No Arduino / Rack / Pico SDK.
 //
@@ -29,9 +29,9 @@
 // License:
 // Derived from the GRAINS `arp` firmware (github.com/eclab/grains) under the
 // Apache License 2.0, Copyright 2025 Sean Luke. The upstream notice lives at
-// firmwares/mod1-arp/LICENSE.md and Apache 2.0 requires it to ship with any
-// copy of this header — the cores next to it come under other terms, so don't
-// fold this one into them.
+// firmwares/hagiwo-mod1/mod1-arp/LICENSE.md and Apache 2.0 requires it to ship
+// with any copy of this header — the cores next to it come under other terms,
+// so don't fold this one into them.
 
 #include "sc_math.h"
 

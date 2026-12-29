@@ -3,7 +3,7 @@
 // Resonator — Rings-like tuned resonator bank core.
 //
 // Used by:
-//   - firmwares/mod2-resonator/mod2-resonator.ino
+//   - firmwares/hagiwo-mod2/mod2-resonator/mod2-resonator.ino
 //   - rack-plugins/src/mod2-resonator.cpp
 //
 // External audio (or a gate-triggered internal noise-burst exciter) excites a
