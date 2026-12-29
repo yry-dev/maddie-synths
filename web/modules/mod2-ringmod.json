@@ -1,0 +1,97 @@
+{
+  "slug": "mod2-ringmod",
+  "name": "Ring Mod",
+  "description": "Ring Mod: the audio on the CV jack is multiplied by an internal carrier that morphs from sine to square. The button changes the carrier mode (Fixed, Track the input pitch, S&H), IN1 restarts the carrier or picks a random one, a gate on IN2 drops it an octave, and a setting blends in AM.",
+  "panel": { "svg": "mod2-ringmod.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Carrier freq (0.5 Hz → 5 kHz; Track: ratio 0.25 → 4)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.55
+    },
+    {
+      "index": 1,
+      "name": "Carrier shape (sine → triangle → square)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Mode (Fixed / Track / S&H)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "AM blend (dry leak through the multiply)",
+      "default": 0,
+      "choices": ["0% (ring mod)", "25%", "50%", "75%", "100% (AM)"]
+    }
+  ],
+  "lights": [{ "index": 0, "name": "Carrier (blinks at a slow carrier)", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Hard sync (S&H: new random carrier)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Octave-drop gate (>1 V = −1 oct)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Ring Mod by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

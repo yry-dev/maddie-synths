@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <RingModCore.h>  // Shared ring mod DSP (also used by mod2-ringmod firmware)
 
 /*
 	Ring Mod — carrier-oscillator ring modulator.
 
-	Port of firmwares/mod2-ringmod/mod2-ringmod.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-ringmod/mod2-ringmod.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Ring Mod firmware:
@@ -27,10 +24,18 @@
 	second shift layer (hold BUTTON + turn POT2 = AM <-> ring-mod blend) has
 	no spare knob at all, so the AM blend lives in the context menu. The mode
 	persists in the patch (firmware: flash).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press, and it makes POT1 and
+	POT2 pick up their old values after a shift turn. The LED only follows
+	the carrier; the firmware also blinks the new mode's number on it. IN1
+	and IN2 use Rack's voltage thresholds (IN1: rises at 1 V, falls at
+	0.1 V; IN2: high above 1 V); the firmware reads them as digital pins.
+	The firmware DC-blocks its audio input to remove the ADC's bias; a Rack
+	input is already bipolar, so here the input goes to the core as it is.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-ringmod/mod2-ringmod.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-ringmod/mod2-ringmod.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

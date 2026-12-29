@@ -426,6 +426,16 @@
         "Distortion",
         "Digital"
       ]
+    },
+    {
+      "slug": "mod2-ringmod",
+      "name": "Ring Mod",
+      "description": "Carrier-oscillator ring modulator: sine-to-square morphing phase-continuous carrier, AM blend, and Fixed / pitch-Track / S&H carrier modes with hard sync and an octave-drop gate. Port of the mod2-ringmod firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Ring modulator"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -490,16 +500,6 @@
       "tags": [
         "Effect",
         "Phaser"
-      ]
-    },
-    {
-      "slug": "mod2-ringmod",
-      "name": "Ring Mod",
-      "description": "Carrier-oscillator ring modulator: sine-to-square morphing phase-continuous carrier, AM blend, and Fixed / pitch-Track / S&H carrier modes with hard sync and an octave-drop gate. Port of the mod2-ringmod firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Ring modulator"
       ]
     },
     {

@@ -136,6 +136,7 @@ extern Model* modelTremolo;
 extern Model* modelWavefolder;
 extern Model* modelDistortion;
 extern Model* modelBitcrusher;
+extern Model* modelRingMod;
 // WIP: Claude-generated maddie synths originals, excluded from the build.
 // See the matching WIP block in plugin.cpp for how to re-enable one.
 // extern Model* modelDelay;
@@ -144,7 +145,6 @@ extern Model* modelBitcrusher;
 // extern Model* modelResonator;
 // extern Model* modelFlanger;
 // extern Model* modelPhaser;
-// extern Model* modelRingMod;
 // mod2 FX batch (WIP: all Claude-generated originals)
 // extern Model* modelFilter;
 // extern Model* modelDynamics;

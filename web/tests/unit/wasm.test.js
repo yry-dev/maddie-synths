@@ -14450,3 +14450,387 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     expect(worstDiff(r.out, r.input)).toBeGreaterThan(0)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-ringmod')
+  const [FREQ, SHAPE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const BLEND = 0
+  const [FIXED, TRACK, SH] = [0, 1, 2]
+  const sine = (level = 5, pitch = 440) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const saw = (level = 5, pitch = 110) => ['audio', { wave: 0, pitch, level, mode: 0 }]
+  // A steady 5 V input is 1 inside the core, so the output is 5 V times the
+  // carrier: the tests read the carrier's frequency straight off the output.
+  const steady = ['voltage', { volts: 5 }]
+
+  // sc::ringModCarrierHz: 0.5 * 10000 ** knob. freqKnob() inverts it.
+  const carrierHz = (knob) => 0.5 * 10000 ** knob
+  const freqKnob = (hz) => Math.log10(hz / 0.5) / 4
+  // sc::ringModTrackRatio: 0.25 * 16 ** knob, so a ratio of 2 is knob 0.75.
+  const RATIO_2 = 0.75
+
+  // The wasm on the bench. run() returns the span it ran: the CV and IN1
+  // inputs, the output and the LED after each block.
+  async function ringmod({
+    freq = 0.55,
+    shape = 0,
+    mix = 1,
+    blend = 0,
+    presses = 0,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = {
+        input: new Float32Array(blocks * BLOCK),
+        sync: new Float32Array(blocks * BLOCK),
+        out: new Float32Array(blocks * BLOCK),
+        lights: [],
+      }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.sync.set(engine.inputs[IN1].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(FREQ, freq)
+    engine.setControl(SHAPE, shape)
+    engine.setControl(MIX, mix)
+    engine.setSetting(BLEND, blend)
+    engine.setSource(CV, ...source)
+    // Each press cycles the mode: Fixed, Track, S&H. The button's trigger
+    // must see the button up for one block before the first press.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core glides the carrier to a new frequency in a few ms.
+    run(0.1)
+    return { engine, run }
+  }
+
+  // The amplitude of one frequency, in volts.
+  const amplitudeAt = (out, freq, sampleRate = SR) => 2 * Math.sqrt(powerAt(out, freq, sampleRate))
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const peak = (xs) => Math.max(...xs.map(Math.abs))
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`gives the sum and difference frequencies at half the input level each, at ${sampleRate} Hz`, async () => {
+      // A sine carrier at fc times a sine at fin is half a sine at fin + fc
+      // plus half a sine at fin - fc, with nothing left at fin.
+      const { run } = await ringmod({ freq: freqKnob(100), sampleRate })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 440, sampleRate)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 540, sampleRate) - 2.5)).toBeLessThan(0.05)
+      expect(Math.abs(amplitudeAt(r.out, 340, sampleRate) - 2.5)).toBeLessThan(0.05)
+      expect(amplitudeAt(r.out, 440, sampleRate)).toBeLessThan(0.05)
+    })
+  }
+
+  for (const knob of [0.4, 0.6, 0.8]) {
+    const fc = carrierHz(knob)
+    it(`moves the sidebands to 1000 +/- ${fc.toFixed(1)} Hz with the frequency knob at ${knob}`, async () => {
+      const { run } = await ringmod({ freq: knob, source: sine(5, 1000) })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 1000 + fc) - 2.5)).toBeLessThan(0.1)
+      expect(Math.abs(amplitudeAt(r.out, 1000 - fc) - 2.5)).toBeLessThan(0.1)
+      expect(amplitudeAt(r.out, 1000)).toBeLessThan(0.05)
+    })
+  }
+
+  for (const knob of [0.3, 0.6, 0.9]) {
+    it(`runs the carrier at 0.5 * 10000 ** ${knob} Hz in Fixed mode`, async () => {
+      const { run } = await ringmod({ freq: knob, source: steady })
+      const r = run(1)
+      expect(Math.abs(mean(r.input) - 5)).toBeLessThan(1e-6)
+      expect(Math.abs(risingZeroCrossings(r.out) - carrierHz(knob))).toBeLessThanOrEqual(1)
+      // A sine carrier at full level: 5 V peak, 5 / sqrt(2) V RMS.
+      expect(Math.abs(peak(r.out) - 5)).toBeLessThan(0.01)
+      expect(Math.abs(rms(r.out) - 5 / Math.SQRT2)).toBeLessThan(0.02)
+    })
+  }
+
+  for (const level of [5, 0.5]) {
+    it(`keeps the output under the input peak at every shape, with a ${level} V input`, async () => {
+      for (const shape of [0, 0.25, 0.5, 0.75, 1]) {
+        const { run } = await ringmod({ shape, source: sine(level) })
+        const r = run(0.5)
+        expect(peak(r.input)).toBeGreaterThan(level * 0.99)
+        expect(peak(r.out)).toBeLessThanOrEqual(peak(r.input) * 1.0001)
+        expect(peak(r.out)).toBeGreaterThan(level * 0.9)
+      }
+      // A sine carrier gives 1 / sqrt(2) of the input's RMS.
+      const { run } = await ringmod({ source: sine(level) })
+      const r = run(1)
+      expect(Math.abs(rms(r.out) / rms(r.input) - Math.SQRT1_2)).toBeLessThan(0.01)
+    })
+  }
+
+  // Each shape's first and third sidebands, as a share of the input level.
+  // A triangle's harmonics are 8 / pi^2 and 8 / (9 pi^2); the core's square
+  // is a steep trapezoid, just under a square's 4 / pi and 4 / (3 pi). The
+  // halfway sine-triangle blend keeps both waves in phase: its fundamental
+  // is (1 + 8 / pi^2) / 2.
+  const TRI = 8 / Math.PI ** 2
+  const shapes = [
+    ['sine', 0, 1 / 2, 0],
+    ['halfway to triangle', 0.25, (1 + TRI) / 4, TRI / 9 / 4],
+    ['triangle', 0.5, TRI / 2, TRI / 9 / 2],
+  ]
+  for (const [name, shape, first, third] of shapes) {
+    it(`gives the ${name} carrier's sidebands: ${first.toFixed(3)} and ${third.toFixed(3)} of the input`, async () => {
+      const { run } = await ringmod({ freq: freqKnob(100), shape })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 440)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 540) / 5 - first)).toBeLessThan(0.005)
+      expect(Math.abs(amplitudeAt(r.out, 340) / 5 - first)).toBeLessThan(0.005)
+      expect(Math.abs(amplitudeAt(r.out, 740) / 5 - third)).toBeLessThan(0.005)
+    })
+  }
+
+  it("gives the square carrier's sidebands just under a square's 4 / pi and 4 / (3 pi)", async () => {
+    const { run } = await ringmod({ freq: freqKnob(100), shape: 1 })
+    const r = run(1)
+    expect(amplitudeAt(r.input, 440)).toBeGreaterThan(4.95)
+    const first = amplitudeAt(r.out, 540) / 5
+    const third = amplitudeAt(r.out, 740) / 5
+    expect(first).toBeLessThanOrEqual(2 / Math.PI + 0.002)
+    expect(first).toBeGreaterThan(2 / Math.PI - 0.02)
+    expect(third).toBeLessThanOrEqual(2 / (3 * Math.PI) + 0.002)
+    expect(third).toBeGreaterThan(2 / (3 * Math.PI) - 0.02)
+  })
+
+  // The core's AM blend b: carrier * (1 - b / 2) + b / 2. A sine input then
+  // keeps b / 2 of its level, and each sideband gets (1 - b / 2) / 2.
+  for (const step of [0, 1, 2, 4]) {
+    const b = step / 4
+    it(`keeps ${b / 2} of the input and ${(1 - b / 2) / 2} in each sideband at AM blend ${b * 100}%`, async () => {
+      const { engine, run } = await ringmod({ freq: freqKnob(100), blend: step })
+      expect(engine.settings()).toEqual([step])
+      const r = run(1)
+      expect(amplitudeAt(r.input, 440)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 440) / 5 - b / 2)).toBeLessThan(0.005)
+      expect(Math.abs(amplitudeAt(r.out, 540) / 5 - (1 - b / 2) / 2)).toBeLessThan(0.005)
+    })
+  }
+
+  it('ignores an AM blend setting outside 0 to 4', async () => {
+    const { engine } = await ringmod({ blend: 2 })
+    for (const v of [-1, 5]) {
+      engine.setSetting(BLEND, v)
+      expect(engine.settings()).toEqual([2])
+    }
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await ringmod({ shape: 1, mix: 0 })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the ring-modulated output at mix 0.5', async () => {
+    const half = (await ringmod({ shape: 0.7, mix: 0.5 })).run(0.5)
+    const full = (await ringmod({ shape: 0.7, mix: 1 })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
+    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
+  })
+
+  it('drops the carrier an octave while IN2 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await ringmod({ freq: freqKnob(400), source: steady })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    expect(Math.abs(risingZeroCrossings(run(1).out) - 200)).toBeLessThanOrEqual(1)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.1)
+    expect(Math.abs(risingZeroCrossings(run(1).out) - 400)).toBeLessThanOrEqual(1)
+  })
+
+  it('drops the carrier an octave for half of each beat with the bench clock on IN2 at 120 BPM', async () => {
+    // A 50% gate: half of each second at 400 Hz and half at 200 Hz, 300
+    // cycles in all, less a little for the glide at each change.
+    const { engine, run } = await ringmod({ freq: freqKnob(400), source: steady })
+    engine.setSource(IN2, 'clock')
+    run(0.5)
+    const n = risingZeroCrossings(run(2).out) / 2
+    expect(n).toBeGreaterThan(290)
+    expect(n).toBeLessThan(305)
+  })
+
+  // Indices where the IN1 input crosses 1 V upward: the sync trigger's edges.
+  const syncEdges = (r) => risingEdges(r.sync, 1)
+
+  it('restarts the carrier at zero on each rising edge on IN1', async () => {
+    // A 100 Hz carrier and a 150 Hz clock (9000 BPM): each edge restarts
+    // the sine, so the output repeats at 150 Hz.
+    const { engine, run } = await ringmod({ freq: freqKnob(100), source: steady })
+    engine.setBpm(9000)
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(1)
+    const edges = syncEdges(r)
+    expect(edges.length).toBeGreaterThan(140)
+    // One sample after phase 0: 5 V * sin(2 pi * 100 / 48000).
+    for (const i of edges) expect(Math.abs(r.out[i])).toBeLessThan(0.07)
+    expect(powerAt(r.out, 150, SR)).toBeGreaterThan(10 * powerAt(r.out, 100, SR))
+  })
+
+  it('restarts the triangle and the square carrier near zero too', async () => {
+    // With the triangle a quarter cycle behind the sine, a sync put the
+    // carrier at -3 V (shape 0.3) or -5 V (shape 1): a click on every edge.
+    for (const shape of [0.3, 0.5, 1]) {
+      const { engine, run } = await ringmod({ freq: freqKnob(100), shape, source: steady })
+      engine.setBpm(9000)
+      engine.setSource(IN1, 'clock')
+      run(0.1)
+      const r = run(1)
+      const edges = syncEdges(r)
+      expect(edges.length).toBeGreaterThan(140)
+      for (const i of edges) expect(Math.abs(r.out[i]), `shape ${shape}`).toBeLessThan(0.5)
+    }
+  })
+
+  it('restarts the carrier on each beat with the bench clock on IN1 at 120 BPM', async () => {
+    const { engine, run } = await ringmod({ freq: freqKnob(7), source: steady })
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(3)
+    const edges = syncEdges(r)
+    expect(edges.length).toBe(6)
+    // A 7 Hz carrier is far from zero at most beats without the sync.
+    for (const i of edges) expect(Math.abs(r.out[i])).toBeLessThan(0.01)
+  })
+
+  // The core's tracker starts at 220 Hz, so these tests use other pitches:
+  // a test at 220 Hz would pass with no pitch search at all.
+  it('tracks a 300 Hz sine in Track mode and puts the carrier at twice its pitch', async () => {
+    // Carrier 600 Hz: sidebands at 300 and 900 Hz, half the input each.
+    const { run } = await ringmod({ freq: RATIO_2, presses: TRACK, source: sine(5, 300) })
+    run(0.5)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 300)).toBeGreaterThan(4.95)
+    expect(Math.abs(amplitudeAt(r.out, 900) - 2.5)).toBeLessThan(0.1)
+    expect(Math.abs(amplitudeAt(r.out, 300) - 2.5)).toBeLessThan(0.1)
+  })
+
+  it('tracks a quiet 0.05 V sine as well as a loud one', async () => {
+    const { run } = await ringmod({ freq: RATIO_2, presses: TRACK, source: sine(0.05, 300) })
+    run(0.5)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 300)).toBeGreaterThan(0.0495)
+    expect(Math.abs(amplitudeAt(r.out, 900) - 0.025)).toBeLessThan(0.001)
+  })
+
+  it('tracks a 110 Hz saw and follows it to 165 Hz', async () => {
+    // The frequency knob at 0.6 gives a ratio of 0.25 * 16 ** 0.6 = 1.32. A
+    // ratio that is not a simple fraction keeps the sidebands of the saw's
+    // harmonics apart. A saw's fundamental is 2 / pi of its peak, so its sum
+    // sideband is 1 / pi of the peak.
+    const ratio = 0.25 * 16 ** 0.6
+    const { engine, run } = await ringmod({ freq: 0.6, presses: TRACK, source: saw(5, 110) })
+    run(0.5)
+    const low = run(1)
+    expect(amplitudeAt(low.input, 110)).toBeGreaterThan(3)
+    expect(Math.abs(amplitudeAt(low.out, 110 * (1 + ratio)) / 5 - 1 / Math.PI)).toBeLessThan(0.01)
+    engine.setSource(CV, ...saw(5, 165))
+    run(0.5)
+    const high = run(1)
+    // The tracker reads the higher saw a fraction of a hertz off, and the
+    // sideband's energy spreads into the next bins.
+    expect(Math.abs(amplitudeAt(high.out, 165 * (1 + ratio)) / 5 - 1 / Math.PI)).toBeLessThan(0.02)
+    expect(amplitudeAt(high.out, 110 * (1 + ratio))).toBeLessThan(0.05)
+  })
+
+  it('ignores the pitch of the input in Fixed mode', async () => {
+    // Without Track mode the carrier stays at 0.5 * 10000 ** 0.75 = 50 Hz.
+    const { run } = await ringmod({ freq: RATIO_2, source: sine(5, 300) })
+    const r = run(1)
+    expect(Math.abs(amplitudeAt(r.out, 300 + carrierHz(RATIO_2)) - 2.5)).toBeLessThan(0.1)
+    expect(amplitudeAt(r.out, 900)).toBeLessThan(0.05)
+  })
+
+  it('picks a new random carrier from 50 Hz to 2 kHz on each beat in S&H mode, at 120 BPM', async () => {
+    const { engine, run } = await ringmod({ presses: SH, source: steady })
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(4)
+    const edges = syncEdges(r)
+    expect(edges.length).toBe(8)
+    const rates = []
+    for (let k = 0; k + 1 < edges.length; k++) {
+      // Skip the first 50 ms of each beat: the glide to the new frequency.
+      const from = edges[k] + 0.05 * SR
+      const part = r.out.slice(from, edges[k + 1])
+      rates.push(risingZeroCrossings(part) / (part.length / SR))
+    }
+    for (const hz of rates) {
+      expect(hz).toBeGreaterThan(45)
+      expect(hz).toBeLessThan(2050)
+    }
+    expect(new Set(rates.map(Math.round)).size).toBeGreaterThanOrEqual(5)
+  })
+
+  it('ignores the frequency knob in S&H mode', async () => {
+    const runs = []
+    for (const freq of [0.2, 0.9]) {
+      const { engine, run } = await ringmod({ freq, presses: SH, source: steady })
+      engine.setSource(IN1, 'clock')
+      // The carrier glides from the knob's frequency before the first edge;
+      // compare from the third beat on.
+      run(1)
+      runs.push(run(1).out)
+    }
+    expect(span(runs[0])).toBeGreaterThan(9)
+    expect(worstDiff(runs[0], runs[1])).toBeLessThan(1e-4)
+  })
+
+  it('goes back to Fixed mode after three presses', async () => {
+    const { run } = await ringmod({ freq: 0.6, presses: 3, source: steady })
+    expect(Math.abs(risingZeroCrossings(run(1).out) - carrierHz(0.6))).toBeLessThanOrEqual(1)
+  })
+
+  it('goes back to Fixed mode on reset, and keeps the AM blend', async () => {
+    const { engine, run } = await ringmod({ freq: 0.6, blend: 3, presses: SH, source: steady })
+    engine.wm.wm_reset()
+    run(0.1)
+    // 75% blend on a steady 1: 0.625 * carrier + 0.375, times 5 V.
+    const r = run(1)
+    expect(engine.settings()).toEqual([3])
+    expect(Math.abs(risingZeroCrossings(r.out.map((v) => v - 1.875)) - carrierHz(0.6))).toBeLessThanOrEqual(1)
+    expect(Math.abs(mean(r.out) - 1.875)).toBeLessThan(0.02)
+  })
+
+  it('blinks the LED with a 1 Hz carrier', async () => {
+    const { run } = await ringmod({ freq: freqKnob(1) })
+    const r = run(2)
+    expect(Math.min(...r.lights)).toBeLessThan(0.01)
+    expect(Math.max(...r.lights)).toBeGreaterThan(0.99)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Frequency at 0.9 and mix at 0 (dry). The defaults are 0.55 (79.4 Hz)
+    // and full mix. Both prove the default path: a NaN clamped to 0 would
+    // give 0.5 Hz and a dry output.
+    const { engine, run } = await ringmod({ freq: 0.9, mix: 0, source: steady })
+    engine.wm.wm_set_control(FREQ, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.1)
+    const r = run(1)
+    expect(Math.abs(risingZeroCrossings(r.out) - carrierHz(0.55))).toBeLessThanOrEqual(1)
+  })
+})

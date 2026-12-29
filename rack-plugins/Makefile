@@ -70,7 +70,6 @@ WIP_SOURCES := \
 	src/mod2-resonator.cpp \
 	src/mod2-reverb.cpp \
 	src/mod2-reverse-delay.cpp \
-	src/mod2-ringmod.cpp \
 	src/mod2-spectral-freeze.cpp \
 	src/mod2-stutter.cpp \
 	src/mod2-tape-echo.cpp

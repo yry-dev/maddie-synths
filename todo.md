@@ -33,7 +33,7 @@ first. Do the items in order, one at a time.
 - [ ] mod2-wavefolder (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-distortion (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-bitcrusher (all steps done but step 8: listen in Rack and on the page)
-- [ ] mod2-ringmod
+- [ ] mod2-ringmod (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-filter
 - [ ] mod2-dynamics
 
