@@ -405,6 +405,16 @@
         "Distortion",
         "Effect"
       ]
+    },
+    {
+      "slug": "mod2-distortion",
+      "name": "Distortion",
+      "description": "Multi-algorithm drive: Soft / Hard / Tube / Foldback / Fuzz waveshapers with 2x-oversampled shaping, auto level compensation, tilt tone and wet/dry parallel drive. Port of the mod2-distortion firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Distortion"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -439,16 +449,6 @@
         "Effect",
         "Delay",
         "Tape"
-      ]
-    },
-    {
-      "slug": "mod2-distortion",
-      "name": "Distortion",
-      "description": "Multi-algorithm drive: Soft / Hard / Tube / Foldback / Fuzz waveshapers with 2x-oversampled shaping, auto level compensation, tilt tone and wet/dry parallel drive. Port of the mod2-distortion firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Distortion"
       ]
     },
     {

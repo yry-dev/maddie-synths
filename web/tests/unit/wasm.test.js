@@ -13643,3 +13643,399 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefold
     expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distortion behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-distortion')
+  const [DRIVE, TONE, MIX, ALGO] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [SOFT, HARD, TUBE, FOLD, FUZZ] = [0, 1, 2, 3, 4]
+  const NAMES = ['Soft', 'Hard', 'Tube', 'Foldback', 'Fuzz']
+  const sine = (level, pitch = 440) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const DT = f(1 / SR)
+  const TWO_PI_F = f(6.28318530717958647692)
+
+  // sc::onePoleCoef (sc_dsp.h).
+  const onePole = (fc, dt) => {
+    const a = f(f(TWO_PI_F * fc) * dt)
+    return a > f(0.99) ? f(0.99) : a
+  }
+
+  // sc::distortionDriveGain: 10 to the power of 1.7 times the knob.
+  const driveGain = (knob) => f(Math.pow(10, f(f(1.7) * scClamp(f(knob), 0, 1))))
+
+  // DistortionCore::shape() for a mode and a drive gain.
+  function shape(mode, drive, x) {
+    if (mode === HARD) return scClamp(f(f(1.2) * x), -1, 1)
+    if (mode === TUBE) {
+      const bias = f(f(0.25) + f(f(0.1) * scClamp(f(drive * f(0.05)), 0, 1)))
+      return f(f(Math.tanh(f(x + bias))) - f(Math.tanh(bias)))
+    }
+    if (mode === FOLD) {
+      let t = f(f(f(0.25) * x) + f(0.25))
+      t = f(t - Math.floor(t))
+      return f(f(4 * Math.abs(f(t - 0.5))) - 1)
+    }
+    if (mode === FUZZ) {
+      return x >= 0 ? f(1 - f(Math.exp(f(-2 * x)))) : f(f(-0.8) * f(1 - f(Math.exp(f(f(1.5) * x)))))
+    }
+    return f(Math.tanh(x))
+  }
+
+  // DistortionCore::updateComp(): Foldback probes its peak, the other modes
+  // their end value.
+  function compFor(mode, drive) {
+    const ref = f(0.4)
+    const probe = f(drive * ref)
+    const y = mode === FOLD ? Math.min(probe, 1) : Math.abs(shape(mode, drive, probe))
+    return scClamp(f(ref / (y > f(1e-4) ? y : f(1e-4))), 0.25, 6)
+  }
+
+  // A JS copy of sc::DistortionCore and the glue's wm_process(), in 32-bit
+  // floats. block() takes one block of the IN2 and CV jacks and the controls,
+  // and returns the output and the LED after the block.
+  function distortionRef() {
+    const c = { drive: 1, tone: 0.5, wet: 1, mode: SOFT }
+    let [prevIn, tiltLp, gateEnv, comp, lastDrive, lastMode, dcX1, dcY1] = [0, 0, 0, 1, -1, 255, 0, 0]
+    let button = 'unset'
+    let led = 0
+
+    function process(x) {
+      if (c.drive !== lastDrive || c.mode !== lastMode) {
+        ;[lastDrive, lastMode] = [c.drive, c.mode]
+        comp = compFor(c.mode, c.drive)
+      }
+      const mid = f(f(0.5) * f(prevIn + x))
+      prevIn = x
+      let y = f(f(0.5) * f(shape(c.mode, c.drive, f(c.drive * mid)) + shape(c.mode, c.drive, f(c.drive * x))))
+      y = f(y * comp)
+      if (c.mode === FUZZ) {
+        gateEnv = f(gateEnv + f(f(Math.abs(x) - gateEnv) * onePole(20, DT)))
+        const g = scClamp(f(gateEnv * f(1 / f(0.03))), 0, 1)
+        y = f(y * f(g * g))
+      }
+      tiltLp = f(tiltLp + f(f(y - tiltLp) * onePole(1200, DT)))
+      y = f(2 * f(f(f(1 - c.tone) * tiltLp) + f(c.tone * f(y - tiltLp))))
+      const dc = f(f(y - dcX1) + f(f(0.998) * dcY1))
+      ;[dcX1, dcY1] = [y, dc]
+      y = scClamp(dc, -1.2, 1.2)
+      return f(x + f(f(y - x) * c.wet))
+    }
+
+    return {
+      block(bypass, audio, controls) {
+        const down = controls[ALGO] > 0.5
+        if (button === 'low' && down) c.mode = (c.mode + 1) % 5
+        button = down ? 'high' : 'low'
+        c.drive = driveGain(controls[DRIVE])
+        c.tone = controls[TONE]
+        c.wet = controls[MIX]
+        const out = new Float32Array(audio.length)
+        for (let i = 0; i < audio.length; i++) {
+          const x = f(audio[i] / 5)
+          // The core runs in bypass too; only its output is replaced.
+          let y = process(x)
+          if (bypass[i] > 1) y = x
+          out[i] = f(scClamp(y, -1, 1) * 5)
+          // wm::SmoothLight with lambda 30.
+          const b = Math.abs(y)
+          led = b < led ? f(led + f(f(f(b - led) * 30) * DT)) : b
+        }
+        return { out, light: scClamp(led, 0, 1) }
+      },
+    }
+  }
+
+  // The wasm and the reference, driven block by block with the same jacks and
+  // controls. run() returns the span it ran: the CV input, the wasm output and
+  // LED, and the reference output and LED.
+  async function distortion({ drive = 0.3, tone = 0.5, mix = 1, presses = 0, level = 5, pitch = 440 } = {}) {
+    const { engine } = await load(desc)
+    const ref = distortionRef()
+    const controls = [0.3, 0.5, 1, 0].map(f)
+    const set = (i, v) => {
+      engine.setControl(i, v)
+      controls[i] = f(v)
+    }
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * SR) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
+      r.ref = new Float32Array(blocks * BLOCK)
+      r.lights = []
+      r.refLights = []
+      for (let b = 0; b < blocks; b++) {
+        const out = engine.process()[0].buf
+        const audio = engine.inputs[CV].buf
+        const { out: refOut, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
+        r.input.set(audio, b * BLOCK)
+        r.out.set(out, b * BLOCK)
+        r.ref.set(refOut, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+        r.refLights.push(light)
+      }
+      return r
+    }
+    set(DRIVE, drive)
+    set(TONE, tone)
+    set(MIX, mix)
+    engine.setSource(CV, ...sine(level, pitch))
+    // Each press cycles the algorithm: Soft, Hard, Tube, Foldback, Fuzz. The
+    // button's trigger must see the button up for one block before the first
+    // press.
+    run(BLOCK / SR)
+    for (let i = 0; i < presses; i++) {
+      set(ALGO, 1)
+      run(BLOCK / SR)
+      set(ALGO, 0)
+      run(BLOCK / SR)
+    }
+    return { engine, run, set, controls }
+  }
+
+  // The amplitude of one frequency, in volts. One second of a whole number of
+  // cycles puts the frequency on a Goertzel bin.
+  const amplitudeAt = (out, freq) => 2 * Math.sqrt(powerAt(out, freq, SR))
+
+  // The fundamental of the static shaper, in volts: a 5 V * `amp` sine through
+  // shape() and the level compensation, with no oversampling, no tone tilt and
+  // no DC blocker. At 440 Hz those three change the fundamental by well under
+  // 1 percent with the tone knob at the middle.
+  function staticFundamental(mode, knob, amp = 1) {
+    const drive = driveGain(knob)
+    const comp = compFor(mode, drive)
+    const N = 4096
+    let a1 = 0
+    for (let i = 0; i < N; i++) {
+      const s = Math.sin((2 * Math.PI * i) / N)
+      a1 += shape(mode, drive, f(drive * f(amp * s))) * s
+    }
+    return Math.abs(5 * comp * ((2 * a1) / N))
+  }
+
+  // The RMS of a signal.
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  const cases = [
+    ['Soft', { presses: SOFT }],
+    ['Hard', { drive: 0.6, presses: HARD }],
+    ['Tube', { drive: 0.8, presses: TUBE }],
+    ['Foldback', { drive: 0.7, presses: FOLD }],
+    ['Fuzz', { drive: 1, presses: FUZZ }],
+    ['Soft again after five presses', { drive: 0.5, presses: 5 }],
+    ['Tube with the tone knob at 0', { drive: 0.5, tone: 0, presses: TUBE }],
+    ['Hard with the tone knob at 1', { drive: 0.5, tone: 1, presses: HARD }],
+    ['Foldback at half mix', { drive: 0.9, mix: 0.5, presses: FOLD }],
+    ['Fuzz on a quiet input', { drive: 1, level: 0.05, presses: FUZZ }],
+  ]
+  for (const [name, opts] of cases) {
+    it(`matches the core sample for sample: ${name}`, async () => {
+      const { run } = await distortion(opts)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(1.9 * (opts.level ?? 5))
+      expect(span(r.out)).toBeGreaterThan(0.01)
+      expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+      expect(worstDiff(r.lights, r.refLights)).toBeLessThan(1e-4)
+    })
+  }
+
+  it('matches the core through each algorithm change', async () => {
+    const { run, set } = await distortion({ drive: 0.6 })
+    const r = [run(0.1)]
+    for (let i = 0; i < 6; i++) {
+      set(ALGO, 1)
+      r.push(run(BLOCK / SR))
+      set(ALGO, 0)
+      r.push(run(0.05))
+    }
+    for (const part of r) expect(worstDiff(part.out, part.ref)).toBeLessThan(1e-3)
+  })
+
+  it('gives each algorithm its own output', async () => {
+    const outs = []
+    for (const presses of [SOFT, HARD, TUBE, FOLD, FUZZ]) {
+      const { run } = await distortion({ drive: 0.6, presses })
+      outs.push(run(0.3).out)
+    }
+    for (let a = 0; a < outs.length; a++) {
+      for (let b = a + 1; b < outs.length; b++) expect(worstDiff(outs[a], outs[b])).toBeGreaterThan(0.3)
+    }
+  })
+
+  // The drive knob sets the gain G = 10 ** (1.7 * knob) before the shaper,
+  // and the level compensation scales the output by 0.4 / |shape(0.4 * G)|.
+  for (const [mode, knob] of [
+    [SOFT, 0],
+    [SOFT, 0.5],
+    [HARD, 0],
+    [HARD, 0.1],
+    [HARD, 1],
+    [TUBE, 0.4],
+    [FOLD, 0.3],
+    [FUZZ, 0.6],
+  ]) {
+    it(`gives the fundamental of the shaper formula: ${NAMES[mode]} with the drive knob at ${knob}`, async () => {
+      const { run } = await distortion({ drive: knob, presses: mode })
+      run(0.5)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      const want = staticFundamental(mode, knob)
+      expect(want).toBeGreaterThan(1)
+      expect(Math.abs(amplitudeAt(r.out, 440) - want) / want).toBeLessThan(0.01)
+    })
+  }
+
+  it('flattens Hard into a 2 V square at the top of the drive knob', async () => {
+    // G = 50 clips everything above 1 / 60 of the peak; the compensation is
+    // 0.4, so the square is +/-2 V and its fundamental is 4 / pi * 2 V.
+    const { run } = await distortion({ drive: 1, presses: HARD })
+    run(0.5)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(Math.abs(amplitudeAt(r.out, 440) - (4 / Math.PI) * 2)).toBeLessThan(0.03)
+  })
+
+  it('keeps the Foldback level within 4 dB of a 2 V input across the drive knob', async () => {
+    // A 2 V sine is the compensation's own probe level. The compensation used
+    // to probe the end value, which falls to 0 at a driven probe of 2, 6, 10:
+    // then the level rose 11.7 dB and clipped.
+    for (let knob = 0; knob <= 1.0001; knob += 0.05) {
+      const { run } = await distortion({ drive: knob, level: 2, presses: FOLD })
+      run(0.2)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(3.9)
+      const db = 20 * Math.log10(rms(r.out) / rms(r.input))
+      expect(db).toBeLessThan(1)
+      expect(db).toBeGreaterThan(-4)
+    }
+  })
+
+  it('keeps Foldback off the output clamp with a 5 V input across the drive knob', async () => {
+    // The old probe pushed the fold against the +/-5 V clamp at the nulls.
+    // Below 0.3 the fold gain is low and the peak of the sine itself is at
+    // 5 V, so the test starts there.
+    for (let knob = 0.3; knob <= 1.0001; knob += 0.05) {
+      const { run } = await distortion({ drive: knob, level: 5, presses: FOLD })
+      run(0.2)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(shareAbove(r.out, 4.99), `drive ${knob}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('tilts the tone around 1.2 kHz: the one-pole low band at 0, the high band at 1', async () => {
+    // Tone 0 gives 2 * LP(y), tone 1 gives 2 * (y - LP(y)), where LP is the
+    // one-pole y += a * (x - y) with a = 2 pi * 1200 / 48000.
+    const a = 2 * Math.PI * (1200 / SR)
+    const w = 2 * Math.PI * (440 / SR)
+    const re = 1 - (1 - a) * Math.cos(w)
+    const im = (1 - a) * Math.sin(w)
+    const lp = { re: (a * re) / (re * re + im * im), im: (-a * im) / (re * re + im * im) }
+    const lowGain = 2 * Math.hypot(lp.re, lp.im)
+    const highGain = 2 * Math.hypot(1 - lp.re, -lp.im)
+    // A 2 V input keeps the doubled low band under the output clamp.
+    const flat = staticFundamental(SOFT, 0, 0.4)
+    for (const [tone, gain] of [
+      [0, lowGain],
+      [0.5, 1],
+      [1, highGain],
+    ]) {
+      const { run } = await distortion({ drive: 0, tone, level: 2 })
+      run(0.5)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(3.9)
+      expect(Math.max(...r.out.map(Math.abs))).toBeLessThan(4.9)
+      expect(Math.abs(amplitudeAt(r.out, 440) - flat * gain) / (flat * gain)).toBeLessThan(0.01)
+    }
+    expect(lowGain).toBeGreaterThan(1.8)
+    expect(highGain).toBeLessThan(0.8)
+  })
+
+  it('takes out the DC that Tube and Fuzz make', async () => {
+    for (const mode of [TUBE, FUZZ]) {
+      // The static curve's mean, as the core would give it with no DC blocker.
+      const drive = driveGain(1)
+      const comp = compFor(mode, drive)
+      let dc = 0
+      for (let i = 0; i < 4096; i++) dc += shape(mode, drive, f(drive * Math.sin((2 * Math.PI * i) / 4096)))
+      dc = Math.abs((5 * comp * dc) / 4096)
+      expect(dc).toBeGreaterThan(0.1)
+      const { run } = await distortion({ drive: 1, presses: mode })
+      run(1)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(Math.abs(mean(r.out))).toBeLessThan(dc / 100)
+    }
+  })
+
+  it('chokes Fuzz on a quiet input: the gate squares the input level over 0.03', async () => {
+    // A 0.05 V sine is 0.01 in the core. Its mean size, 0.02 / pi, sits in
+    // the 20 Hz follower; the gate is (0.02 / pi / 0.03) ** 2 = 0.045.
+    const gate = (0.02 / Math.PI / 0.03) ** 2
+    const { run } = await distortion({ drive: 1, level: 0.05, presses: FUZZ })
+    run(0.5)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(0.099)
+    const want = staticFundamental(FUZZ, 1, 0.01) * gate
+    expect(Math.abs(amplitudeAt(r.out, 440) - want) / want).toBeLessThan(0.02)
+    // At 0.5 V the follower sits above 0.03, so the gate is open.
+    const open = await distortion({ drive: 1, level: 0.5, presses: FUZZ })
+    open.run(0.5)
+    const loud = open.run(1)
+    const openWant = staticFundamental(FUZZ, 1, 0.1)
+    expect(Math.abs(amplitudeAt(loud.out, 440) - openWant) / openWant).toBeLessThan(0.02)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await distortion({ drive: 1, mix: 0, presses: FOLD })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const half = (await distortion({ drive: 0.5, mix: 0.5, presses: TUBE })).run(0.5)
+    const full = (await distortion({ drive: 0.5, mix: 1, presses: TUBE })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
+    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and drives at 1 V', async () => {
+    const { engine, run } = await distortion({ drive: 0.7, presses: HARD })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    const dry = run(0.3)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(0.3)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+    expect(worstDiff(wet.out, wet.ref)).toBeLessThan(1e-3)
+  })
+
+  it('lights the LED with the output level, and darkens it with no input', async () => {
+    const { engine, run } = await distortion({ drive: 0.5 })
+    const lit = run(0.5)
+    expect(lit.lights.at(-1)).toBeGreaterThan(0.3)
+    engine.setSource(CV, 'off')
+    const dark = run(1)
+    // The tone filter and the DC blocker ring out in the first half second.
+    expect(Math.max(...dark.out.subarray(SR / 2).map(Math.abs))).toBeLessThan(1e-3)
+    expect(dark.lights.at(-1)).toBeLessThan(1e-3)
+    expect(worstDiff(dark.lights, dark.refLights)).toBeLessThan(1e-4)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    const { engine, run, controls } = await distortion({ drive: 1, presses: HARD })
+    engine.wm.wm_set_control(DRIVE, NaN)
+    controls[DRIVE] = f(0.3)
+    const r = run(0.3)
+    expect(span(r.out)).toBeGreaterThan(2)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+  })
+})

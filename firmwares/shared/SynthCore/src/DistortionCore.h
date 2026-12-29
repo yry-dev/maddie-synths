@@ -104,11 +104,19 @@ struct DistortionCore {
   }
 
   // Auto output-level compensation: normalise the shaper's response to a
-  // nominal 0.4 input so mode/drive changes don't jump volume. Clamped —
-  // foldback can null the probe amplitude and would otherwise explode.
+  // nominal 0.4 input so mode/drive changes don't jump volume. Clamped so a
+  // near-silent probe cannot explode the gain.
+  //
+  // Foldback probes its peak, not the end value. The fold reaches 1 once the
+  // driven probe passes 1, but the end value swings back to 0 at a driven
+  // probe of 2, 6, 10 and so on. With the end value, a 2 V sine came out
+  // between 0 dB and +11.7 dB as the drive knob turned, and clipped at the
+  // loud points. With the peak, it stays between +0.2 dB and -3.5 dB. The
+  // other shapers rise with their input, so their end value is their peak.
   void updateComp() {
     const float ref = 0.4f;
-    const float y = fabsf(shape(drive * ref));
+    const float y = mode == DISTORTION_FOLD ? fminf(drive * ref, 1.0f)
+                                            : fabsf(shape(drive * ref));
     comp = clampf(ref / (y > 1e-4f ? y : 1e-4f), 0.25f, 6.0f);
   }
 

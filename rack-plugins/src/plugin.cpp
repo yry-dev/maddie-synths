@@ -54,6 +54,7 @@ void init(Plugin* p) {
 	// list below.
 	p->addModel(modelTremolo);
 	p->addModel(modelWavefolder);
+	p->addModel(modelDistortion);
 	// WIP: the modules below are Claude-generated maddie synths originals (no
 	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
@@ -62,7 +63,6 @@ void init(Plugin* p) {
 	// p->addModel(modelBitcrusher);
 	// p->addModel(modelDelay);
 	// p->addModel(modelTapeEcho);
-	// p->addModel(modelDistortion);
 	// p->addModel(modelChorus);
 	// p->addModel(modelResonator);
 	// p->addModel(modelFlanger);

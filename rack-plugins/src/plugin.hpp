@@ -134,12 +134,12 @@ extern Model* modelTinyBraids;
 // moved out of the WIP list below.
 extern Model* modelTremolo;
 extern Model* modelWavefolder;
+extern Model* modelDistortion;
 // WIP: Claude-generated maddie synths originals, excluded from the build.
 // See the matching WIP block in plugin.cpp for how to re-enable one.
 // extern Model* modelBitcrusher;
 // extern Model* modelDelay;
 // extern Model* modelTapeEcho;
-// extern Model* modelDistortion;
 // extern Model* modelChorus;
 // extern Model* modelResonator;
 // extern Model* modelFlanger;

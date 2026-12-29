@@ -57,7 +57,6 @@ WIP_SOURCES := \
 	src/mod2-chorus.cpp \
 	src/mod2-comb.cpp \
 	src/mod2-delay.cpp \
-	src/mod2-distortion.cpp \
 	src/mod2-dynamics.cpp \
 	src/mod2-filter.cpp \
 	src/mod2-flanger.cpp \
