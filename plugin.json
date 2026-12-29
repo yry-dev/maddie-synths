@@ -16,7 +16,7 @@
     {
       "slug": "mod1-butterfly",
       "name": "Butterfly",
-      "description": "Lorenz attractor chaotic CV generator. Port of the mod1-butterfly firmware.",
+      "description": "Lorenz attractor chaotic CV generator. Port of the mod1-butterfly firmware (original by Robert Heel).",
       "manualUrl": "",
       "tags": [
         "Random",
@@ -27,7 +27,7 @@
     {
       "slug": "mod2-claves",
       "name": "Claves",
-      "description": "Tunable claves / woodblock percussion voice with sine-triangle morph and 1V/Oct pitch. Port of the mod2-claves firmware.",
+      "description": "Tunable claves / woodblock percussion voice with sine-triangle morph and 1V/Oct pitch. Port of the mod2-claves firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Drum",
@@ -37,7 +37,7 @@
     {
       "slug": "mod1-eg",
       "name": "Envelope",
-      "description": "3-output AR envelope generator with end-of-cycle gate. Port of the mod1-eg firmware.",
+      "description": "3-output AR envelope generator with end-of-cycle pulse. Port of the mod1-eg firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Envelope generator",
@@ -47,7 +47,7 @@
     {
       "slug": "mod1-dual-ad-env",
       "name": "Dual ENV",
-      "description": "Dual attack-decay envelope generator with shared time controls and per-trigger random variation. Port of the mod1-dual-ad-env firmware.",
+      "description": "Dual attack-decay envelope generator with shared time controls and per-trigger random variation. Port of the mod1-dual-ad-env firmware (original by Robert Heel).",
       "manualUrl": "",
       "tags": [
         "Envelope generator"
@@ -56,7 +56,7 @@
     {
       "slug": "mod1-lfo",
       "name": "LFO",
-      "description": "Multi-waveform LFO (sine, triangle, square, saw, reverse-saw, DC) with CV over rate, wave and level. Port of the mod1-lfo firmware.",
+      "description": "Multi-waveform LFO (sine, triangle, square, saw, reverse-saw, DC) with CV over rate, wave and level. Port of the mod1-lfo firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Low-frequency oscillator",
@@ -66,7 +66,7 @@
     {
       "slug": "mod1-euclidean",
       "name": "Euclidean",
-      "description": "8/16-step Euclidean rhythm sequencer with probability gating. Port of the mod1-euclidean firmware.",
+      "description": "8/16-step Euclidean rhythm sequencer with probability gating. Port of the mod1-euclidean firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Sequencer",
@@ -76,7 +76,7 @@
     {
       "slug": "mod1-logic-pair",
       "name": "Logic Pair",
-      "description": "Dual boolean-logic gate processor (AND/OR/XOR/compare/max-min/flip-flop) on two gate/CV inputs. Port of the mod1-logic-pair firmware.",
+      "description": "Dual boolean-logic gate processor (AND/OR/XOR/compare/max-min/flip-flop) on two gate/CV inputs. Port of the mod1-logic-pair firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Logic",
@@ -86,7 +86,7 @@
     {
       "slug": "mod1-random-cv",
       "name": "Random CV",
-      "description": "Periodic random CV sequencer with selectable step length and gate probability. Port of the mod1-random-cv firmware.",
+      "description": "Periodic random CV sequencer with selectable step length and trigger probability. Port of the mod1-random-cv firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Sequencer",
@@ -97,7 +97,7 @@
     {
       "slug": "mod1-random-lag",
       "name": "Rnd + Lag",
-      "description": "Random walk CV generator with exponentially-lagged follower output and gravity mode. Port of the mod1-random-lag firmware.",
+      "description": "Random walk CV generator with exponentially-lagged follower output and gravity mode. Port of the mod1-random-lag firmware (original by Robert Heel).",
       "manualUrl": "",
       "tags": [
         "Random",
@@ -107,7 +107,7 @@
     {
       "slug": "mod1-trigger-burst",
       "name": "Trig Burst",
-      "description": "Clock-syncable trigger burst generator: fires N triggers at a clock-divided interval on each input trigger. Port of the mod1-trigger-burst firmware.",
+      "description": "Clock-syncable trigger burst generator: fires N triggers at a clock-divided interval on each input trigger. Port of the mod1-trigger-burst firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Sequencer",
@@ -117,7 +117,7 @@
     {
       "slug": "mod1-tap-tempo",
       "name": "Tap Tempo",
-      "description": "4-output tap-tempo master clock with fixed and variable multiply and two divide outputs. Port of the mod1-tap-tempo firmware.",
+      "description": "4-output tap-tempo master clock with fixed and variable multiply and two divide outputs. Port of the mod1-tap-tempo firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Clock generator",
@@ -128,7 +128,7 @@
     {
       "slug": "mod1-terrain-lfo",
       "name": "Terrain LFO",
-      "description": "Procedurally generated triple-wavetable chaotic LFO with detuned outputs and probabilistic slow-mo. Port of the mod1-terrain-lfo firmware.",
+      "description": "Procedurally generated triple-wavetable chaotic LFO with detuned outputs and probabilistic slow-mo. Port of the mod1-terrain-lfo firmware (original by Robert Heel).",
       "manualUrl": "",
       "tags": [
         "Low-frequency oscillator",
@@ -139,7 +139,7 @@
     {
       "slug": "mod2-vco",
       "name": "VCO",
-      "description": "Six-waveform PolyBLEP oscillator (sine/tri/square/saw/FM) with 1V/Oct, octave shift, and hard sync or a gate on IN1. Port of the mod2-vco firmware.",
+      "description": "Six-waveform PolyBLEP oscillator (sine/tri/square/saw/FM) with 1V/Oct, octave shift, and hard sync or a gate on IN1. Port of the mod2-vco firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Oscillator"
@@ -148,7 +148,7 @@
     {
       "slug": "mod2-square-vco",
       "name": "Square VCO",
-      "description": "Square-wave VCO with sine-LFO vibrato and chiptune octave-toggle mode. Port of the mod2-square-vco firmware.",
+      "description": "Square-wave VCO with sine-LFO vibrato and chiptune octave-toggle mode. Port of the mod2-square-vco firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Oscillator",
@@ -158,7 +158,7 @@
     {
       "slug": "mod2-clap",
       "name": "Clap",
-      "description": "TR-808-style hand-clap: band-pass filtered noise bursts with an exponential reverb tail. Port of the mod2-clap firmware.",
+      "description": "TR-808-style hand-clap: band-pass filtered noise bursts with an exponential noise tail. Port of the mod2-clap firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Drum",
@@ -167,8 +167,8 @@
     },
     {
       "slug": "mod2-hihat",
-      "name": "Hihat",
-      "description": "White/blue-noise hi-hat: band-pass filtered noise with adjustable decay shape. Port of the mod2-hihat firmware.",
+      "name": "HiHat",
+      "description": "White/blue-noise hi-hat: band-pass filtered noise with adjustable decay shape. Port of the mod2-hihat firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Drum",
@@ -178,7 +178,7 @@
     {
       "slug": "mod2-kick",
       "name": "Kick",
-      "description": "Sine-wave kick drum with exponential pitch sweep, soft-clip and decay. Port of the mod2-kick firmware.",
+      "description": "Sine-wave kick drum with exponential pitch sweep, soft-clip and decay. Port of the mod2-kick firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Drum"
@@ -187,7 +187,7 @@
     {
       "slug": "mod2-fm-drum",
       "name": "FM Drum",
-      "description": "Two-operator FM percussion voice (carrier+modulator FM, ratio/index/amp envelopes, tanh soft-clip). Port of the mod2-fm-drum firmware.",
+      "description": "Two-operator FM percussion voice (carrier+modulator FM, ratio/index/amp envelopes, tanh soft-clip). Port of the mod2-fm-drum firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Drum"
@@ -196,7 +196,7 @@
     {
       "slug": "mod2-flux",
       "name": "Flux",
-      "description": "Physical-modeling / resonance multi-mode voice (modal, Karplus-Strong, noise, Lorenz, drone). Port of the mod2-flux firmware.",
+      "description": "Physical-modeling / resonance multi-mode voice (modal, Karplus-Strong, noise, Lorenz, drone). Port of the mod2-flux firmware (original by Hagiwo); the Rack port adds a trigger input and a 1V/Oct pitch CV that the hardware does not have.",
       "manualUrl": "",
       "tags": [
         "Physical modeling",
@@ -206,7 +206,7 @@
     {
       "slug": "mod2-spiral",
       "name": "Spiral",
-      "description": "Shepard-tone / auditory-illusion multi-mode generator (rising, falling, barber-pole, Risset, tritone, cluster, Euler). Port of the mod2-spiral firmware.",
+      "description": "Shepard-tone / auditory-illusion multi-mode generator (rising, falling, barber-pole, Risset, tritone, cluster, Euler). Port of the mod2-spiral firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Oscillator"
@@ -215,12 +215,11 @@
     {
       "slug": "mod2-acid303",
       "name": "Acid 303",
-      "description": "Generative 303-style acid bass voice with a Turing-machine sequencer: slides, accents, selectable scales and waveforms, clock/accent inputs and transpose CV. Port of the mod2-acid303 firmware.",
+      "description": "Generative 303-style acid bass voice with a Turing-machine sequencer: slides, accents, selectable scales and waveforms, clock/accent inputs and transpose CV. Port of the mod2-acid303 firmware (original by modulove).",
       "manualUrl": "",
       "tags": [
         "Oscillator",
-        "Sequencer",
-        "Drum"
+        "Sequencer"
       ]
     },
     {
@@ -659,7 +658,7 @@
     {
       "slug": "mod2-breakbeats",
       "name": "Breakbeats",
-      "description": "PCM break-beat slicer: triggers playback of two baked drum loops from six slice points, with variable speed, length and loop mode. Port of the mod2-breakbeats firmware.",
+      "description": "PCM break-beat slicer: triggers playback of two baked drum loops from six slice points, with variable speed, length and loop mode. Port of the mod2-breakbeats firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Sampler",
@@ -669,7 +668,7 @@
     {
       "slug": "mod2-sample",
       "name": "Sample",
-      "description": "One-shot 16-bit PCM sample player: up to 18 baked samples selected by group + index (with a +6 gate), variable-speed interpolated playback. Port of the mod2-sample firmware.",
+      "description": "One-shot 16-bit PCM sample player: up to 18 baked samples selected by group + index (with a +6 gate), variable-speed interpolated playback. Port of the mod2-sample firmware (original by Hagiwo).",
       "manualUrl": "",
       "tags": [
         "Sampler"

@@ -30,7 +30,7 @@ Key Variables:
       ║ F1     F2 ║   F1 (D17) IN  — Reset step
       ║ (o)   (o) ║   F2 (D9)  IN  — Clock
       ║           ║
-      ║ F3     F4 ║   F3 (D10) IN  — Number of hits CV
+      ║ F3     F4 ║   F3 (A5)  IN  — Number of hits CV
       ║ (o)   (o) ║   F4 (D11) OUT — Trigger
       ║           ║
       ╚═══════════╝

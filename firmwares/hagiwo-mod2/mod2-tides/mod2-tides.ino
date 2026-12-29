@@ -1,4 +1,4 @@
-/* Tides
+/* Tiny Tides
 
 Description:
 Mutable Instruments Tides port for the Seeed XIAO RP2350: a tidal-wave
@@ -32,7 +32,7 @@ Key Variables:
       ║           ║
       ╠═══════════╣
       ║ I1     I2 ║   IN1 (D5)  - trigger / gate (active high)
-      ║ (o)   (o) ║   IN2 (D6)  - smoothness modulation
+      ║ (o)   (o) ║   IN2 (D6)  - smoothness gate (HIGH = fold)
       ║           ║
       ║ CV    OUT ║   CV  (A2)  - (shared with POT3)
       ║ (o)   (o) ║   OUT (D7)  - PWM audio (48 kHz, 16-bit)

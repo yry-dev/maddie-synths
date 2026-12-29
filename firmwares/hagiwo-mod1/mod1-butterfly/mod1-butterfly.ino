@@ -36,14 +36,14 @@ Key Variables:
       ║           ║
       ╚═══════════╝
 Version History: 
-  - 1.0 Forked from Rob Scape: https://github.com/rob-scape/hgw-mod1-firmwares/
+  - 1.0 Forked from Robert Heel (rob-scape): https://github.com/rob-scape/hgw-mod1-firmwares/
   - 1.1 Refactored for maddie synths
   
   License: 
   MIT License
   
   Hardware: 
-  HAGIWO MOD1 (RP2040)
+  HAGIWO MOD1 (Arduino Nano)
 */
 
 

@@ -1,4 +1,4 @@
-/* EG
+/* Envelope
 
 Description:
 3-output Envelope Generator. The end-of-cycle output can be self-patched for use

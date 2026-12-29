@@ -1,7 +1,7 @@
-/* Radio Sampler
+/* Radio
 
 Description:
-Long-form audio sampler (up to ~130 s at 36.6 kHz), tuned for
+Long-form audio sampler (up to ~25 s at 36.6 kHz), tuned for
 vocal/speech/podcast sampling. Variable-speed playback with pitch
 shifting (0.5-1.5x), start-position control and forward/reverse switching.
 Linear interpolation smooths the pitch shift. Requires a generated
@@ -31,7 +31,7 @@ Key Variables:
       ║           ║
       ╠═══════════╣
       ║ I1     I2 ║   IN1 (GPIO7) - external trigger (rising)
-      ║ (o)   (o) ║   IN2 (GPIO0) - loop toggle (HIGH = loop)
+      ║ (o)   (o) ║   IN2 (GPIO0) - loop (read at trigger; HIGH = loop)
       ║           ║
       ║ OUT    CV ║   CV  (A2)    - start position (shared POT3)
       ║ (o)   (o) ║   OUT (GPIO1) - PWM audio (~36.6 kHz)

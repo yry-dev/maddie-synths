@@ -1,4 +1,4 @@
-/* Logic
+/* Logic Pair
 
 Description:
 Dual logic processor: AND/NAND, OR/NOR, XOR/XNOR, COMPARE, MAX/MIN, FLIP-FLOP.

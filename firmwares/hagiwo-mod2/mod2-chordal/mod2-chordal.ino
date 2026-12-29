@@ -1,7 +1,7 @@
 /* Chordal
 
 Description:
-Four-note chording oscillator. Every note of the chord is rendered twice — once
+Chording oscillator with up to four notes. Every note of the chord is rendered twice — once
 as a sine, once as a square, saw or triangle of the same pitch — and one knob
 cross-fades the whole chord between the two. 24 chord voicings (intervals,
 triads, sevenths, octave triads) and 8 inversions that walk the chord upward an
