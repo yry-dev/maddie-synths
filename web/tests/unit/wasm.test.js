@@ -3621,15 +3621,15 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
   // sc::select6: the firmware's thresholds 102, 308, 514, 720, 926 of 1023.
   const select6 = (v) => [102, 308, 514, 720, 926].filter((t) => v > f(t / 1023)).length
 
-  // A JS Schmitt trigger at the Rack module's 4 V and 6 V thresholds, read
+  // A JS Schmitt trigger at the Rack module's 2 V and 2.5 V thresholds, read
   // with isHigh().
   function levelSchmitt() {
     let state = 'unset'
     return (x) => {
-      if (state === 'low' && x >= 6) state = 'high'
-      else if (state === 'high' && x <= 4) state = 'low'
-      else if (state === 'unset' && x >= 6) state = 'high'
-      else if (state === 'unset' && x <= 4) state = 'low'
+      if (state === 'low' && x >= 2.5) state = 'high'
+      else if (state === 'high' && x <= 2) state = 'low'
+      else if (state === 'unset' && x >= 2.5) state = 'high'
+      else if (state === 'unset' && x <= 2) state = 'low'
       return state === 'high'
     }
   }
@@ -3649,12 +3649,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
     const n = ins[F1].length
     const outs = [new Float64Array(n), new Float64Array(n)]
     for (let s = 0; s < n; s++) {
-      const combinedA = f(f(f(offsetA) * 10) + ins[F1][s])
-      const combinedB = f(f(f(offsetB) * 10) + ins[F2][s])
+      const combinedA = f(f(f(offsetA) * 5) + ins[F1][s])
+      const combinedB = f(f(f(offsetB) * 5) + ins[F2][s])
       const a = schmittA(combinedA)
       const b = schmittB(combinedB)
-      const valA = rackClamp(f(combinedA / 10), 0, 1)
-      const valB = rackClamp(f(combinedB / 10), 0, 1)
+      const valA = rackClamp(f(combinedA / 5), 0, 1)
+      const valB = rackClamp(f(combinedB / 5), 0, 1)
       // The first step takes the input levels as the edge memory.
       if (!primed) {
         lastA = a
@@ -3721,7 +3721,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
     }
   })
 
-  it('gives each gate mode its truth table', async () => {
+  it('gives each gate mode its truth table with 5 V gates', async () => {
     const table = {
       and: [
         [0, 10],
@@ -3746,9 +3746,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
       const got = []
       for (const [a, b] of [
         [0, 0],
-        [0, 10],
-        [10, 0],
-        [10, 10],
+        [0, 5],
+        [5, 0],
+        [5, 5],
       ])
         got.push(await levels(MODES[name], a, b))
       expect(got, name).toEqual(rows)
@@ -3756,14 +3756,18 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
   })
 
   it('compares the two levels, and passes the larger and smaller in max/min', async () => {
-    expect(await levels(MODES.compare, 3, 7)).toEqual([0, 10])
-    expect(await levels(MODES.compare, 7, 3)).toEqual([10, 0])
-    expect(await levels(MODES.compare, 5, 5)).toEqual([0, 0])
-    const [max, min] = await levels(MODES.maxMin, 3, 7.5)
-    expect(max).toBeCloseTo(7.5, 5)
-    expect(min).toBeCloseTo(3, 5)
-    // Each level clamps to 0..10 V.
+    expect(await levels(MODES.compare, 1.5, 3.5)).toEqual([0, 10])
+    expect(await levels(MODES.compare, 3.5, 1.5)).toEqual([10, 0])
+    expect(await levels(MODES.compare, 2.5, 2.5)).toEqual([0, 0])
+    // 5 V on an input is full scale, as on the MOD1 ADC, and full scale is
+    // 10 V out.
+    const [max, min] = await levels(MODES.maxMin, 2.5, 5)
+    expect(max).toBeCloseTo(10, 5)
+    expect(min).toBeCloseTo(5, 5)
+    // Each level clamps to the 0..5 V input range.
     expect(await levels(MODES.maxMin, 12, -2)).toEqual([10, 0])
+    // Two inputs above full scale are equal levels.
+    expect(await levels(MODES.compare, 6, 9)).toEqual([0, 0])
   })
 
   it('toggles each flip-flop output on each rising edge of its input', async () => {
@@ -3780,7 +3784,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
     expect(outs[OUT_B].every((v) => v === 0)).toBe(true)
   })
 
-  it('turns a gate on at 6 V and off at 4 V', async () => {
+  it('turns a gate on at 2.5 V and off at 2 V', async () => {
     // OR mode with B at 0 V: output A shows the state of input A.
     const { engine } = await logic({ mode: MODES.or, sources: [['voltage', { volts: 0 }]], seconds: 0.01 })
     const stateAt = (volts) => {
@@ -3788,17 +3792,26 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
       const out = renderJacks(engine, 0.01).outs[OUT_A]
       return out[out.length - 1]
     }
-    expect([5.9, 6, 4.1, 4, 5.9].map(stateAt)).toEqual([0, 10, 10, 0, 0])
+    expect([2.4, 2.5, 2.6, 2.1, 2, 2.4].map(stateAt)).toEqual([0, 10, 10, 10, 0, 0])
+    // AND mode with the same voltage on both inputs, from a new module.
+    expect(await levels(MODES.and, 2.4, 2.4)).toEqual([0, 10])
+    expect(await levels(MODES.and, 2.6, 2.6)).toEqual([10, 0])
   })
 
-  it('adds 0..10 V from each offset knob to its input', async () => {
+  it('adds 0..5 V from each offset knob to its input', async () => {
     // AND mode with both inputs Off: only the knobs make the gates.
     const and = async (offsetA, offsetB) => (await logic({ mode: MODES.and, offsetA, offsetB, seconds: 0.02 })).outs
+    expect((await and(1, 1))[OUT_A].every((v) => v === 10)).toBe(true)
+    expect((await and(0, 0))[OUT_A].every((v) => v === 0)).toBe(true)
     expect((await and(0.7, 0.7))[OUT_A].every((v) => v === 10)).toBe(true)
     expect((await and(0.7, 0.3))[OUT_A].every((v) => v === 0)).toBe(true)
-    // In max/min the offset is a level: 0.35 is 3.5 V, plus 1 V on F1.
+    // Half of the knob is 2.5 V, the gate threshold.
+    expect((await and(0.5, 0.5))[OUT_A].every((v) => v === 10)).toBe(true)
+    expect((await and(0.45, 0.45))[OUT_A].every((v) => v === 0)).toBe(true)
+    // In max/min the offset is a level: 0.35 is 1.75 V, plus 1 V on F1.
+    // 2.75 V of the 5 V input range is 5.5 V out.
     const { outs } = await logic({ mode: MODES.maxMin, offsetA: 0.35, sources: [['voltage', { volts: 1 }]] })
-    expect(outs[OUT_A][100]).toBeCloseTo(4.5, 5)
+    expect(outs[OUT_A][100]).toBeCloseTo(5.5, 5)
   })
 
   it('lights the LED with output A', async () => {
@@ -3835,7 +3848,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-logic-pair'))('mod1-logic-pa
   it('reads a NaN on F1 as the top of the range, as Rack clamp() does, and recovers', async () => {
     const nan = ['voltage', { volts: NaN }]
     // max/min: a NaN level clamps to 1, so output A is 10 V.
-    expect(await levels(MODES.maxMin, NaN, 3)).toEqual([10, expect.closeTo(3, 5)])
+    expect(await levels(MODES.maxMin, NaN, 3)).toEqual([10, expect.closeTo(6, 5)])
     // A NaN never changes a gate state, so AND stays low.
     const { engine, outs } = await logic({ mode: MODES.and, sources: [nan, ['clock']], seconds: 0.5 })
     expect(outs[OUT_A].every((v) => v === 0)).toBe(true)
@@ -4157,7 +4170,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-random-lag'))('mod1-random-l
     const n = ins[F1].length
     const outs = [new Float64Array(n), new Float64Array(n)]
     for (let s = 0; s < n; s++) {
-      const lagCV = rackClamp(f(ins[F1][s] / 10), 0, 1)
+      const lagCV = rackClamp(f(ins[F1][s] / 5), 0, 1)
       const cv3 = rackClamp(f(ins[F3][s] / 5), 0, 1)
       const depth = clamp01(f(clamp01(f(chaos)) + clamp01(cv3)))
       const lagAmount = Math.min(f(0.9995), Math.max(f(0.98), f(f(0.9995) - f(clamp01(lagCV) * f(0.015)))))
@@ -4208,6 +4221,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-random-lag'))('mod1-random-l
           ['lfo', { rate: 0.3, level: 5, shape: 1 }],
         ],
       },
+      // Half of the 5 V range on F1: a lagCV of 0.5.
+      { rate: 0.7, bias: 0.5, chaos: 0.5, gravity: 0, sources: [['voltage', { volts: 2.5 }]] },
     ]
     for (const sampleRate of [48000, 44100]) {
       for (const c of cases) {
@@ -4244,16 +4259,44 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-random-lag'))('mod1-random-l
     }
   })
 
-  it('makes F2 follow F4 closely with 10 V on F1, and loosely with 0 V', async () => {
-    const gap = async (volts) => {
+  it('makes F2 follow F4 closely with 5 V on F1, and loosely with 0 V', async () => {
+    const withF1At = async (volts) => {
       const { outs } = await lag({ rate: 0.7, sources: [['voltage', { volts }]], seconds: 4 })
-      return meanGap(outs[MAIN], outs[LAGGED])
+      return { gap: meanGap(outs[MAIN], outs[LAGGED]), out: outs[LAGGED] }
     }
-    const tight = await gap(10)
-    const loose = await gap(0)
-    // 0 V on F1 is a lag of about 1 s; 10 V is about 32 ms.
-    expect(loose).toBeGreaterThan(0.5)
-    expect(tight).toBeLessThan(loose / 2.5)
+    const tight = await withF1At(5)
+    const half = await withF1At(2.5)
+    const loose = await withF1At(0)
+    // 0 V on F1 is a lag of about 1 s; 5 V is about 32 ms.
+    expect(loose.gap).toBeGreaterThan(0.5)
+    expect(tight.gap).toBeLessThan(loose.gap / 2.5)
+    // 5 V is the top of the range, as on the MOD1 ADC: more volts change
+    // nothing, and 2.5 V is between the two ends.
+    expect(worstDiff((await withF1At(10)).out, tight.out)).toBe(0)
+    expect(half.gap).toBeGreaterThan(tight.gap * 1.2)
+    expect(half.gap).toBeLessThan(loose.gap / 1.2)
+  })
+
+  it('maps 0..5 V on F1 to the lag range, with 2.5 V in the middle', async () => {
+    // The follower is lagged = lagged * e + walk * (1 - e), so a least-squares
+    // fit of the two outputs gives e. The firmware's lag amount is e for one
+    // 0.5 ms loop: 0.9995 with no CV, less 0.015 for a full-scale CV.
+    const lagAmount = async (volts) => {
+      const { outs } = await lag({ rate: 0.7, sources: [['voltage', { volts }]], seconds: 4 })
+      const [walk, lagged] = [outs[MAIN], outs[LAGGED]]
+      let num = 0
+      let den = 0
+      for (let i = 1; i < walk.length; i++) {
+        const before = lagged[i - 1] - walk[i]
+        num += (lagged[i] - walk[i]) * before
+        den += before * before
+      }
+      return Math.pow(num / den, SR / 2000)
+    }
+    expect(await lagAmount(0)).toBeCloseTo(0.9995, 3)
+    expect(await lagAmount(2.5)).toBeCloseTo(0.992, 3)
+    expect(await lagAmount(5)).toBeCloseTo(0.9845, 3)
+    expect(await lagAmount(10)).toBeCloseTo(0.9845, 3)
   })
 
   it('pulls the walk back to 0 in Gravity mode', async () => {
@@ -4297,7 +4340,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-random-lag'))('mod1-random-l
     const nan = ['voltage', { volts: NaN }]
     const run = async (sources) => (await lag({ rate: 0.7, chaos: 0.2, sources, seconds: 1 })).outs
     const top = await run([
-      ['voltage', { volts: 10 }],
+      ['voltage', { volts: 5 }],
       ['voltage', { volts: 5 }],
     ])
     const withNan = await run([nan, nan])

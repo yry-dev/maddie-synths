@@ -11,7 +11,9 @@
 		1  OR  / NOR
 		2  XOR / XNOR
 		3  COMPARE   (A>B gate on F3, B>A gate on F4)
-		4  MAX / MIN (analogue passthrough of larger/smaller input, 0..10V)
+		4  MAX / MIN (larger/smaller input level; a 0..5V input is 0..10V
+		             out: the firmware writes a full-scale ADC reading
+		             as full PWM output)
 		5  FLIP-FLOP (T-type, toggled on rising edge per channel; an input
 		             that is already high at start-up, at a reset or at a
 		             switch into this mode is not a rising edge)
@@ -25,6 +27,11 @@
 		F3     -> output A (gate 0/10V for boolean modes; analogue for MAX/MIN)
 		F4     -> output B (complement/secondary output)
 		LED    -> tracks output A brightness (matches firmware's OCR2B = outA)
+
+	Input scale: the MOD1 ADC reads 0..5V as 0..1023, so 5V is full scale on
+	each input. Each offset knob covers 0..5V, a gate reads high at 2.5V
+	(the firmware's sum > 512), and COMPARE and MAX/MIN divide the pot + CV
+	sum by 5V. The outputs are 0..10V.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -82,32 +89,36 @@ struct LogicPair : Module {
 		// Map mode knob (0..1) to one of 6 logic operations via shared selector.
 		const uint8_t mode = sc::select6(params[MODE_PARAM].getValue());
 
-		// Sum the offset pot (0..1 → 0..10V equivalent) with the CV jack.
-		// Mirrors the firmware's addClamp1023(rawPot, rawCV).
-		const float combinedA = params[OFFSET_A_PARAM].getValue() * 10.f
+		// Sum the offset pot (0..1 → 0..5V, the full scale of the MOD1 ADC)
+		// with the CV jack. Mirrors the firmware's addClamp1023(rawPot, rawCV).
+		const float combinedA = params[OFFSET_A_PARAM].getValue() * 5.f
 		                        + inputs[F1_INPUT].getVoltage();
-		const float combinedB = params[OFFSET_B_PARAM].getValue() * 10.f
+		const float combinedB = params[OFFSET_B_PARAM].getValue() * 5.f
 		                        + inputs[F2_INPUT].getVoltage();
 
 		// The core needs the sustained gate LEVEL, not an edge. SchmittTrigger::
 		// process() returns true only on the low->high transition, so read the
-		// held state via isHigh() instead. Threshold at the firmware's midpoint
-		// (sum > 512 over 0..1023 ≈ 5 V) with a 1 V hysteresis band for noise
-		// immunity. (Using process()'s return value here broke AND/OR/XOR.)
-		schmittA.process(combinedA, 4.f, 6.f);
-		schmittB.process(combinedB, 4.f, 6.f);
+		// held state via isHigh() instead. The upper threshold is the firmware's
+		// midpoint (sum > 512 over 0..1023 = 2.5V on the 5V ADC). The lower
+		// threshold is 2.0V: the firmware has no hysteresis, so the band is
+		// narrow. A wide band would hold a slow CV high longer than the
+		// hardware does. (Using process()'s return value here broke AND/OR/XOR.)
+		schmittA.process(combinedA, 2.f, 2.5f);
+		schmittB.process(combinedB, 2.f, 2.5f);
 		const bool digitalA = schmittA.isHigh();
 		const bool digitalB = schmittB.isHigh();
 
 		// Normalised analogue levels (0..1) for COMPARE and MAX/MIN modes.
-		const float valA01 = clamp(combinedA / 10.f, 0.f, 1.f);
-		const float valB01 = clamp(combinedB / 10.f, 0.f, 1.f);
+		// 5V is full scale: the firmware divides the sum by 1023.
+		const float valA01 = clamp(combinedA / 5.f, 0.f, 1.f);
+		const float valB01 = clamp(combinedB / 5.f, 0.f, 1.f);
 
 		// Run the shared logic core.
 		const sc::LogicPairResult out = core.step(digitalA, digitalB,
 		                                            valA01, valB01, mode);
 
-		// Scale 0..1 → 0..10V (gate modes snap to 0 or 10V; MAX/MIN is analogue).
+		// Scale 0..1 → 0..10V (gate modes snap to 0 or 10V; MAX/MIN is analogue,
+		// so a 5V input gives 10V out).
 		outputs[F3_OUTPUT].setVoltage(out.outA * 10.f);
 		outputs[F4_OUTPUT].setVoltage(out.outB * 10.f);
 

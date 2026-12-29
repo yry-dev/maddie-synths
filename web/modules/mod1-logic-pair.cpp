@@ -14,10 +14,10 @@
 	Indices of the fixed interface (web_module.h). The JSON file beside this one
 	gives the same list with names, defaults and panel positions:
 		control 0  MODE_CONTROL     -> Logic mode, six positions
-		control 1  OFFSET_A_CONTROL -> Input A offset, 0..10 V added to F1
-		control 2  OFFSET_B_CONTROL -> Input B offset, 0..10 V added to F2
-		input 0    F1_INPUT         -> Gate or CV A
-		input 1    F2_INPUT         -> Gate or CV B
+		control 1  OFFSET_A_CONTROL -> Input A offset, 0..5 V added to F1
+		control 2  OFFSET_B_CONTROL -> Input B offset, 0..5 V added to F2
+		input 0    F1_INPUT         -> Gate or CV A, 5 V is full scale
+		input 1    F2_INPUT         -> Gate or CV B, 5 V is full scale
 		output 0   F3_OUTPUT        -> Output A, 0 or 10 V (max/min: 0..10 V)
 		output 1   F4_OUTPUT        -> Output B, 0 or 10 V (max/min: 0..10 V)
 		light 0    OUT_A_LIGHT      -> Follows output A
@@ -122,28 +122,28 @@ void wm_process(int n) {
 
 	float outA = 0.f;
 	for (int s = 0; s < n; s++) {
-		// Sum the offset pot (0..1 -> 0..10 V) with the CV jack, as the Rack
-		// module does.
-		const float combinedA = controls[OFFSET_A_CONTROL] * 10.f + inputs[F1_INPUT][s];
-		const float combinedB = controls[OFFSET_B_CONTROL] * 10.f + inputs[F2_INPUT][s];
+		// Sum the offset pot (0..1 -> 0..5 V, the full scale of the MOD1 ADC)
+		// with the CV jack, as the Rack module does.
+		const float combinedA = controls[OFFSET_A_CONTROL] * 5.f + inputs[F1_INPUT][s];
+		const float combinedB = controls[OFFSET_B_CONTROL] * 5.f + inputs[F2_INPUT][s];
 
 		// The core needs the held gate level, not an edge: read isHigh().
-		// The same 4 V / 6 V thresholds as the Rack module.
-		schmittA.process(combinedA, 4.f, 6.f);
-		schmittB.process(combinedB, 4.f, 6.f);
+		// The same 2 V / 2.5 V thresholds as the Rack module.
+		schmittA.process(combinedA, 2.f, 2.5f);
+		schmittB.process(combinedB, 2.f, 2.5f);
 		const bool digitalA = schmittA.isHigh();
 		const bool digitalB = schmittB.isHigh();
 
-		// Normalised levels (0..1) for the compare and max/min modes.
-		// wm::clamp turns a NaN into the top of the range, as Rack's clamp()
-		// does.
-		const float valA01 = wm::clamp(combinedA / 10.f, 0.f, 1.f);
-		const float valB01 = wm::clamp(combinedB / 10.f, 0.f, 1.f);
+		// Normalised levels (0..1) for the compare and max/min modes: 5 V is
+		// full scale. wm::clamp turns a NaN into the top of the range, as
+		// Rack's clamp() does.
+		const float valA01 = wm::clamp(combinedA / 5.f, 0.f, 1.f);
+		const float valB01 = wm::clamp(combinedB / 5.f, 0.f, 1.f);
 
 		// Run the shared logic core.
 		const sc::LogicPairResult out = core.step(digitalA, digitalB, valA01, valB01, mode);
 
-		// Scale 0..1 to 0..10 V.
+		// Scale 0..1 to 0..10 V, so a 5 V level in max/min gives 10 V out.
 		outputs[F3_OUTPUT][s] = out.outA * 10.f;
 		outputs[F4_OUTPUT][s] = out.outB * 10.f;
 		outA = out.outA;
