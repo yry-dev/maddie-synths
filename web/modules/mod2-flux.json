@@ -1,7 +1,7 @@
 {
   "slug": "mod2-flux",
   "name": "Flux",
-  "description": "Seven-mode voice, from tuned resonance through noise to chaos: Modal and Karplus ring and pluck, White, Pink and S&H are noise, Quantum follows a Lorenz attractor, and Drone is a slow harmonic texture. The bench clock on IN1 excites Modal and plucks Karplus, which also fire on their own at the Rate knob. Tap the button, or use the Mode setting, to step the mode; hold it to excite or pluck.",
+  "description": "Seven-mode voice, from tuned resonance through noise to chaos: Modal and Karplus ring and pluck, White, Pink and S&H are noise, Quantum follows a Lorenz attractor, and Drone is a slow harmonic texture. Modal and Karplus fire on their own at the Rate knob; a clock on IN1 also excites Modal and plucks Karplus. Tap the button, or use the Mode setting, to step the mode; hold it to excite or pluck.",
   "panel": { "svg": "mod2-flux.svg", "width": 19.8, "height": 128.5 },
   "controls": [
     {
@@ -54,8 +54,7 @@
       "short": "IN1",
       "kind": "trigger",
       "x": 5.31,
-      "y": 99.32,
-      "defaultSource": "clock"
+      "y": 99.32
     },
     { "index": 2, "name": "1V/Oct pitch", "short": "CV", "kind": "voct", "x": 14.71, "y": 112.28 }
   ],

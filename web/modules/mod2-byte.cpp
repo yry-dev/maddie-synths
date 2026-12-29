@@ -47,9 +47,9 @@
 	- A NaN on a knob puts that knob back to its default. Rack never holds a
 	  NaN param, and a NaN would reach a float-to-int conversion in the core.
 	- A NaN on CV selects formula 0, and a NaN on IN2 sets x to 0. The Rack
-	  module gives the same result, but by way of the core's (int) cast of a
-	  NaN, which is undefined in C and gives 0 on x86 and on ARM. The glue
-	  does not depend on that cast.
+	  module gives the same result on x86 and on ARM, but by way of the core's
+	  (int) cast of a NaN, which is undefined in C. The glue does not depend
+	  on that cast.
 
 	License:
 	Apache License 2.0 for the engine: the original Byte firmware is Copyright

@@ -42,9 +42,8 @@
 	firmware. The Rack module calls no random:: function, so this glue needs
 	no stand-in for it, and each page load plays the same crackles.
 
-	The light uses Rack's setBrightnessSmooth() with lambda 25, as the Rack
-	module does. wm::SmoothLight has lambda 30 only, so this file copies the
-	Rack formula with 25.
+	The light uses wm::SmoothLight with lambda 25, as the Rack module's
+	setBrightnessSmooth() call does.
 
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
@@ -87,7 +86,7 @@ enum LightId { CRACKLE_LIGHT, LIGHTS_LEN };
 
 sc::CrackleCore core;
 wm::SchmittTrigger gateTrigger;
-float crackleLight = 0.f;  // the light's value between samples
+wm::SmoothLight crackleLight;
 
 // Short and long press on the one panel button (the firmware's behavior).
 float btnHeld = 0.f;
@@ -123,7 +122,7 @@ void wm_reset() {
 	btnHeld = 0.f;
 	btnPrev = false;
 	longFired = false;
-	crackleLight = 0.f;
+	crackleLight.reset();
 	lights[CRACKLE_LIGHT] = 0.f;
 }
 
@@ -203,9 +202,8 @@ void wm_process(int n) {
 		outputs[AUDIO_OUTPUT][s] = digital ? f.audio * 10.f : f.audio * 5.f;
 		// Rack's setBrightnessSmooth(f.env, dt, 25): a crackle lasts a few
 		// milliseconds, so the light rises at once and fades slowly.
-		if (f.env < crackleLight) crackleLight += (f.env - crackleLight) * 25.f * dt;
-		else crackleLight = f.env;
+		crackleLight.setBrightnessSmooth(f.env, dt, 25.f);
 	}
 
-	lights[CRACKLE_LIGHT] = crackleLight;
+	lights[CRACKLE_LIGHT] = crackleLight.value;
 }

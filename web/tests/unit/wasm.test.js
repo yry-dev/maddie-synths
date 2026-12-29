@@ -12038,7 +12038,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flux'))('mod2-flux behavior'
       [IN1, 'IN1', 'trigger'],
       [CV, 'CV', 'voct'],
     ])
-    expect(desc.inputs.map(initialSourceKind)).toEqual(['clock', 'off'])
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off'])
     expect(desc.controls.map((c) => c.type)).toEqual(['knob', 'knob', 'knob', 'button'])
     expect(desc.settings.map((s) => [s.index, s.default, s.choices])).toEqual([
       [MODE, 0, ['Modal', 'Karplus', 'White', 'Pink', 'S&H', 'Quantum', 'Drone']],
