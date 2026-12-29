@@ -1,4 +1,4 @@
-/* Clap
+/* 808 Clap
 
 Description:
 TR-808-style digital hand-clap: two short gated noise bursts (4 ms, 15 ms

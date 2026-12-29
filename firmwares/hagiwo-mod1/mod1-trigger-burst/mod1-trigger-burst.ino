@@ -1,9 +1,9 @@
 /* Trigger Burst
 
 Description:
-Clock-syncable trigger burst. When POT3 is fully left it accepts an external
-clock on F1; to the right of 9:00 it switches to the internal clock, whose rate
-is then set by POT3. Original firmware by Hagiwo for Mod1.
+Clock-syncable trigger burst. When POT3 is fully left (the lowest 5% of its
+travel) it accepts an external clock on F1; above that it switches to the
+internal clock, whose rate (80-280 bpm) is then set by POT3. Original firmware by Hagiwo for Mod1.
 
 Key Variables:
   A0 -> Burst number (1, 3, 4, 6, 8, 16)
@@ -31,7 +31,7 @@ Key Variables:
       ║ F1     F2 ║   F1 (D17) IN  — External clock
       ║ (o)   (o) ║   F2 (D9)  IN  — Trigger
       ║           ║
-      ║ F3     F4 ║   F3 (D10) IN  — Burst number CV
+      ║ F3     F4 ║   F3 (A5)  IN  — Burst number CV
       ║ (o)   (o) ║   F4 (D11) OUT — Trigger
       ║           ║
       ╚═══════════╝

@@ -1,4 +1,4 @@
-/* Braids
+/* Tiny Braids
 
 Description:
 Mutable Instruments Braids macro-oscillator port for the Seeed XIAO

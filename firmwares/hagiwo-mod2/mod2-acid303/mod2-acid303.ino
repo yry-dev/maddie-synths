@@ -33,7 +33,7 @@ Key Variables:
       ║   TRANS   ║
       ║           ║
       ║   (BTN)   ║   BTN (GPIO6) - short=scale, double=wave, long=regen
-      ║    [·]    ║   LED (GPIO5) - step / accent-slide blink
+      ║    [·]    ║   LED (GPIO5) - follows the amp envelope
       ║           ║
       ╠═══════════╣
       ║ I1     I2 ║   IN1 (GPIO7) - clock in (rising advances)

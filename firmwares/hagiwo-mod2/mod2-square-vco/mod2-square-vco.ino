@@ -3,8 +3,8 @@
 Description:
 Square-wave oscillator with V/oct support, plus a sine LFO for vibrato and
 chiptune-style octave toggling. Closed-form V/oct (2^(adc/1023 * 5)),
-1.0-2.0x fine tune, 6-step octave selection, sine vibrato (~10 Hz, up to
-±5%), and a 20 Hz octave-toggle chiptune mode. A2 carries the V/oct CV
+1.0-2.0x fine tune, 6-step octave selection, sine vibrato (~10 Hz, fixed
+±2%), and a 20 Hz octave-toggle chiptune mode. A2 carries the V/oct CV
 (primary pitch).
 
 Key Variables:

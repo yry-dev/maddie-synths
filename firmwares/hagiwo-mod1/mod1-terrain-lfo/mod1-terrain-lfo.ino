@@ -5,8 +5,7 @@ Procedurally generated triple wavetable LFO with CV speed modulation and
 probabilistic SloMo mode. On each button press, three independent wavetables
 ("terrains") are generated, output on F2/F3/F4, with Pot C setting the number of
 "knots" per waveform. Generation follows musical constraints (seamless looping,
-at least one zero crossing, nonlinear knot spacing, rest after a spike, one
-Bezier segment). Reading is detuned per channel (x0.9 -> F2, x1.0 -> F3,
+at least one zero crossing, nonlinear knot spacing, one Bezier segment). Reading is detuned per channel (x0.9 -> F2, x1.0 -> F3,
 x1.1 -> F4). SloMo randomly and independently slows each terrain for a short,
 tempo-scaled "breath". F1 CV (0-5V) adds 0-1 Hz of speed offset.
 Firmware idea by Rob Heel for Mod1 designed by Hagiwo.

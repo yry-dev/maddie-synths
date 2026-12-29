@@ -1,4 +1,4 @@
-/* Spiral 4Ever
+/* Spirals
 
 Description:
 Auditory illusions & impossible sounds, named after the endless spiral
@@ -9,7 +9,7 @@ staircase - the visual equivalent of Shepard tones. Nine modes:
 Short button press cycles modes; long press (>500 ms) toggles direction.
 
 The synthesis lives in the shared core (firmwares/shared/SynthCore/src/
-SpiralCore.h), so this sketch and the VCV Rack port (rack-plugins/src/Spiral.cpp)
+SpiralCore.h), so this sketch and the VCV Rack port (rack-plugins/src/mod2-spiral.cpp)
 run the exact same DSP. This file keeps only the MOD2 hardware I/O: ADC reads,
 the button/LED logic, and the PWM-audio ISR that drives the core one sample at
 a time.
@@ -40,7 +40,7 @@ Key Variables:
       ║ I1     I2 ║   IN1 (GPIO7) - N/A
       ║ (o)   (o) ║   IN2 (GPIO0) - N/A
       ║           ║
-      ║ OUT    CV ║   CV  (A2)    - V/oct (shared POT3)
+      ║ OUT    CV ║   CV  (A2)    - width / spread (shared POT3)
       ║ (o)   (o) ║   OUT (GPIO1) - PWM audio
       ║           ║
       ╚═══════════╝
