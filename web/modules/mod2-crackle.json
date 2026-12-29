@@ -1,0 +1,110 @@
+{
+  "slug": "mod2-crackle",
+  "name": "Crackle",
+  "description": "Random snaps, crackles and pops, like a worn record or an old radio. Density sets how often they come, Gain sets how loud they are and how much they differ, and Length sets the longest one. IN1 and a press held on the button each pop once. A short press, or the Output setting, swaps the noisy analog crackles for clean 0..10 V digital pops. IN2 makes every crackle full volume. CV moves the density.",
+  "panel": {
+    "svg": "mod2-crackle.svg",
+    "width": 19.8,
+    "height": 128.5
+  },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Density",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Gain (volume and variance)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.7
+    },
+    {
+      "index": 2,
+      "name": "Length",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.35
+    },
+    {
+      "index": 3,
+      "name": "Button (click: swap output, hold: pop)",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Output",
+      "default": 0,
+      "choices": ["Analog crackles", "Digital pops"]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Crackle (on during each crackle, then fades)",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger (one crackle per rising edge)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Accent (above 1 V = every crackle at full volume)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Density CV (+/-5 V = the whole range)",
+      "short": "CV",
+      "kind": "cv",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio (analog +/-5 V, digital 0..10 V)",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 10],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Crackle by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

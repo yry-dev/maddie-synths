@@ -1,0 +1,69 @@
+{
+  "slug": "mod2-acid303",
+  "name": "Acid 303",
+  "description": "A 303-style acid bass line that writes itself. With IN1 off, it steps on its own, at a tempo that Transpose also sets; a clock on IN1 drives the steps. Turing goes from a locked 8-step pattern (left) through a pattern that changes on every step (noon) to a locked 16-step pattern (right). The button selects the scale (short press) or the waveform (double click), or writes a new pattern (hold). IN2 forces accents; CV transposes in semitones.",
+  "panel": { "svg": "mod2-acid303.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Turing (8 steps locked, random, 16 steps locked)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    { "index": 1, "name": "Decay + bite", "type": "knob", "x": 10.04, "y": 40.06, "min": 0, "max": 1, "default": 0.5 },
+    {
+      "index": 2,
+      "name": "Transpose (also the free-run tempo)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": -12,
+      "max": 12,
+      "default": 0,
+      "unit": "semitones"
+    },
+    {
+      "index": 3,
+      "name": "Short: scale, double: waveform, hold: new pattern",
+      "type": "button",
+      "x": 5.19,
+      "y": 78.57
+    }
+  ],
+  "settings": [
+    { "index": 0, "name": "Scale", "default": 0, "choices": ["Minor", "Phrygian", "Dorian", "Major"] },
+    {
+      "index": 1,
+      "name": "Waveform",
+      "default": 4,
+      "choices": ["Saw", "Square", "Triangle", "Pulse", "Supersaw", "Sine-ish"]
+    }
+  ],
+  "lights": [{ "index": 0, "name": "Step (the amp envelope)", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock (one step on each rising edge)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    { "index": 1, "name": "Accent (above 1 V forces accents)", "short": "IN2", "kind": "gate", "x": 14.71, "y": 99.3 },
+    { "index": 2, "name": "Transpose CV (1V/Oct)", "short": "CV", "kind": "voct", "x": 14.71, "y": 112.28 }
+  ],
+  "outputs": [
+    { "index": 0, "name": "Audio", "short": "OUT", "kind": "audio", "range": [-5, 5], "x": 5.31, "y": 112.28 }
+  ],
+  "credit": {
+    "text": "ACIDWALK303 (MOD303) from the modulove MOD2 firmware collection",
+    "url": "https://github.com/modulove/MOD2",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

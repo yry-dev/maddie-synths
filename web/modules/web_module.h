@@ -149,17 +149,18 @@ struct PulseGenerator {
 };
 
 // Same behavior as Rack 2.6.4's engine::Light::setBrightnessSmooth(brightness,
-// deltaTime) with its default lambda of 30 (rack-plugins/.Rack-SDK/include/
-// engine/Light.hpp). A rise shows at once; a fall fades toward the new value
-// with a time constant of 1/30 s. Rack modules use it for an LED that follows
-// an envelope. It is LED display, not part of any module's algorithm.
+// deltaTime, lambda), with Rack's default lambda of 30 (rack-plugins/.Rack-SDK/
+// include/engine/Light.hpp). A rise shows at once; a fall fades toward the new
+// value with a time constant of 1/lambda s. Rack modules use it for an LED
+// that follows an envelope. It is LED display, not part of any module's
+// algorithm.
 struct SmoothLight {
 	float value = 0.f;
 
 	void reset() { value = 0.f; }
 
-	void setBrightnessSmooth(float brightness, float deltaTime) {
-		if (brightness < value) value += (brightness - value) * 30.f * deltaTime;
+	void setBrightnessSmooth(float brightness, float deltaTime, float lambda = 30.f) {
+		if (brightness < value) value += (brightness - value) * lambda * deltaTime;
 		else value = brightness;
 	}
 };

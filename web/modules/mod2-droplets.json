@@ -1,0 +1,116 @@
+{
+  "slug": "mod2-droplets",
+  "name": "Droplets",
+  "description": "Wind chime: each trigger drops one sine note, drawn at random from a chord, and lets it ring. The bench clock on IN1 strikes it. RANGE sets how wide the notes spread and how long they ring. ROOT starts at C0, which is low; turn it up for a brighter chime. A click on the button steps the transpose; a hold drops one note. IN2 makes a note softer.",
+  "panel": { "svg": "mod2-droplets.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Chord",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 11,
+      "default": 0,
+      "snap": true,
+      "choices": [
+        "Maj",
+        "min",
+        "Maj7",
+        "min7",
+        "7",
+        "dim7",
+        "Aug7",
+        "Pentatonic",
+        "Whole tone",
+        "Blues",
+        "5 + Oct",
+        "Oct"
+      ]
+    },
+    {
+      "index": 1,
+      "name": "Range & release",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 9,
+      "default": 0,
+      "snap": true,
+      "choices": [
+        "wide, 0.12 s",
+        "wide, 0.25 s",
+        "wide, 0.50 s",
+        "wide, 0.99 s",
+        "wide, 1.98 s",
+        "narrow, 0.12 s",
+        "narrow, 0.25 s",
+        "narrow, 0.50 s",
+        "narrow, 0.99 s",
+        "narrow, 1.98 s"
+      ]
+    },
+    {
+      "index": 2,
+      "name": "Root pitch",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": "oct above C0",
+      "displayScale": 5
+    },
+    { "index": 3, "name": "Octave 0/+1/+2/+3 (hold: drop one droplet)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [{ "index": 0, "name": "Transpose", "default": 0, "choices": ["0", "+1 oct", "+2 oct", "+3 oct"] }],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Droplet envelope, over a glow for the transpose",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger (one droplet per rising edge)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Accent gate (half-volume droplets)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "1V/Oct root pitch",
+      "short": "CV",
+      "kind": "voct",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    { "index": 0, "name": "Audio", "short": "OUT", "kind": "audio", "range": [-5, 5], "x": 5.31, "y": 112.28 }
+  ],
+  "credit": {
+    "text": "Droplets by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}

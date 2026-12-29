@@ -8286,3 +8286,4094 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-tardy'))('mod1-tardy behavio
     expect((output - input) / SR).toBeLessThan(1 / 1000)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-square-vco'))('mod2-square-vco behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-square-vco')
+  const [TUNE, OCTAVE, VIB, CHIP] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  // An Octave knob value inside each of the six steps (1, 2, 4, 8, 16, 32x).
+  const OCTAVE_STEPS = [0, 0.2, 0.4, 0.6, 0.8, 1]
+  const VIB_DEFAULT = desc.controls[VIB].default
+
+  // Set the knobs and the sources, run one block, press the chiptune button
+  // `chip` times, then run `seconds`. Each press takes two blocks: one with
+  // the button down and one with it up, because the web module reads the
+  // button once per block and counts only a change from up to down. The
+  // first block lets the button trigger see the button up: like Rack's, it
+  // starts uninitialized. The returned jacks include all these blocks; `ins`
+  // holds IN1, IN2 and CV as the sources filled them.
+  async function sq({
+    tune = 0,
+    octave = 0,
+    vib = VIB_DEFAULT,
+    chip = 0,
+    in1 = null,
+    in2 = null,
+    cv = null,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TUNE, tune)
+    engine.setControl(OCTAVE, octave)
+    engine.setControl(VIB, vib)
+    if (in1) engine.setSource(IN1, in1[0], in1[1])
+    if (in2) engine.setSource(IN2, in2[0], in2[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const out = []
+    const ins = [[], [], []]
+    const step = () => {
+      out.push(...engine.process()[0].buf)
+      engine.inputs.forEach(({ buf }, j) => ins[j].push(...buf))
+    }
+    step()
+    for (let i = 0; i < chip; i++) {
+      engine.setControl(CHIP, 1)
+      engine.setControl(CHIP, 0)
+      step()
+      step()
+    }
+    const run = renderJacks(engine, seconds)
+    return {
+      engine,
+      out: Float32Array.from([...out, ...run.outs[0]]),
+      ins: ins.map((xs, j) => Float32Array.from([...xs, ...run.ins[j]])),
+    }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-square-vco.cpp) with the core's knob mappings and
+  // SquareVcoCore::process (SquareVcoCore.h), in 32-bit floats. It returns
+  // the audio volts per sample. Press number i of the chiptune button lands
+  // at the start of block 2i - 1, as in sq() above.
+  function rackReference({ tune, octave, vib, chip, ins, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const edges = [102, 308, 514, 720, 926].map((a) => f(a / 1023))
+    const octaveIdx = (v) => {
+      const z = edges.findIndex((edge) => v < edge)
+      return z === -1 ? 5 : z
+    }
+    const freqFactor = f(1 + f(tune))
+    const out = new Float64Array(ins[0].length)
+    let [oscPhase, lfoPhase, chipPhase] = [0, 0, 0]
+    for (let s = 0; s < out.length; s++) {
+      const chiptuneOn = Math.min(chip, Math.floor((Math.floor(s / BLOCK) + 1) / 2)) % 2 === 1
+      const idx = octaveIdx(rackClamp(f(f(octave) + f(ins[IN1][s] / 10)), 0, 1))
+      const vibDepth = f(rackClamp(f(f(vib) + f(ins[IN2][s] / 10)), 0, 1) * f(0.05))
+      const cvMult = f(2 ** ins[CV][s])
+      // SquareVcoCore::process().
+      lfoPhase = f(lfoPhase + f(10 * dt))
+      if (lfoPhase >= 1) lfoPhase = f(lfoPhase - 1)
+      const vibratoMod = f(1 + f(f(Math.sin(f(lfoPhase * TWO_PI))) * vibDepth))
+      let freq = f(f(f(f(40 * freqFactor) * 2 ** idx) * cvMult) * vibratoMod)
+      if (chiptuneOn) {
+        chipPhase = f(chipPhase + f(20 * dt))
+        if (chipPhase >= 1) chipPhase = f(chipPhase - 1)
+        if (chipPhase >= 0.5) freq = f(freq * 2)
+      }
+      freq = scClamp(freq, 1, 20000)
+      oscPhase = f(oscPhase + f(freq * dt))
+      if (oscPhase >= 1) oscPhase = f(oscPhase - 1)
+      out[s] = oscPhase < 0.5 ? 5 : -5
+    }
+    return out
+  }
+
+  // Pitch in Hz: rising edges per second over the whole render, which runs
+  // one block longer than `seconds`.
+  async function hz(opts) {
+    const sampleRate = opts.sampleRate ?? SR
+    const { out } = await sq({ ...opts, seconds: 1 })
+    return risingZeroCrossings(out) / (out.length / sampleRate)
+  }
+
+  // Rising edges of a signal in the first and the second half of each
+  // vibrato LFO cycle (10 Hz, from phase 0 at the first sample). It counts
+  // only whole LFO cycles.
+  function edgesByLfoHalf(out, sampleRate) {
+    const halves = [0, 0]
+    const cycle = sampleRate / 10
+    const end = Math.floor(out.length / cycle) * cycle
+    for (let i = 1; i < end; i++) {
+      if (out[i - 1] < 0 && out[i] >= 0) halves[Math.floor((i * 20) / sampleRate) % 2]++
+    }
+    return halves
+  }
+
+  it('describes one +/-5 V audio output, two CV inputs and a 1 V/oct input', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'cv'],
+      [IN2, 'IN2', 'cv'],
+      [CV, 'CV', 'voct'],
+    ])
+    expect(desc.controls[CHIP].type).toBe('button')
+    expect(desc.settings).toEqual([])
+    expect(desc.credit.license).toBe('CC0 1.0 Universal')
+    // An audio output plays directly, so the monitor starts off.
+    expect(defaultMonitor(desc.outputs)).toBe(null)
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      ...OCTAVE_STEPS.map((octave, i) => ({ tune: i / 5, octave, vib: i / 5, chip: i % 3 })),
+      // Sources on each CV jack.
+      { tune: 0.3, octave: 0.3, vib: 0.4, chip: 0, cv: ['sequence', { notes: '0 7 12 3', octave: 1 }] },
+      { tune: 0.7, octave: 0.5, vib: 0.2, chip: 1, cv: ['lfo', { rate: 3, level: 0.5 }] },
+      { tune: 0.1, octave: 0.2, vib: 0.4, chip: 0, in1: ['lfo', { rate: 2, level: 5 }] },
+      { tune: 0.5, octave: 0.6, vib: 0, chip: 1, in2: ['lfo', { rate: 4, level: 5 }] },
+      { tune: 0.9, octave: 1, vib: 1, chip: 0, in1: ['voltage', { volts: -5 }], in2: ['voltage', { volts: -5 }] },
+      // Two presses turn the chiptune mode back off.
+      { tune: 0.2, octave: 0.4, vib: 0.6, chip: 2 },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { out, ins } = await sq({ ...c, sampleRate, seconds: 0.5 })
+        const ref = rackReference({ chip: 0, ...c, ins, sampleRate })
+        expect(worstDiff(out, ref), `${sampleRate} Hz, ${JSON.stringify(c)}`).toBe(0)
+        expect(span(out)).toBe(10)
+      }
+    }
+  })
+
+  it('plays a 40 Hz square at the defaults, from 40 to 80 Hz across Tune', async () => {
+    const { out } = await sq()
+    expect(out.every((v) => v === 5 || v === -5)).toBe(true)
+    expect(Math.abs((await hz({})) - 40)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, tune: 0.5 })) - 60)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, tune: 1 })) - 80)).toBeLessThanOrEqual(1)
+  })
+
+  it('steps the pitch 1, 2, 4, 8, 16 and 32 times across Octave', async () => {
+    for (const [k, octave] of OCTAVE_STEPS.entries()) {
+      expect(Math.abs((await hz({ vib: 0, octave })) - 40 * 2 ** k), `octave ${octave}`).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it('adds IN1 to the Octave knob, 10 V for the full turn', async () => {
+    // Knob 0.4 and knob 0 with 4 V on IN1 give the same samples.
+    const knob = (await sq({ octave: 0.4, seconds: 0.25 })).out
+    const cv = (await sq({ octave: 0, in1: ['voltage', { volts: 4 }], seconds: 0.25 })).out
+    expect(worstDiff(knob, cv)).toBe(0)
+    expect(Math.abs((await hz({ vib: 0, octave: 0, in1: ['voltage', { volts: 4 }] })) - 160)).toBeLessThanOrEqual(1)
+    // A negative CV lowers the step, and the sum stops at the knob ends.
+    expect(Math.abs((await hz({ vib: 0, octave: 1, in1: ['voltage', { volts: -5 }] })) - 160)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, octave: 0.2, in1: ['voltage', { volts: -5 }] })) - 40)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, octave: 0.8, in1: ['voltage', { volts: 10 }] })) - 1280)).toBeLessThanOrEqual(1)
+  })
+
+  it('bends the pitch at 10 Hz by the Vibrato depth, and holds it still at 0', async () => {
+    // Near 1750 Hz, the first half of each LFO cycle runs fast and the second
+    // half runs slow, by 2/pi of the depth on average. The pitch is not a
+    // whole multiple of 10 Hz, so no edge falls on each cycle's start.
+    const halves = async (opts) => edgesByLfoHalf((await sq({ tune: 0.37, octave: 1, ...opts })).out, SR)
+    const ratio = (depth) => (1 + (2 / Math.PI) * depth) / (1 - (2 / Math.PI) * depth)
+    const [up0, down0] = await halves({ vib: 0 })
+    expect(Math.abs(up0 - down0)).toBeLessThanOrEqual(2)
+    const [up, down] = await halves({ vib: 1 })
+    expect(Math.abs(up / down - ratio(0.05))).toBeLessThan(0.005)
+    const [upDefault, downDefault] = await halves({})
+    expect(Math.abs(upDefault / downDefault - ratio(0.02))).toBeLessThan(0.005)
+  })
+
+  it('adds IN2 to the Vibrato depth knob, 10 V for the full turn', async () => {
+    const knob = (await sq({ octave: 1, vib: 1, seconds: 0.25 })).out
+    const cv = (await sq({ octave: 1, vib: 0, in2: ['voltage', { volts: 10 }], seconds: 0.25 })).out
+    expect(worstDiff(knob, cv)).toBe(0)
+    // -5 V from the default 0.4 reaches 0: no vibrato.
+    const still = (await sq({ octave: 1, vib: 0, seconds: 0.25 })).out
+    const cut = (await sq({ octave: 1, in2: ['voltage', { volts: -5 }], seconds: 0.25 })).out
+    expect(worstDiff(still, cut)).toBe(0)
+  })
+
+  it('doubles the pitch for +1 V on CV, and plays the same pitch at 44100 Hz as at 48000 Hz', async () => {
+    const f0 = await hz({ vib: 0, octave: 0.4, cv: ['voltage', { volts: 0 }] })
+    const f1 = await hz({ vib: 0, octave: 0.4, cv: ['voltage', { volts: 1 }] })
+    expect(Math.abs(f0 - 160)).toBeLessThanOrEqual(1)
+    expect(Math.abs(f1 - 320)).toBeLessThanOrEqual(1)
+    const at44 = await hz({ octave: 0.4, sampleRate: 44100 })
+    expect(Math.abs(at44 - (await hz({ octave: 0.4 })))).toBeLessThanOrEqual(1)
+  })
+
+  it('turns the chiptune mode on and off with the button, and shows it on the LED', async () => {
+    const { engine } = await sq({ vib: 0, octave: 0.4, seconds: 0.01 })
+    const pitch = () => risingZeroCrossings(render(engine, 1))
+    expect(engine.lights()[0]).toBe(0)
+    expect(Math.abs(pitch() - 160)).toBeLessThanOrEqual(1)
+    for (const [light, edges] of [
+      [1, 240],
+      [0, 160],
+    ]) {
+      engine.setControl(CHIP, 1)
+      engine.setControl(CHIP, 0)
+      engine.process()
+      expect(engine.lights()[0]).toBe(light)
+      // On, the pitch spends half of each 20 Hz cycle an octave up: 1.5 times
+      // as many edges in all.
+      expect(Math.abs(pitch() - edges), `light ${light}`).toBeLessThanOrEqual(2)
+    }
+  })
+
+  it('jumps an octave up in the second half of each 20 Hz chiptune cycle', async () => {
+    const { out } = await sq({ vib: 0, octave: 0.4, chip: 1, seconds: 1 })
+    // The chiptune phase starts at the press, at the start of block 1.
+    const halves = [0, 0]
+    for (let i = BLOCK + 1; i < out.length; i++) {
+      if (out[i - 1] < 0 && out[i] >= 0) halves[Math.floor(((i - BLOCK) * 40) / SR) % 2]++
+    }
+    expect(halves[1] / halves[0]).toBeCloseTo(2, 1)
+  })
+
+  it('turns the chiptune mode off and starts over on reset', async () => {
+    const opts = { tune: 0.3, octave: 0.6, vib: 0.8, seconds: 0.25 }
+    const fresh = (await sq(opts)).out
+    const { engine } = await sq({ ...opts, chip: 1 })
+    expect(engine.lights()[0]).toBe(1)
+    engine.wm.wm_reset()
+    expect(engine.lights()[0]).toBe(0)
+    // The button trigger is uninitialized again, so the first block after
+    // reset matches the first block of a new engine.
+    const after = render(engine, 0.25 + BLOCK / SR)
+    expect(worstDiff(after.subarray(0, fresh.length), fresh)).toBe(0)
+    // The button still works after reset.
+    engine.setControl(CHIP, 1)
+    engine.setControl(CHIP, 0)
+    engine.process()
+    expect(engine.lights()[0]).toBe(1)
+  })
+
+  it('stays at +/-5 V with no NaN at both ends of the pitch range', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      for (const [octave, volts, chip] of [
+        [1, 10, 1],
+        [0, -5, 0],
+      ]) {
+        // At the low end the pitch is 1.25 Hz, so run long enough for both
+        // halves of a cycle.
+        const { out } = await sq({ tune: octave, octave, chip, cv: ['voltage', { volts }], sampleRate, seconds: 1 })
+        expect(
+          out.every((v) => v === 5 || v === -5),
+          JSON.stringify({ sampleRate, octave, volts }),
+        ).toBe(true)
+        expect(span(out)).toBe(10)
+      }
+    }
+  })
+
+  // Rack never holds a NaN param, so the glue puts a knob that gets a NaN
+  // back to its default.
+  it('plays the default sound after a NaN on each knob', async () => {
+    const run = async (index) => {
+      const { engine } = await load(desc)
+      if (index !== null) {
+        engine.setControl(index, 0.7)
+        engine.setControl(index, NaN)
+      }
+      return render(engine, 0.5)
+    }
+    const base = await run(null)
+    expect(span(base)).toBe(10)
+    for (const c of desc.controls.filter((x) => x.type === 'knob')) {
+      expect(worstDiff(await run(c.index), base), c.name).toBe(0)
+    }
+  })
+
+  it('reads a NaN on CV as 0 V, and plays on when CV is normal again', async () => {
+    const zero = (await sq({ octave: 0.4, cv: ['voltage', { volts: 0 }], seconds: 0.25 })).out
+    const { engine, out } = await sq({ octave: 0.4, cv: ['voltage', { volts: NaN }], seconds: 0.25 })
+    expect(worstDiff(out, zero)).toBe(0)
+    engine.setSource(CV, 'voltage', { volts: 1 })
+    const after = render(engine, 1)
+    expect(after.every((v) => v === 5 || v === -5)).toBe(true)
+    expect(Math.abs(risingZeroCrossings(after) - 320)).toBeLessThanOrEqual(2)
+  })
+
+  it('reads a NaN on IN1 or IN2 as the top of the knob range, as Rack clamp() does', async () => {
+    const top = (await sq({ octave: 1, vib: 1, seconds: 0.25 })).out
+    const nan = (
+      await sq({ octave: 0, vib: 0, in1: ['voltage', { volts: NaN }], in2: ['voltage', { volts: NaN }], seconds: 0.25 })
+    ).out
+    expect(worstDiff(nan, top)).toBe(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-booker'))('mod2-booker behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-booker')
+  const [REG, VOL, TUNE, LESLIE] = [0, 1, 2, 3]
+  const [LESLIE_SETTING, KEY_SETTING] = [0, 1]
+  const [GATE, PEDAL, CV] = [0, 1, 2]
+  const [OFF, CHORALE, TREMOLO] = [0, 1, 2]
+  const [DRONE, GATED] = [0, 1]
+  const FULL_ORGAN = 0
+  const SINE = 14
+  // TUNE_SPAN_OCT in the Rack module: the Tune knob's top, in octaves.
+  const TUNE_SPAN = 4.94
+  // kBookerBaseHz: the 16' drawbar at 0 V.
+  const BASE_HZ = f(32.7)
+
+  // Set the knobs, the settings and the sources, then run `seconds`. Each
+  // source is [kind, params] or null (off).
+  async function booker({
+    reg = FULL_ORGAN,
+    vol = 0.4,
+    tune = 2,
+    leslie = TREMOLO,
+    key = DRONE,
+    gate = null,
+    pedal = null,
+    cv = null,
+    seconds = 0.5,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(REG, reg)
+    engine.setControl(VOL, vol)
+    engine.setControl(TUNE, tune)
+    engine.setSetting(LESLIE_SETTING, leslie)
+    engine.setSetting(KEY_SETTING, key)
+    if (gate) engine.setSource(GATE, gate[0], gate[1])
+    if (pedal) engine.setSource(PEDAL, pedal[0], pedal[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const run = renderBlocks(engine, seconds)
+    return { engine, out: run.outs[0], ins: run.ins, lights: run.lights }
+  }
+
+  // BookerCore.h's tables: upstream's tonewheel ratios, drawbar taper and 16
+  // registrations.
+  const RATIOS = [1, 2, 3, 4, 6, 8, 10, 12, 16]
+  const STOP_AMP = [0, 7, 18, 32, 48, 65, 85, 105, 127]
+  const STOPS = [
+    '888888888',
+    '885324588',
+    '888800000',
+    '888630000',
+    '878000456',
+    '843000000',
+    '808808008',
+    '888000008',
+    '868666568',
+    '888600000',
+    '886800300',
+    '888768888',
+    '888878678',
+    '808000008',
+    '080000000',
+    '876543211',
+  ].map((s) => [...s].map(Number))
+
+  // sc::bookerSine: an odd polynomial over [-pi, pi], in the C++'s order.
+  const SINE_C = [-1.66666546e-1, 8.33216076e-3, -1.98047539e-4, 2.60190306e-6].map(f)
+  function bookerSine(turns) {
+    const z = f(f(turns - 0.5) * TWO_PI)
+    const z2 = f(z * z)
+    let t = f(z2 * SINE_C[3])
+    t = f(z2 * f(SINE_C[2] + t))
+    t = f(z2 * f(SINE_C[1] + t))
+    t = f(z2 * f(SINE_C[0] + t))
+    return -f(z * f(1 + t))
+  }
+
+  // sc::softSat (sc_dsp.h).
+  function softSat(x) {
+    if (x > 3) return 1
+    if (x < -3) return -1
+    const x2 = f(x * x)
+    return f(f(x * f(27 + x2)) / f(27 + f(9 * x2)))
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-booker.cpp) and BookerCore::process(), in 32-bit floats. `ins` are
+  // the three input jacks as the sources filled them. Drone feeds the gate
+  // trigger 10 V, as an empty IN1 does in Rack. It returns the audio volts
+  // and the LED per sample.
+  function rackReference({ reg, vol, tune, leslie, key, ins, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    // The controls as the wasm holds them: the page's 0..1 value as a float,
+    // times the Rack range.
+    const amp = STOPS[reg].map((s) => f(STOP_AMP[s] * f(1 / 127)))
+    const volume = f(vol)
+    const tuneOct = f(f(tune / TUNE_SPAN) * f(TUNE_SPAN))
+    const gateTrigger = rackSchmittState()
+    const speedTrigger = rackSchmittState()
+    const phase = new Array(9).fill(0)
+    let lesliePhase = 0
+    let leslieRate = 0
+    let keyLevel = 0
+    const nyquist = f(0.5 / dt)
+    const fadeStart = f(f(0.8) * nyquist)
+    const fadeSpan = f(f(0.15) * nyquist)
+    const invFast = f(1 / f(5.66))
+    const n = ins[0].length
+    const out = new Float64Array(n)
+    const env = new Float64Array(n)
+    for (let s = 0; s < n; s++) {
+      speedTrigger.process(ins[PEDAL][s])
+      const mode = leslie === OFF ? OFF : speedTrigger.state === 'high' ? TREMOLO : leslie
+      gateTrigger.process(key === DRONE ? 10 : ins[GATE][s])
+      const gate = gateTrigger.state === 'high'
+      const volts = f(tuneOct + ins[CV][s])
+      const freq = rackClamp(f(BASE_HZ * f(2 ** volts)), 1, 8000)
+
+      // Leslie rotor.
+      const target = mode === CHORALE ? f(0.66) : mode === TREMOLO ? f(5.66) : 0
+      const tau = target > leslieRate ? 1 : f(1.6)
+      leslieRate = f(leslieRate + f(f(target - leslieRate) * scClamp(f(dt / tau), 0, 1)))
+      lesliePhase = f(lesliePhase + f(leslieRate * dt))
+      if (lesliePhase >= 1) lesliePhase = f(lesliePhase - Math.trunc(lesliePhase))
+      const lfo = bookerSine(lesliePhase)
+      const spin = f(leslieRate * invFast)
+      const pitchMod = f(1 + f(f(f(0.01) * spin) * lfo))
+      const amMod = f(1 - f(f(f(f(31 / 256) * spin) * 0.5) * f(1 - lfo)))
+
+      // Key envelope.
+      if (gate) keyLevel = Math.min(1, f(keyLevel + f(dt / f(0.003))))
+      else keyLevel = Math.max(0, f(keyLevel - f(dt / f(0.01))))
+
+      // Nine tonewheels.
+      const f0 = f(freq * pitchMod)
+      let sum = 0
+      for (let i = 0; i < 9; i++) {
+        const fi = f(f0 * RATIOS[i])
+        phase[i] = f(phase[i] + f(fi * dt))
+        if (phase[i] >= 1) phase[i] = f(phase[i] - Math.trunc(phase[i]))
+        let g = amp[i]
+        if (g <= 0) continue
+        if (fi > fadeStart) {
+          g = f(g * scClamp(f(f(f(fadeStart + fadeSpan) - fi) / fadeSpan), 0, 1))
+          if (g <= 0) continue
+        }
+        sum = f(sum + f(g * bookerSine(phase[i])))
+      }
+
+      out[s] = f(softSat(f(f(f(f(f(0.2582) * volume) * amMod) * keyLevel) * sum)) * 5)
+      env[s] = f(keyLevel * f(1 - f(f(f(f(0.85) * spin) * 0.5) * f(1 - lfo))))
+    }
+    return { out, env }
+  }
+
+  const hz = async (opts) => risingZeroCrossings((await booker({ leslie: OFF, seconds: 1, ...opts })).out)
+
+  // Rising crossings of a signal through its own mean.
+  function crossingsOfMean(xs) {
+    const m = mean(xs)
+    return risingZeroCrossings(xs.map((v) => v - m))
+  }
+
+  it('describes its jacks, its two settings and its 16 registrations', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [GATE, 'IN1', 'gate'],
+      [PEDAL, 'IN2', 'gate'],
+      [CV, 'CV', 'voct'],
+    ])
+    // No input starts with a source: the organ drones from the start.
+    expect(desc.inputs.some((j) => 'defaultSource' in j)).toBe(false)
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([
+      [LESLIE_SETTING, TREMOLO, 3],
+      [KEY_SETTING, DRONE, 2],
+    ])
+    const reg = desc.controls[REG]
+    expect([reg.min, reg.max, reg.snap, reg.choices.length]).toEqual([0, 15, true, 16])
+    expect(controlText(reg, FULL_ORGAN)).toBe('888888888 Full Organ')
+    expect(controlText(reg, SINE)).toBe('080000000 Sine')
+    expect(desc.controls[TUNE].max).toBe(TUNE_SPAN)
+    expect(desc.controls[LESLIE].type).toBe('button')
+    // An audio output plays directly, so the monitor starts off.
+    expect(defaultMonitor(desc.outputs)).toBe(null)
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, and its LED, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      // The defaults: Full Organ, tremolo spinning up, a drone.
+      { reg: FULL_ORGAN, vol: 0.4, tune: 2, leslie: TREMOLO, key: DRONE },
+      // Sine with a melody on CV and a chorale.
+      { reg: SINE, vol: 1, tune: 0, leslie: CHORALE, key: DRONE, cv: ['sequence', { notes: '0 7 12 3', octave: 1 }] },
+      // Notes from IN1, with the Leslie off. The square LFO opens and closes
+      // the key six times a second.
+      { reg: 1, vol: 0.7, tune: 1.5, leslie: OFF, key: GATED, gate: ['lfo', { rate: 6, shape: 3, level: 5 }] },
+      // The pedal on IN2 switches a chorale to tremolo and back; a vibrato on
+      // CV.
+      {
+        reg: 11,
+        vol: 0.5,
+        tune: 2.5,
+        leslie: CHORALE,
+        key: DRONE,
+        pedal: ['lfo', { rate: 3, shape: 3, level: 5 }],
+        cv: ['lfo', { rate: 5, level: 0.1 }],
+      },
+      // The pedal cannot start a stopped rotor.
+      { reg: 6, vol: 0.6, tune: 2, leslie: OFF, key: DRONE, pedal: ['voltage', { volts: 5 }] },
+      // High notes: the top drawbars fade out below Nyquist.
+      { reg: 15, vol: 0.8, tune: TUNE_SPAN, leslie: TREMOLO, key: DRONE, cv: ['voltage', { volts: 2.5 }] },
+      // Full Organ at full volume runs into the soft clip.
+      { reg: FULL_ORGAN, vol: 1, tune: 3, leslie: TREMOLO, key: GATED, gate: ['clock', { width: 30 }] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { out, ins, lights } = await booker({ ...c, sampleRate })
+        const ref = rackReference({ ...c, ins, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(out, ref.out), label).toBeLessThan(1e-3)
+        expect(worstLightDiff(lights, ref.env), label).toBeLessThan(1e-5)
+        expect(span(out), label).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('plays the Sine registration at 261.6 Hz at the default Tune, the same at 44100 Hz', async () => {
+    // Sine pulls out only the 8' drawbar, twice the 16' fundamental: two
+    // octaves above C0 that is 4 x 2 x 32.7 Hz.
+    expect(Math.abs((await hz({ reg: SINE })) - 261.6)).toBeLessThanOrEqual(2)
+    expect(Math.abs((await hz({ reg: SINE, sampleRate: 44100 })) - 261.6)).toBeLessThanOrEqual(2)
+  })
+
+  it('spans 4.94 octaves on Tune and doubles the pitch for +1 V on CV', async () => {
+    expect(Math.abs((await hz({ reg: SINE, tune: 0 })) - 65.4)).toBeLessThanOrEqual(2)
+    const top = 65.4 * 2 ** TUNE_SPAN
+    expect(Math.abs((await hz({ reg: SINE, tune: TUNE_SPAN })) - top) / top).toBeLessThan(0.01)
+    const f0 = await hz({ reg: SINE, cv: ['voltage', { volts: 0 }] })
+    const f1 = await hz({ reg: SINE, cv: ['voltage', { volts: 1 }] })
+    expect(f1 / f0).toBeCloseTo(2, 1)
+  })
+
+  it('gives each of the 16 registrations its own sound, with the drawbars it names', async () => {
+    const outs = []
+    for (let reg = 0; reg < 16; reg++) outs.push((await booker({ reg, leslie: OFF, seconds: 0.1 })).out)
+    for (let a = 0; a < 16; a++) {
+      for (let b = a + 1; b < 16; b++) {
+        expect(worstDiff(outs[a], outs[b]), `registrations ${a} and ${b}`).toBeGreaterThan(0.05)
+      }
+    }
+    // At the default Tune the 16' drawbar is 130.8 Hz and the 8' is 261.6 Hz.
+    // Sine has no 16'; Full Organ has both.
+    const sine = (await booker({ reg: SINE, leslie: OFF, seconds: 1 })).out
+    const full = (await booker({ reg: FULL_ORGAN, leslie: OFF, seconds: 1 })).out
+    const p16 = (x) => powerAt(x, 130.8, SR)
+    const p8 = (x) => powerAt(x, 261.6, SR)
+    expect(p16(sine)).toBeLessThan(p8(sine) / 1000)
+    expect(p16(full)).toBeGreaterThan(p8(full) / 10)
+  })
+
+  it('scales the level with Volume, gives silence at 0, and overdrives Full Organ at full volume', async () => {
+    const quiet = (await booker({ vol: 0 })).out
+    expect(quiet.every((v) => v === 0)).toBe(true)
+    // Sine peaks at a quarter of full scale, below the soft clip, so its
+    // level follows Volume closely.
+    const half = span((await booker({ reg: SINE, leslie: OFF, vol: 0.5 })).out)
+    const full = span((await booker({ reg: SINE, leslie: OFF, vol: 1 })).out)
+    expect(full / half).toBeGreaterThan(1.9)
+    expect(full / half).toBeLessThan(2.1)
+    expect(full).toBeLessThan(3)
+    // Full Organ at full volume reaches the soft clip: its peaks come near
+    // the +/-5 V ceiling and grow less than Volume does (2.5 times from 0.4
+    // to 1).
+    const organ = (await booker({ vol: 1, leslie: OFF })).out
+    const organLow = (await booker({ vol: 0.4, leslie: OFF })).out
+    expect(shareAbove(organ, 4)).toBeGreaterThan(0.05)
+    expect(span(organ) / span(organLow)).toBeLessThan(2.2)
+  })
+
+  it('steps the Leslie off, chorale, tremolo with the button, the same as the setting', async () => {
+    // The button trigger starts uninitialized, so one block with the button
+    // up comes first.
+    const { engine } = await booker({ seconds: 0.01 })
+    const ref = await booker({ seconds: 0.01 })
+    expect(engine.settings()[LESLIE_SETTING]).toBe(TREMOLO)
+    for (const next of [OFF, CHORALE, TREMOLO]) {
+      press(engine, LESLIE)
+      ref.engine.setSetting(LESLIE_SETTING, next)
+      const a = render(engine, 0.3)
+      const b = render(ref.engine, 0.3)
+      expect(engine.settings()[LESLIE_SETTING]).toBe(next)
+      expect(worstDiff(a, b), `Leslie ${next}`).toBe(0)
+    }
+  })
+
+  it('shows the rotor on the LED: still with the Leslie off, slow dips in chorale, fast deep dips in tremolo', async () => {
+    // The rotor glides to its speed over about a second, so measure from 5 s
+    // to 7 s. The LED is read once per block, 375 times a second.
+    const led = async (leslie) => (await booker({ leslie, seconds: 7 })).lights.map((l) => l[0]).slice(1875)
+    const off = await led(OFF)
+    expect(off.every((v) => v === 1)).toBe(true)
+    const chorale = await led(CHORALE)
+    expect(Math.min(...chorale)).toBeGreaterThan(0.85)
+    expect(crossingsOfMean(chorale)).toBeLessThanOrEqual(2)
+    const tremolo = await led(TREMOLO)
+    expect(Math.min(...tremolo)).toBeLessThan(0.3)
+    // 5.66 rotor turns a second, over 2 s.
+    expect(Math.abs(crossingsOfMean(tremolo) - 11)).toBeLessThanOrEqual(1)
+  })
+
+  it('takes the rotor to tremolo while IN2 is high, but does not start a stopped rotor', async () => {
+    const pedal = ['voltage', { volts: 5 }]
+    const chorale = (await booker({ leslie: CHORALE, pedal })).out
+    const tremolo = (await booker({ leslie: TREMOLO })).out
+    expect(worstDiff(chorale, tremolo)).toBe(0)
+    const off = (await booker({ leslie: OFF, pedal })).out
+    const offAlone = (await booker({ leslie: OFF })).out
+    expect(worstDiff(off, offAlone)).toBe(0)
+    expect(worstDiff(chorale, offAlone)).toBeGreaterThan(0.01)
+  })
+
+  it('drones and ignores IN1 in the Drone setting, and plays notes from IN1 in the Gate setting', async () => {
+    const clock = ['clock', {}]
+    const droneAlone = (await booker({ key: DRONE })).out
+    const droneClock = (await booker({ key: DRONE, gate: clock })).out
+    expect(worstDiff(droneAlone, droneClock)).toBe(0)
+
+    // Gate with nothing on IN1: silence and a dark LED.
+    const silent = await booker({ key: GATED })
+    expect(silent.out.every((v) => v === 0)).toBe(true)
+    expect(silent.lights.every((l) => l[0] === 0)).toBe(true)
+
+    // The bench clock at 120 BPM: high from 0 to 0.25 s, low to 0.5 s. The
+    // key releases in 10 ms.
+    const { out } = await booker({ key: GATED, gate: clock })
+    expect(span(out.subarray(0.05 * SR, 0.2 * SR))).toBeGreaterThan(0.5)
+    expect(out.subarray(0.27 * SR, 0.5 * SR).every((v) => v === 0)).toBe(true)
+  })
+
+  it('starts the drone when the Key setting goes back to Drone with IN1 low', async () => {
+    const { engine } = await booker({ key: GATED, seconds: 0.05 })
+    engine.setSetting(KEY_SETTING, DRONE)
+    expect(span(render(engine, 0.1))).toBeGreaterThan(0.5)
+    engine.setSetting(KEY_SETTING, GATED)
+    const released = render(engine, 0.1)
+    expect(released.subarray(0.02 * SR).every((v) => v === 0)).toBe(true)
+  })
+
+  it('resets the voice and the Leslie on reset, and keeps the Key setting', async () => {
+    const gate = ['voltage', { volts: 10 }]
+    const { engine } = await booker({ key: GATED, gate, seconds: 0.2 })
+    press(engine, LESLIE)
+    render(engine, 0.2)
+    expect(engine.settings()[LESLIE_SETTING]).toBe(OFF)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([TREMOLO, GATED])
+    expect(engine.lights()[0]).toBe(0)
+    // After the reset the module plays as a new one with the same settings.
+    const after = render(engine, 0.3)
+    const fresh = (await booker({ key: GATED, gate, seconds: 0.3 })).out
+    expect(worstDiff(after, fresh)).toBe(0)
+  })
+
+  it('plays its default sound after a NaN on each knob', async () => {
+    const run = async (index) => {
+      const { engine } = await load(desc)
+      if (index !== null) engine.setControl(index, NaN)
+      return render(engine, 0.3)
+    }
+    const base = await run(null)
+    expect(span(base)).toBeGreaterThan(0.5)
+    for (const c of desc.controls.filter((x) => x.type === 'knob')) {
+      expect(worstDiff(await run(c.index), base), c.name).toBe(0)
+    }
+  })
+
+  it('recovers from a NaN on CV', async () => {
+    const { engine, out } = await booker({ cv: ['voltage', { volts: NaN }], seconds: 0.1 })
+    expect(out.every((v) => Number.isFinite(v))).toBe(true)
+    engine.setSource(CV, 'voltage', { volts: 0 })
+    const after = render(engine, 0.25)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(after)).toBeGreaterThan(0.5)
+  })
+
+  it('stays inside +/-5 V with no NaN at both ends of the pitch range', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      for (const [tune, volts] of [
+        [TUNE_SPAN, 10],
+        [0, -10],
+      ]) {
+        for (const reg of [FULL_ORGAN, SINE, 15]) {
+          const { out, lights } = await booker({ reg, vol: 1, tune, cv: ['voltage', { volts }], sampleRate })
+          const label = JSON.stringify({ sampleRate, tune, volts, reg })
+          expect(
+            out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+            label,
+          ).toBe(true)
+          expect(
+            lights.every((l) => l[0] >= 0 && l[0] <= 1),
+            label,
+          ).toBe(true)
+        }
+      }
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-crackle'))('mod2-crackle behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-crackle')
+  const [DENSITY, GAIN, LENGTH, TRIG] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const OUTPUT = 0
+  // CrackleCore's constants (CrackleCore.h), in 32-bit floats.
+  const REF_FS = 16384
+  const GAIN_SPAN = f((255 * 1023) / 32768)
+  const CLIP = f(127 / 128)
+  const MAX_LEN = f(255 / REF_FS)
+  const SEED = 0x1a2b3c4d
+  // The largest analog sample: the clip, at 5 V full scale.
+  const PEAK = f(CLIP * 5)
+
+  // Set up a module and run it for `seconds`. `button` lists the blocks in
+  // which the button is down, as [first, last] block pairs.
+  async function crackle({
+    density = 0.5,
+    gain = 0.7,
+    length = 0.35,
+    mode = 0,
+    trig = null,
+    accent = null,
+    cv = null,
+    button = [],
+    bpm = 120,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    engine.setControl(DENSITY, density)
+    engine.setControl(GAIN, gain)
+    engine.setControl(LENGTH, length)
+    engine.setSetting(0, mode)
+    if (trig) engine.setSource(IN1, trig[0], trig[1])
+    if (accent) engine.setSource(IN2, accent[0], accent[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const lights = []
+    const modes = []
+    for (let b = 0; b < blocks; b++) {
+      const down = button.some(([first, last]) => b >= first && b <= last)
+      engine.wm.wm_set_control(TRIG, down ? 1 : 0)
+      out.set(engine.process()[OUTPUT].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+      modes.push(engine.settings()[0])
+    }
+    return { engine, out, ins, lights, modes }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-crackle.cpp) with CrackleCore (CrackleCore.h) and its xorshift32
+  // (sc_dsp.h), in 32-bit floats. `button` is the same list of blocks as in
+  // crackle(). It returns the output volts, the light and the mode per sample.
+  function rackReference({ density, gain, length, mode, button = [], ins, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const trigger = rackSchmitt()
+    let rng = SEED
+    const rand32 = () => {
+      rng = (rng ^ (rng << 13)) >>> 0
+      rng = (rng ^ (rng >>> 17)) >>> 0
+      rng = (rng ^ (rng << 5)) >>> 0
+      return rng
+    }
+    const rand01 = () => f((rand32() >>> 8) * f(1 / 16777216))
+    let [remaining, busy, noiseHold, noiseAccum] = [0, false, 0, 0]
+    let lenSec = 0
+    const startCrackle = () => {
+      let dur = f(MAX_LEN + 1)
+      for (let i = 0; i < 4; i++) {
+        const c = f(f(rand01() * lenSec) + f(1 / REF_FS))
+        if (c < dur) dur = c
+      }
+      remaining = dur
+      busy = true
+      noiseAccum = 0
+    }
+    let [btnHeld, btnPrev, longFired, light] = [0, false, false, 0]
+    const out = new Float64Array(ins[0].length)
+    const light01 = new Float64Array(out.length)
+    const modes = new Int8Array(out.length)
+    for (let s = 0; s < out.length; s++) {
+      const b = Math.floor(s / BLOCK)
+      const btn = button.some(([first, last]) => b >= first && b <= last)
+      const digital = mode > 0.5
+      const d = rackClamp(f(density + f(ins[CV][s] * f(0.2))), 0, 1)
+      const rate = f(2 + f(f(1 - scClamp(d, 0, 1)) * 255))
+      const lambda = f(256 / rate)
+      const g0 = scClamp(f(gain), 0, 1)
+      lenSec = f(scClamp(f(length), 0, 1) * MAX_LEN)
+      const accent = ins[IN2][s] > 1
+
+      let buttonTrig = false
+      if (btn) {
+        btnHeld = f(btnHeld + dt)
+        if (!longFired && btnHeld >= f(0.4)) {
+          buttonTrig = true
+          longFired = true
+        }
+      } else {
+        if (btnPrev && !longFired) mode = digital ? 0 : 1
+        btnHeld = 0
+        longFired = false
+      }
+      btnPrev = btn
+
+      if (trigger(ins[IN1][s]) || buttonTrig) startCrackle()
+
+      // CrackleCore::process.
+      if (!busy && rand01() < f(lambda * dt)) startCrackle()
+      let audio = 0
+      let env = 0
+      if (busy) {
+        if (digital) audio = 1
+        else {
+          noiseAccum = f(noiseAccum - dt)
+          if (noiseAccum <= 0) {
+            const g = accent ? 1 : g0
+            let a = f(f(f(rand01() * rand01()) * GAIN_SPAN) * g)
+            if (a > CLIP) a = CLIP
+            noiseHold = (rand32() & 0x80000000) !== 0 ? -a : a
+            noiseAccum = f(noiseAccum + f(1 / REF_FS))
+            if (noiseAccum < 0) noiseAccum = 0
+          }
+          audio = noiseHold
+        }
+        env = 1
+        remaining = f(remaining - dt)
+        if (remaining <= 0) {
+          remaining = 0
+          busy = false
+        }
+      }
+      out[s] = digital ? f(audio * 10) : f(audio * 5)
+      // Rack's setBrightnessSmooth(env, dt, 25).
+      light = env < light ? f(light + f(f(f(env - light) * 25) * dt)) : env
+      light01[s] = light
+      modes[s] = mode
+    }
+    return { out, light: light01, modes }
+  }
+
+  // Sample indices where a digital pop starts.
+  const pops = (out) => risingEdges(out, 5)
+
+  // Width in samples of each digital pop.
+  function popWidths(out) {
+    const widths = []
+    let run = 0
+    for (const v of out) {
+      if (v === 10) run++
+      else if (run > 0) {
+        widths.push(run)
+        run = 0
+      }
+    }
+    return widths
+  }
+
+  it('describes one -5..10 V audio output, a trigger input, an accent gate, a CV input and an output setting', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 10]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'gate'],
+      [CV, 'CV', 'cv'],
+    ])
+    // Crackle runs on its own, so no input needs a default source.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'off'])
+    expect(desc.controls.map((c) => [c.index, c.type, c.default])).toEqual([
+      [DENSITY, 'knob', 0.5],
+      [GAIN, 'knob', 0.7],
+      [LENGTH, 'knob', 0.35],
+      [TRIG, 'button', undefined],
+    ])
+    expect(desc.settings).toEqual([
+      { index: 0, name: 'Output', default: 0, choices: ['Analog crackles', 'Digital pops'] },
+    ])
+    expect(desc.credit.license).toBe('Apache License 2.0')
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, and its light within 1e-6, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      { mode: 1 },
+      { density: 1, gain: 1, length: 1 },
+      { density: 1, gain: 0.05, length: 0 },
+      { density: 0, gain: 0.3, length: 0.8, trig: ['clock'], bpm: 300 },
+      { density: 0.8, mode: 1, length: 0.6, trig: ['clock'], bpm: 600 },
+      // An LFO on CV sweeps the density, and a square LFO on IN2 switches
+      // the accent on and off.
+      {
+        density: 0.4,
+        gain: 0.2,
+        cv: ['lfo', { rate: 0.7, level: 4 }],
+        accent: ['lfo', { rate: 1.3, level: 3, shape: 1 }],
+      },
+      // A short press swaps to digital; a press held for 0.5 s pops and
+      // leaves the mode alone; a second short press swaps back.
+      {
+        density: 0.2,
+        button: [
+          [10, 10],
+          [100, 300],
+          [500, 501],
+        ],
+      },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const knobs = { density: 0.5, gain: 0.7, length: 0.35, mode: 0, ...c }
+        const r = await crackle({ ...knobs, sampleRate, seconds: 3 })
+        const ref = rackReference({ ...knobs, ins: r.ins, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBe(0)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-6)
+        expect(r.modes, label).toEqual(r.modes.map((_, b) => ref.modes[(b + 1) * BLOCK - 1]))
+        expect(span(r.out), label).toBeGreaterThan(0.1)
+      }
+    }
+  })
+
+  it('pops about 1 time per second at Density 0, 2 at the default and 128 at Density 1', async () => {
+    const rate = async (density, seconds) => pops((await crackle({ density, mode: 1, seconds })).out).length / seconds
+    // Mean arrival rate 256 / (2 + (1 - density) * 255) per second. Each pop
+    // blocks new arrivals while it sounds, so the top rate falls a little.
+    expect(await rate(0, 30)).toBeGreaterThan(0.6)
+    expect(await rate(0, 30)).toBeLessThan(1.5)
+    expect(await rate(0.5, 20)).toBeGreaterThan(1.4)
+    expect(await rate(0.5, 20)).toBeLessThan(2.6)
+    expect(await rate(1, 4)).toBeGreaterThan(100)
+    expect(await rate(1, 4)).toBeLessThan(140)
+  })
+
+  it('treats Gain as volume and variance: low Gain never clips, Gain 1 clips most samples, Gain 0 is silent', async () => {
+    const sounding = async (gain) => {
+      const { out } = await crackle({ density: 1, gain, seconds: 2 })
+      return out.filter((v) => v !== 0)
+    }
+    const low = await sounding(0.1)
+    expect(low.length).toBeGreaterThan(1000)
+    // At Gain 0.1 the largest draw is 0.1 * GAIN_SPAN of full scale.
+    expect(Math.max(...low.map(Math.abs))).toBeLessThanOrEqual(f(f(0.1 * GAIN_SPAN) * 5) + 1e-6)
+    expect(low.some((v) => Math.abs(v) === PEAK)).toBe(false)
+    const high = await sounding(1)
+    // P(u1 * u2 * GAIN_SPAN > CLIP) is about 0.62.
+    const clipped = high.filter((v) => Math.abs(v) === PEAK).length / high.length
+    expect(clipped).toBeGreaterThan(0.5)
+    expect(clipped).toBeLessThan(0.75)
+    // Both signs: the core centres each burst on zero.
+    expect(high.some((v) => v > 0) && high.some((v) => v < 0)).toBe(true)
+    // Gain 0 makes no sound, but the crackles still arrive: the light shows them.
+    const zero = await crackle({ density: 1, gain: 0, seconds: 1 })
+    expect(zero.out.every((v) => v === 0)).toBe(true)
+    expect(Math.max(...zero.lights.map((l) => l[0]))).toBeGreaterThan(0.5)
+  })
+
+  it('ignores Gain in digital mode: 0 V or 10 V only, the same pops at every Gain', async () => {
+    const a = (await crackle({ mode: 1, gain: 0, density: 0.9, seconds: 2 })).out
+    const b = (await crackle({ mode: 1, gain: 1, density: 0.9, seconds: 2 })).out
+    expect(a.every((v) => v === 0 || v === 10)).toBe(true)
+    // Density 0.9 is about 9 pops a second.
+    expect(pops(a).length).toBeGreaterThan(10)
+    expect(worstDiff(a, b)).toBe(0)
+  })
+
+  it('sets the longest pop with Length: 1/16384 s at Length 0, up to 15.6 ms at Length 1', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      // Density 0.8 is about 5 pops a second. A higher density can start a
+      // pop on the sample after one ends, and the two then read as one.
+      const widths = async (length) =>
+        popWidths((await crackle({ density: 0.8, length, mode: 1, seconds: 20, sampleRate })).out)
+      const shortest = await widths(0)
+      // 1/16384 s is 2.9 samples at 48000 Hz and 2.7 at 44100 Hz.
+      expect(Math.max(...shortest), `${sampleRate} Hz`).toBeLessThanOrEqual(Math.ceil(sampleRate / REF_FS))
+      const longest = await widths(1)
+      const limit = Math.ceil((MAX_LEN + 1 / REF_FS) * sampleRate)
+      expect(Math.max(...longest), `${sampleRate} Hz`).toBeLessThanOrEqual(limit)
+      // The shortest of four draws: most pops are short, a few are long.
+      expect(Math.max(...longest), `${sampleRate} Hz`).toBeGreaterThan(0.5 * limit)
+      expect(mean(longest), `${sampleRate} Hz`).toBeLessThan(0.35 * limit)
+    }
+  })
+
+  it('swaps the output mode on a short press of the button, and the setting does the same', async () => {
+    const { engine, modes } = await crackle({ button: [[2, 2]], seconds: 0.05 })
+    // The press is down in block 2 and the swap comes with the release.
+    expect(modes.slice(0, 4)).toEqual([0, 0, 0, 1])
+    expect(render(engine, 2).every((v) => v === 0 || v === 10)).toBe(true)
+    pressButton(engine, TRIG)
+    engine.process()
+    engine.process()
+    expect(engine.settings()[0]).toBe(0)
+    engine.setSetting(0, 1)
+    expect(engine.settings()[0]).toBe(1)
+    engine.setSetting(0, 0)
+    expect(engine.settings()[0]).toBe(0)
+  })
+
+  it('ignores wm_set_control on the mode index, which has no panel control', async () => {
+    const { wm, engine } = await load(desc)
+    engine.process()
+    wm.wm_set_control(4, 1)
+    engine.process()
+    expect(engine.settings()[0]).toBe(0)
+  })
+
+  it('pops once on a press held 0.4 s, and does not swap the mode', async () => {
+    // Digital mode at Density 0 makes the pop easy to find.
+    const plain = await crackle({ density: 0, mode: 1, seconds: 3 })
+    const block = BLOCK / SR
+    // Held until one block short of 0.4 s: no pop while it is down, and a
+    // swap to analog on release.
+    const last = Math.floor(0.4 / block) - 1
+    const shortHold = await crackle({ density: 0, mode: 1, seconds: 0.5, button: [[0, last]] })
+    const released = (last + 1) * BLOCK
+    expect(worstDiff(shortHold.out.subarray(0, released), plain.out.subarray(0, released))).toBe(0)
+    expect(shortHold.modes.at(-1)).toBe(0)
+    // Held 2 s: one pop at 0.4 s, and the mode stays digital.
+    const held = await crackle({ density: 0, mode: 1, seconds: 3, button: [[0, Math.ceil(2 / block)]] })
+    const first = held.out.findIndex((v, i) => v !== plain.out[i])
+    expect(Math.abs(first - 0.4 * SR)).toBeLessThanOrEqual(2)
+    expect(held.out[first]).toBe(10)
+    expect(held.modes.every((m) => m === 1)).toBe(true)
+  })
+
+  it('pops at 1 V on IN1, not at 0.9 V, and needs the input to fall to 0.1 V before the next pop', async () => {
+    const { engine } = await crackle({ density: 0, mode: 1, trig: ['voltage', { volts: 0 }], seconds: 0.01 })
+    const popsAtStart = (volts) => {
+      engine.setSource(IN1, 'voltage', { volts })
+      return render(engine, 0.01)[0] === 10
+    }
+    expect(popsAtStart(0.9)).toBe(false)
+    expect(popsAtStart(1)).toBe(true)
+    expect(popsAtStart(0.5)).toBe(false)
+    expect(popsAtStart(1)).toBe(false)
+    expect(popsAtStart(0.1)).toBe(false)
+    expect(popsAtStart(1)).toBe(true)
+  })
+
+  it('plays every crackle at full Gain while IN2 is above 1 V', async () => {
+    const full = (await crackle({ density: 1, gain: 1, seconds: 1 })).out
+    const accented = (await crackle({ density: 1, gain: 0.1, accent: ['voltage', { volts: 5 }], seconds: 1 })).out
+    expect(worstDiff(accented, full)).toBe(0)
+    // 1 V is not above 1 V.
+    const low = (await crackle({ density: 1, gain: 0.1, seconds: 1 })).out
+    const atOne = (await crackle({ density: 1, gain: 0.1, accent: ['voltage', { volts: 1 }], seconds: 1 })).out
+    expect(worstDiff(atOne, low)).toBe(0)
+    expect(worstDiff(low, full)).toBeGreaterThan(1)
+  })
+
+  it('adds the CV to Density, 5 V for the whole range, and takes a NaN on CV as the top, as Rack clamp() does', async () => {
+    const top = (await crackle({ density: 1, seconds: 1 })).out
+    const bottom = (await crackle({ density: 0, seconds: 1 })).out
+    expect(worstDiff((await crackle({ density: 0, cv: ['voltage', { volts: 5 }], seconds: 1 })).out, top)).toBe(0)
+    expect(worstDiff((await crackle({ density: 1, cv: ['voltage', { volts: -5 }], seconds: 1 })).out, bottom)).toBe(0)
+    const r = await crackle({ density: 0, cv: ['voltage', { volts: NaN }], seconds: 1 })
+    expect(worstDiff(r.out, top)).toBe(0)
+    r.engine.setSource(CV, 'voltage', { volts: 0 })
+    const after = render(r.engine, 1)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+  })
+
+  it('lights the LED on each crackle and fades it out with lambda 25', async () => {
+    const { engine } = await crackle({ density: 0, mode: 1, trig: ['trigger'], length: 0, seconds: 0.01 })
+    engine.fire(IN1)
+    engine.process()
+    // A 3-sample pop at the start of the block, then 125 samples of fade.
+    const start = engine.lights()[0]
+    expect(start).toBeGreaterThan(0.9)
+    engine.process()
+    const next = engine.lights()[0]
+    expect(next / start).toBeCloseTo(Math.pow(1 - 25 / SR, BLOCK), 4)
+  })
+
+  it('restarts the same crackles after wm_reset, and goes back to analog', async () => {
+    const fresh = (await crackle({ density: 0.9, seconds: 1 })).out
+    const { engine } = await crackle({ density: 0.9, mode: 1, seconds: 0.7 })
+    engine.wm.wm_reset()
+    expect(engine.settings()[0]).toBe(0)
+    expect(engine.lights()[0]).toBe(0)
+    expect(worstDiff(render(engine, 1), fresh)).toBe(0)
+  })
+
+  it('takes a NaN on each knob as that knob at its default', async () => {
+    // Start each knob away from its default, so the NaN visibly moves it.
+    const away = { density: 0.9, gain: 0.2, length: 0.9 }
+    const defaults = { density: 0.5, gain: 0.7, length: 0.35 }
+    const moved = (await crackle({ ...away, seconds: 1 })).out
+    for (const [knob, index] of [
+      ['density', DENSITY],
+      ['gain', GAIN],
+      ['length', LENGTH],
+    ]) {
+      const { engine } = await load(desc)
+      engine.setControl(DENSITY, away.density)
+      engine.setControl(GAIN, away.gain)
+      engine.setControl(LENGTH, away.length)
+      engine.wm.wm_set_control(index, NaN)
+      const out = render(engine, 1)
+      const expected = (await crackle({ ...away, [knob]: defaults[knob], seconds: 1 })).out
+      expect(worstDiff(out, expected), knob).toBe(0)
+      expect(worstDiff(out, moved), knob).toBeGreaterThan(0.1)
+    }
+  })
+
+  it('stays inside -5..10 V with no NaN at every knob extreme, mode and CV extreme', async () => {
+    for (const density of [0, 1]) {
+      for (const gain of [0, 1]) {
+        for (const length of [0, 1]) {
+          for (const mode of [0, 1]) {
+            for (const volts of [-10, 10]) {
+              const knobs = { density, gain, length, mode, volts }
+              const { out } = await crackle({
+                ...knobs,
+                cv: ['voltage', { volts }],
+                trig: ['clock'],
+                bpm: 600,
+                seconds: 0.5,
+              })
+              expect(
+                out.every((v) => Number.isFinite(v) && v >= -5 && v <= 10),
+                JSON.stringify(knobs),
+              ).toBe(true)
+            }
+          }
+        }
+      }
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-droplets'))('mod2-droplets behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-droplets')
+  const [CHORD, RANGE, ROOT, OCT_BUTTON] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const TRANSPOSE = 0
+
+  // sc::DropletsCore's constants (DropletsCore.h), in 32-bit floats.
+  const REF_FS = 16384
+  const ATTACK_RATE = f(1 / f(31 / REF_FS))
+  const RELEASE_SEC = [16, 32, 64, 128, 255].map((n) => f((127 * n) / REF_FS))
+  const C0_HZ = f(32.7)
+  const MAX_OCT = f(f(1535 * 5) / 1023)
+  const CORE_SEED = 0x5eed1e77
+  const LONG_PRESS = f(0.5)
+
+  // kDropletChords: rows 0-11 full range, rows 12-23 the same chords
+  // shortened, copied from DropletsCore.h.
+  const CHORDS = [
+    [0, 0, 0, 4, 7, 12, 16, 19, 24, 28, 31, 36, 40, 43, 48],
+    [0, 0, 0, 3, 7, 12, 15, 19, 24, 27, 31, 36, 39, 43, 48],
+    [0, 0, 0, 4, 7, 11, 12, 16, 19, 23, 24, 28, 31, 35, 36],
+    [0, 0, 0, 3, 7, 10, 12, 15, 19, 22, 24, 27, 31, 34, 36],
+    [0, 0, 0, 4, 7, 10, 12, 3, 19, 22, 24, 3, 31, 34, 36],
+    [0, 0, 0, 3, 6, 9, 12, 3, 18, 21, 24, 3, 30, 9, 36],
+    [0, 0, 0, 4, 8, 12, 4, 20, 24, 4, 32, 36, 4, 32, 48],
+    [0, 2, 4, 7, 9, 12, 14, 16, 19, 21, 24, 26, 28, 31, 33],
+    [0, 0, 0, 2, 4, 6, 8, 10, 12, 14, 16, 18, 20, 22, 24],
+    [0, 0, 0, 3, 5, 6, 7, 10, 12, 15, 17, 18, 19, 22, 24],
+    [0, 0, 7, 12, 19, 24, 31, 36, 43, 48, 12, 19, 24, 31, 36],
+    [0, 0, 0, 12, 24, 36, 48, 12, 24, 36, 48, 12, 24, 36, 48],
+    [0, 0, 0, 4, 7, 12, 16, 19, 24, 4, 7, 12, 16, 19, 24],
+    [0, 0, 0, 3, 7, 12, 15, 19, 24, 3, 7, 12, 15, 19, 24],
+    [0, 0, 0, 4, 7, 11, 12, 4, 7, 11, 12, 16, 19, 23, 24],
+    [0, 0, 0, 3, 7, 10, 12, 3, 7, 10, 12, 15, 19, 22, 24],
+    [0, 0, 0, 4, 7, 10, 12, 4, 7, 10, 12, 3, 19, 22, 24],
+    [0, 0, 0, 3, 6, 9, 12, 3, 6, 9, 12, 3, 18, 21, 24],
+    [0, 0, 0, 4, 8, 12, 4, 20, 24, 4, 8, 12, 4, 20, 24],
+    [0, 2, 4, 7, 9, 0, 2, 4, 7, 9, 12, 14, 16, 19, 21],
+    [0, 0, 0, 2, 4, 6, 8, 10, 12, 2, 4, 6, 8, 10, 12],
+    [0, 0, 0, 3, 5, 6, 7, 10, 12, 3, 5, 6, 7, 10, 12],
+    [0, 0, 0, 7, 12, 19, 24, 31, 36, 7, 12, 19, 24, 31, 36],
+    [0, 0, 0, 12, 24, 12, 24, 12, 24, 12, 24, 12, 24, 12, 24],
+  ]
+
+  // Set the knobs (Chord and Range as steps, Root 0..1) and the transpose,
+  // then run. `hold` is [start, end) in seconds while the button is down.
+  // Returns the audio, the jacks as the sources filled them, the lights after
+  // each block, and the button state per sample as the wasm saw it.
+  async function droplets({
+    chord = 0,
+    range = 0,
+    root = 0,
+    transpose = 0,
+    trig = ['clock'],
+    accent = null,
+    cv = null,
+    hold = null,
+    bpm = 120,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    engine.setControl(CHORD, chord)
+    engine.setControl(RANGE, range)
+    engine.setControl(ROOT, root)
+    engine.setSetting(TRANSPOSE, transpose)
+    if (trig) engine.setSource(IN1, trig[0], trig[1])
+    if (accent) engine.setSource(IN2, accent[0], accent[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const btn = new Uint8Array(blocks * BLOCK)
+    const lights = []
+    let down = false
+    for (let b = 0; b < blocks; b++) {
+      const t = (b * BLOCK) / sampleRate
+      const want = hold !== null && t >= hold[0] && t < hold[1]
+      if (want !== down) engine.setControl(OCT_BUTTON, want ? 1 : 0)
+      down = want
+      btn.fill(down ? 1 : 0, b * BLOCK, (b + 1) * BLOCK)
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+    }
+    return { engine, out, ins, btn, lights }
+  }
+
+  // A plain JS copy of the Rack module's process(), strike() and onReset()
+  // state (rack-plugins/src/mod2-droplets.cpp) with DropletsCore's
+  // setParams, strike and process, in 32-bit floats. Chord and Range come in
+  // as steps; the glue sends the core the middle of each step. It returns
+  // the audio volts, the LED per sample and the transpose at the end.
+  function rackReference({ chord = 0, range = 0, root = 0, transpose = 0, ins, btn = null, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const maxHz = f(sampleRate * 0.5)
+    const chordPot = f(f(chord + 0.5) / 12)
+    const rangePot = f(f(range + 0.5) / 10)
+    const rootKnob = f(root)
+    const trigger = rackSchmitt()
+    const rng = xorshift32(CORE_SEED)
+    const drops = Array.from({ length: 4 }, () => ({
+      active: false,
+      phase: 0,
+      freq: 0,
+      attack: 0,
+      rel: 0,
+      rate: 1,
+      level: 1,
+    }))
+    let [next, lastPitch, oct, held, fired, light] = [0, 255, transpose, 0, false, 0]
+    let [rootHz, chordIdx, releaseIdx] = [C0_HZ, 0, 0]
+
+    const strike = (accent) => {
+      const level = accent > 1 ? 0.5 : 1
+      const table = CHORDS[chordIdx]
+      let ratio = 1
+      let pitch = lastPitch
+      for (let attempt = 0; attempt < 16; attempt++) {
+        for (let guard = 0; guard < 32; guard++) {
+          pitch = table[rng() % 15]
+          if (pitch !== lastPitch) break
+        }
+        const r = f(2 ** f(pitch * f(1 / 12)))
+        if (f(rootHz * r) < maxHz) {
+          ratio = r
+          break
+        }
+      }
+      lastPitch = pitch
+      Object.assign(drops[next], {
+        active: true,
+        phase: 0,
+        freq: f(rootHz * ratio),
+        attack: 0,
+        rel: 0,
+        rate: f(1 / RELEASE_SEC[releaseIdx]),
+        level,
+      })
+      next = (next + 1) % 4
+    }
+
+    const out = new Float64Array(ins[0].length)
+    const led = new Float64Array(out.length)
+    for (let s = 0; s < out.length; s++) {
+      if (btn && btn[s]) {
+        held = f(held + dt)
+        if (!fired && held >= LONG_PRESS) {
+          strike(ins[IN2][s])
+          fired = true
+        }
+      } else {
+        if (held > 0 && !fired) oct = (oct + 1) & 3
+        held = 0
+        fired = false
+      }
+
+      const octaves = f(f(f(rootKnob * 5) + ins[CV][s]) + oct)
+      rootHz = f(C0_HZ * f(2 ** scClamp(rackClamp(octaves, 0, MAX_OCT), 0, MAX_OCT)))
+      let sel = Math.min(9, Math.trunc(f(rangePot * 10)))
+      let c = Math.min(11, Math.trunc(f(chordPot * 12)))
+      if (sel > 4) {
+        sel -= 5
+        c += 12
+      }
+      releaseIdx = sel
+      chordIdx = c
+
+      if (trigger(ins[IN1][s])) strike(ins[IN2][s])
+
+      let sum = 0
+      let peak = 0
+      for (const d of drops) {
+        if (!d.active) continue
+        let env = d.attack < 1 ? d.attack : f(1 - d.rel)
+        if (env < 0) env = 0
+        env = f(env * d.level)
+        sum = f(sum + f(f(Math.sin(d.phase)) * env))
+        if (env > peak) peak = env
+        d.phase = f(d.phase + f(f(TWO_PI * d.freq) * dt))
+        if (d.phase >= TWO_PI) d.phase = f(d.phase - f(TWO_PI * Math.floor(f(d.phase * f(1 / TWO_PI)))))
+        if (d.attack < 1) {
+          d.attack = f(d.attack + f(dt * ATTACK_RATE))
+          if (d.attack > 1) d.attack = 1
+        } else {
+          d.rel = f(d.rel + f(dt * d.rate))
+          if (d.rel >= 1) d.active = false
+        }
+      }
+      out[s] = f(f(sum * 0.25) * 5)
+      const glow = f(f(0.1) * oct)
+      light = smoothLight(light, peak < glow ? glow : peak, dt)
+      led[s] = light
+    }
+    return { out, light: led, oct }
+  }
+
+  const peak = (xs) => xs.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+
+  // One droplet from the manual trigger, after one low block (the trigger
+  // starts uninitialized, as in Rack).
+  async function oneDroplet(opts = {}, seconds = 1) {
+    const { engine } = await droplets({ ...opts, trig: ['trigger'], seconds: 0.01 })
+    engine.fire(IN1)
+    return render(engine, seconds)
+  }
+
+  it('describes 12 chords, 10 ranges, a transpose setting, a clocked trigger, an accent gate and a 1 V/oct CV', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'gate'],
+      [CV, 'CV', 'voct'],
+    ])
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['clock', 'off', 'off'])
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([[TRANSPOSE, 0, 4]])
+    expect(desc.controls[OCT_BUTTON].type).toBe('button')
+    // The step names are the Rack tooltips: sc::dropletsChordName, and the
+    // width and release that DropletsRangeQuantity prints.
+    const chord = desc.controls[CHORD]
+    expect([chord.min, chord.max, chord.default, chord.snap]).toEqual([0, 11, 0, true])
+    expect(chord.choices[0]).toBe('Maj')
+    expect(chord.choices[11]).toBe('Oct')
+    const range = desc.controls[RANGE]
+    expect([range.min, range.max, range.default, range.snap]).toEqual([0, 9, 0, true])
+    const names = ['wide', 'narrow'].flatMap((w) => RELEASE_SEC.map((s) => `${w}, ${s.toFixed(2)} s`))
+    expect(range.choices).toEqual(names)
+    expect(controlText(range, 7)).toBe('narrow, 0.50 s')
+    expect(controlText(desc.controls[ROOT], 0.4)).toBe('2.00 oct above C0')
+  })
+
+  it('stays silent and dark with every source off', async () => {
+    const { out, lights } = await droplets({ trig: null })
+    expect(out.every((v) => v === 0)).toBe(true)
+    expect(lights.every((l) => l[0] === 0)).toBe(true)
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, and its LED within 0.001, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      // 300 BPM with a two-second ring: more than four droplets overlap, so
+      // the fifth steals the oldest. A square LFO on IN2 accents some.
+      { chord: 7, range: 4, root: 0.5, bpm: 300, accent: ['lfo', { rate: 0.7, level: 5, shape: 3 }] },
+      // Narrow voicings, with a sine LFO on CV.
+      { chord: 4, range: 7, root: 0.3, cv: ['lfo', { rate: 0.4, level: 1 }] },
+      // The top of the root range: the draw rejects notes above Nyquist.
+      { chord: 11, range: 2, root: 1, transpose: 3, bpm: 240 },
+      // CV past the ceiling, and below 0 V.
+      { chord: 10, range: 9, root: 1, cv: ['voltage', { volts: 4 }] },
+      { chord: 9, range: 5, cv: ['voltage', { volts: -2 }] },
+      // A click that steps the transpose under the clock, then a hold that
+      // drops one droplet with no clock.
+      { chord: 2, range: 3, root: 0.4, hold: [0.6, 0.62] },
+      { chord: 2, range: 3, root: 0.4, trig: null, hold: [0.2, 1.1], transpose: 1 },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const r = await droplets({ ...c, sampleRate, seconds: 2 })
+        const ref = rackReference({ ...c, ins: r.ins, btn: r.btn, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBeLessThan(1e-3)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-3)
+        expect(r.engine.settings()[TRANSPOSE], label).toBe(ref.oct)
+        expect(span(r.out), label).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('changes the sound with Chord and with Range, and rings for the release that Range names', async () => {
+    const base = await droplets({ seconds: 2 })
+    for (const c of [{ chord: 5 }, { range: 6 }]) {
+      const { out } = await droplets({ ...c, seconds: 2 })
+      expect(worstDiff(out, base.out), JSON.stringify(c)).toBeGreaterThan(0.5)
+    }
+    // A droplet lasts the fade-in plus the release, in either half of Range.
+    for (const range of [0, 3, 4, 5, 9]) {
+      const out = await oneDroplet({ range, root: 0.5 }, 2.5)
+      const seconds = (lastSound(out) + 1) / SR
+      const expected = 31 / REF_FS + RELEASE_SEC[range % 5]
+      expect(Math.abs(seconds - expected), `range ${range}`).toBeLessThan(0.005)
+    }
+  })
+
+  it('doubles the pitch for each octave of ROOT, of CV and of the transpose', async () => {
+    // Each run draws the same first note from the same seed, so the pitch
+    // ratio is the root's ratio.
+    const pitch = async (opts) => risingZeroCrossings((await oneDroplet({ range: 4, ...opts })).subarray(0, SR))
+    const base = await pitch({ root: 0.2 })
+    expect(base).toBeGreaterThan(30)
+    expect((await pitch({ root: 0.4 })) / base).toBeCloseTo(2, 1)
+    expect((await pitch({ root: 0.2, cv: ['voltage', { volts: 1 }] })) / base).toBeCloseTo(2, 1)
+    expect((await pitch({ root: 0.2, transpose: 1 })) / base).toBeCloseTo(2, 1)
+  })
+
+  it('steps the transpose on each click, wrapping after +3, and glows 0.1 per octave', async () => {
+    const { engine } = await load(desc)
+    engine.process()
+    expect([engine.settings()[TRANSPOSE], engine.lights()[0]]).toEqual([0, 0])
+    for (const want of [1, 2, 3, 0]) {
+      pressButton(engine, OCT_BUTTON)
+      engine.process()
+      engine.process()
+      // Let the LED settle on the glow after the fall of the last step.
+      render(engine, 0.5)
+      expect(engine.settings()[TRANSPOSE]).toBe(want)
+      expect(engine.lights()[0]).toBeCloseTo(0.1 * want, 3)
+    }
+    // A setting sent before the first block holds too, and clamps to 0..3.
+    const fresh = (await load(desc)).engine
+    fresh.setSetting(TRANSPOSE, 9)
+    fresh.process()
+    expect(fresh.settings()[TRANSPOSE]).toBe(3)
+  })
+
+  it('drops one droplet 0.5 s into a hold, and does not transpose on its release', async () => {
+    const r = await droplets({ trig: null, root: 0.4, range: 1, hold: [0.1, 1.5], seconds: 2 })
+    const starts = strikeStarts(r.out)
+    expect(starts.length).toBe(1)
+    const pressedAt = r.btn.indexOf(1)
+    // The droplet starts at phase 0 and level 0, so its first sample that is
+    // not 0 comes a sample or two after the strike.
+    expect(Math.abs((starts[0] - pressedAt) / SR - 0.5)).toBeLessThan(3 / SR)
+    expect(r.engine.settings()[TRANSPOSE]).toBe(0)
+    // A hold shorter than 0.5 s is a click.
+    const click = await droplets({ trig: null, hold: [0.1, 0.4], seconds: 0.6 })
+    expect(click.out.every((v) => v === 0)).toBe(true)
+    expect(click.engine.settings()[TRANSPOSE]).toBe(1)
+  })
+
+  it('fires at 1 V on IN1, not at 0.9 V, and needs the input to fall to 0.1 V before the next droplet', async () => {
+    const { engine } = await droplets({ trig: ['voltage', { volts: 0 }], root: 0.5, seconds: 0.01 })
+    const dropsAt = (volts) => {
+      engine.setSource(IN1, 'voltage', { volts })
+      return strikeStarts(render(engine, 0.4)).length
+    }
+    expect(dropsAt(0.9)).toBe(0)
+    expect(dropsAt(1)).toBe(1)
+    expect(dropsAt(0.5)).toBe(0)
+    expect(dropsAt(1)).toBe(0)
+    expect(dropsAt(0.1)).toBe(0)
+    expect(dropsAt(1)).toBe(1)
+  })
+
+  it('halves a droplet when IN2 is above 1 V at its strike, and reads a NaN there as no accent', async () => {
+    const plain = (await droplets({ root: 0.5, seconds: 1.5 })).out
+    const accented = (await droplets({ root: 0.5, accent: ['voltage', { volts: 5 }], seconds: 1.5 })).out
+    expect(
+      worstDiff(
+        accented,
+        plain.map((v) => f(v * 0.5)),
+      ),
+    ).toBeLessThan(1e-6)
+    expect(peak(plain)).toBeGreaterThan(1)
+    const nan = (await droplets({ root: 0.5, accent: ['voltage', { volts: NaN }], seconds: 1.5 })).out
+    expect(worstDiff(nan, plain)).toBe(0)
+  })
+
+  it('does not fire on a NaN at IN1, and plays on when IN1 is normal again', async () => {
+    const r = await droplets({ trig: ['voltage', { volts: NaN }], seconds: 0.5 })
+    expect(r.out.every((v) => v === 0)).toBe(true)
+    r.engine.setSource(IN1, 'clock')
+    const after = render(r.engine, 1.2)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(after)).toBeGreaterThan(1)
+  })
+
+  it('plays the top root for a NaN on CV, with no NaN, and recovers', async () => {
+    const r = await droplets({ root: 0.5, cv: ['voltage', { volts: NaN }], seconds: 1.2 })
+    expect(r.out.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(r.out)).toBeGreaterThan(1)
+    const top = await droplets({ root: 0.5, cv: ['voltage', { volts: 10 }], seconds: 1.2 })
+    expect(worstDiff(r.out, top.out)).toBe(0)
+    r.engine.setSource(CV, 'voltage', { volts: 0 })
+    const after = render(r.engine, 1.2)
+    expect(after.every((v) => Number.isFinite(v))).toBe(true)
+    expect(span(after)).toBeGreaterThan(1)
+  })
+
+  it('resets the droplets, the transpose and the LED, and goes on with the same draw', async () => {
+    const r = await droplets({ range: 4, root: 0.5, transpose: 2, seconds: 1 })
+    expect(peak(r.out)).toBeGreaterThan(1)
+    r.engine.wm.wm_reset()
+    r.engine.setSource(IN1, 'off')
+    expect(r.engine.settings()[TRANSPOSE]).toBe(0)
+    expect(r.engine.lights()[0]).toBe(0)
+    expect(render(r.engine, 0.1).every((v) => v === 0)).toBe(true)
+    // Rack's onReset() does not reseed the core, so the next droplet is not
+    // the first droplet of a new module.
+    r.engine.setSource(IN1, 'trigger')
+    r.engine.fire(IN1)
+    const after = render(r.engine, 1)
+    const fresh = await oneDroplet({ range: 4, root: 0.5 })
+    expect(peak(after)).toBeGreaterThan(1)
+    expect(worstDiff(after, fresh)).toBeGreaterThan(0.1)
+  })
+
+  it('plays its default sound after a NaN on each knob', async () => {
+    const run = async (index) => {
+      const { engine } = await load(desc)
+      if (index !== null) engine.wm.wm_set_control(index, NaN)
+      engine.setSource(IN1, 'clock')
+      return render(engine, 1.2)
+    }
+    const base = await run(null)
+    expect(span(base)).toBeGreaterThan(0.5)
+    for (const c of desc.controls.filter((x) => x.type === 'knob')) {
+      expect(worstDiff(await run(c.index), base), c.name).toBe(0)
+    }
+  })
+
+  it('stays inside +/-5 V with no NaN at every knob and transpose extreme', async () => {
+    for (const chord of [0, 11]) {
+      for (const range of [0, 4, 5, 9]) {
+        for (const root of [0, 1]) {
+          for (const transpose of [0, 3]) {
+            const opts = { chord, range, root, transpose }
+            const { out, lights } = await droplets({ ...opts, bpm: 600, seconds: 0.6 })
+            const label = JSON.stringify(opts)
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              label,
+            ).toBe(true)
+            expect(
+              lights.every((l) => l[0] >= 0 && l[0] <= 1),
+              label,
+            ).toBe(true)
+            expect(span(out), label).toBeGreaterThan(0.1)
+          }
+        }
+      }
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-byte'))('mod2-byte behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-byte')
+  const [PITCH, LEVEL, BYTE, BUTTON] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const RATE = 0
+  const RATE_HZ = [8000, 11025, 16384, 22050]
+  const KNOBS = [PITCH, LEVEL, BYTE]
+
+  // The knob value that selects formula k: the middle of its sixteenth.
+  const formula = (k) => (k + 0.5) / 16
+
+  // Set the knobs, the base rate and the sources, then run. `button` is a
+  // [first, last) range of blocks during which the button is held down.
+  async function byte({ knobs = {}, rate = 2, sources = {}, seconds = 1, sampleRate = SR, button = null } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    for (const [i, v] of Object.entries(knobs)) engine.setControl(Number(i), v)
+    engine.setSetting(RATE, rate)
+    for (const [i, s] of Object.entries(sources)) engine.setSource(Number(i), s[0], s[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const btn = new Uint8Array(blocks * BLOCK)
+    const lights = []
+    const settings = []
+    for (let b = 0; b < blocks; b++) {
+      const held = button !== null && b >= button[0] && b < button[1]
+      engine.setControl(BUTTON, held ? 1 : 0)
+      if (held) btn.fill(1, b * BLOCK, (b + 1) * BLOCK)
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+      settings.push(engine.settings()[RATE])
+    }
+    return { engine, out, ins, btn, lights, settings }
+  }
+
+  // ---- A JS copy of sc::byteEval (ByteCore.h) in exact 32-bit integers ----
+  //
+  // C's uint32_t arithmetic wraps at 2^32. JS bit operators give signed
+  // 32-bit results, so each value that feeds +, -, *, /, % or a compare goes
+  // through >>> 0 first; Math.imul gives the low 32 bits of a product.
+  const mul = (a, b) => Math.imul(a, b) >>> 0
+  const add = (a, b) => (a + b) >>> 0
+  const shr = (v, n) => (n >= 32 ? 0 : v >>> n) // sc::bbShr
+  const div = (a, b) => (b === 0 ? 0 : Math.floor(a / b)) // sc::bbDiv
+  // sc::bbWrap32: fmodf is exact, so a double % gives the same float.
+  const wrap32 = (v) => {
+    if (!Number.isFinite(v)) return 0
+    const m = f(v % 4294967296)
+    return ((m < 0 ? f(m + 4294967296) : m) >>> 0) | 0
+  }
+
+  function byteEval(expr, t) {
+    let v = 0
+    switch (expr) {
+      case 0:
+        v = mul(t, 42 & (t >>> 10))
+        break
+      case 1:
+        v = t | (t % 255) | (t % 257)
+        break
+      case 2:
+        v = mul(t, (t >>> 11) & (t >>> 8) & (123 & (t >>> 3)))
+        break
+      case 3:
+        v = mul(t, shr(t, (t >>> 9) | (t >>> 8)) & (63 & (t >>> 4)))
+        break
+      case 4:
+        v = add(mul(((t >>> 6) | t | shr(t, t >>> 16)) >>> 0, 10), (t >>> 11) & 7)
+        break
+      case 5:
+        v = mul((t | (t >>> 9) | (t >>> 7)) >>> 0, t) & ((t >>> 11) | (t >>> 9))
+        break
+      case 6:
+        v = (mul(t, 5) & (t >>> 7)) | (mul(t, 3) & (mul(t, 4) >>> 10))
+        break
+      case 7:
+        v = add(mul(((t >>> 7) | t | (t >>> 6)) >>> 0, 10), mul(4, ((t & (t >>> 13)) | (t >>> 6)) >>> 0))
+        break
+      case 8:
+        v = t & 4096 ? (mul(t, (t ^ (t % 255)) >>> 0) | (t >>> 4)) >>> 1 : (t >>> 3) | (t & 8192 ? (t << 2) >>> 0 : t)
+        break
+      case 9:
+        v = (mul(t, (t >>> 8) | (t >>> 9)) & 46 & (t >>> 8)) ^ ((t & (t >>> 13)) | (t >>> 6))
+        break
+      case 10:
+        v = (mul(t, 5) & (t >>> 7)) | (mul(t, 3) & (t >>> 10))
+        break
+      case 11: {
+        const ft = f(t)
+        const x = f(f(f(f(ft / f(1e7)) * ft) * ft) + ft)
+        const m = (wrap32(x) % 127) >>> 0
+        v = m | (t >>> 4) | (t >>> 5) | add(t % 127, t >>> 16) | t
+        break
+      }
+      case 12:
+        v = add(
+          (mul(t >>> 1, 15 & (0x234568a0 >>> ((t >>> 8) & 28))) | (shr(t >>> 1, t >>> 11) ^ (t >>> 12))) >>> 0,
+          (t >>> 4) & t & 24,
+        )
+        break
+      case 13:
+        v = ((t & (t % 255)) - (mul(t, 3) & (t >>> 13) & (t >>> 6))) >>> 0
+        break
+      case 14: {
+        const sh = (7 - (t >>> 15)) >>> 0
+        v = (t >>> 4) | (t & div(t >>> 5, (shr(t, sh) & shr((0 - t) >>> 0, sh)) >>> 0))
+        break
+      }
+      case 15:
+        v = mul(t, ((t >>> 9) & 10) | (((t >>> 11) & 24) ^ ((t >>> 10) & 15 & (t >>> 15))))
+        break
+    }
+    return v & 255
+  }
+
+  // sc::byteStepFromPot.
+  const step = (v01, n) => Math.min(n - 1, Math.max(0, Math.trunc(f(scClamp(v01, 0, 1) * n))))
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-byte.cpp) with sc::ByteCore (ByteCore.h). `btn` holds the button per
+  // sample. It returns the audio volts and the LED per sample.
+  function rackReference({ knobs = {}, rate = 2, ins, btn = null, sampleRate }) {
+    const k = { [PITCH]: 0.5, [LEVEL]: 0.5, [BYTE]: 0, ...knobs }
+    // The page sends a knob as 0..1; the wasm holds it as a float.
+    const [pitch, level, sel] = KNOBS.map((i) => f(k[i]))
+    const dt = f(1 / sampleRate)
+    const trigger = rackSchmitt()
+    let [btnHeld, btnPrev, longFired, rateParam] = [0, false, false, rate]
+    let [t, count, phase, held, lastExpr] = [0, 1, 0, 0, 0]
+    const n = ins[0].length
+    const out = new Float32Array(n)
+    const light = new Float64Array(n)
+    let lightValue = 0
+    for (let s = 0; s < n; s++) {
+      const pressed = btn !== null && btn[s] === 1
+      if (pressed) {
+        btnHeld = f(btnHeld + dt)
+        if (!longFired && btnHeld >= 0.5) {
+          t = 0
+          longFired = true
+        }
+      } else {
+        if (btnPrev && !longFired) rateParam = (rateParam + 1) % 4
+        btnHeld = 0
+        longFired = false
+      }
+      btnPrev = pressed
+      const rateHz = RATE_HZ[rateParam]
+
+      if (trigger(ins[IN1][s])) t = 0
+
+      // setPitch, setLevel, setExpression and setAux.
+      const pitchStep = step(pitch, 16) + 1
+      const maxCount = pitchStep >= 8 ? 1 : 9 - pitchStep
+      const increment = pitchStep >= 8 ? pitchStep - 7 : 1
+      const gain = step(level, 32)
+      const selector = f(sel + f(ins[CV][s] / 10))
+      const expr = Number.isNaN(selector) ? 0 : step(selector, 16)
+      if (expr !== lastExpr) {
+        t = 0
+        lastExpr = expr
+      }
+
+      // ByteCore::process and tick.
+      phase = f(phase + f(dt * rateHz))
+      let steps = Math.trunc(phase)
+      phase = f(phase - steps)
+      if (steps > 64) steps = 64
+      while (steps-- > 0) {
+        count = (count - 1) & 255
+        if (count !== 0) continue
+        count = maxCount
+        t = add(t, increment)
+        const r = byteEval(expr, t)
+        held = scClamp(f(((r - 128) * gain) >> 4) / 128, -1, 1)
+        held = f(held)
+      }
+
+      out[s] = f(held * 5)
+      lightValue = smoothLight(lightValue, Math.abs(held), dt)
+      light[s] = lightValue
+    }
+    return { out, light }
+  }
+
+  it('describes three knobs, a button, the base rate setting, a reset trigger, two CV inputs and one audio output', () => {
+    expect(desc.controls.map((c) => [c.index, c.type, c.default ?? null])).toEqual([
+      [PITCH, 'knob', 0.5],
+      [LEVEL, 'knob', 0.5],
+      [BYTE, 'knob', 0],
+      [BUTTON, 'button', null],
+    ])
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([[RATE, 2, 4]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'cv'],
+      [CV, 'CV', 'cv'],
+    ])
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'off'])
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.credit.license).toBe('Apache License 2.0')
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, and its LED within 1e-6, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      { knobs: { [PITCH]: 0 } },
+      { knobs: { [PITCH]: 1, [LEVEL]: 1 } },
+      { knobs: { [PITCH]: 0.3, [LEVEL]: 0.2, [BYTE]: formula(6) }, rate: 0 },
+      { knobs: { [PITCH]: 0.7, [BYTE]: formula(11) }, rate: 1 },
+      { knobs: { [PITCH]: 0.9, [BYTE]: formula(14) }, rate: 3 },
+      // A clock on IN1 restarts the formula; an LFO on CV scans the table, and
+      // each new formula restarts it too. An LFO on IN2 sets x.
+      {
+        knobs: { [BYTE]: 0.4 },
+        sources: {
+          [IN1]: ['clock'],
+          [IN2]: ['lfo', { rate: 3, level: 5 }],
+          [CV]: ['lfo', { rate: 0.7, level: 5, shape: 2 }],
+        },
+      },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const r = await byte({ ...c, sampleRate, seconds: 1.5 })
+        const ref = rackReference({ knobs: c.knobs, rate: c.rate, ins: r.ins, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBe(0)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-6)
+        expect(span(r.out), label).toBeGreaterThan(1)
+      }
+    }
+  })
+
+  it('matches the JS copy on each of the sixteen formulas, long enough for t to pass 2^18', async () => {
+    // Pitch at the top advances t by 9 per tick: about 200000 a second at
+    // 22050 Hz. Formula 14 changes its shape once t passes 8 * 32768.
+    for (let k = 0; k < 16; k++) {
+      const c = { knobs: { [PITCH]: 1, [BYTE]: formula(k) }, rate: 3, seconds: 1.6 }
+      const r = await byte(c)
+      const ref = rackReference({ ...c, ins: r.ins, sampleRate: SR })
+      expect(worstDiff(r.out, ref.out), `formula ${k}`).toBe(0)
+      expect(span(r.out), `formula ${k}`).toBeGreaterThan(1)
+    }
+  })
+
+  it('plays a different signal for each of the sixteen formulas', async () => {
+    const outs = []
+    for (let k = 0; k < 16; k++) outs.push((await byte({ knobs: { [BYTE]: formula(k) }, seconds: 0.5 })).out)
+    for (let a = 0; a < 16; a++) {
+      for (let b = a + 1; b < 16; b++) expect(worstDiff(outs[a], outs[b]), `${a} vs ${b}`).toBeGreaterThan(0.5)
+    }
+  })
+
+  it('evaluates the formula less often below the middle of Pitch, and changes the waveform above it', async () => {
+    // Formula 1 (t|t%255|t%257) gives a new value on nearly every tick, so
+    // the count of changes follows the evaluation rate.
+    const changes = (xs) => xs.reduce((n, v, i) => (i > 0 && v !== xs[i - 1] ? n + 1 : n), 0)
+    const run = async (pitch) => (await byte({ knobs: { [PITCH]: pitch, [BYTE]: formula(1) }, seconds: 1 })).out
+    // Step 1 (Pitch 0) evaluates every 8th tick of 16384 Hz.
+    expect(changes(await run(0))).toBeLessThanOrEqual(16384 / 8 + 1)
+    expect(changes(await run(0.5))).toBeGreaterThan(16384 / 2)
+    // Above the middle every tick is evaluated, but t takes bigger strides.
+    expect(worstDiff(await run(0.5), await run(0.99))).toBeGreaterThan(1)
+  })
+
+  it('silences the output with Level at 0, plays at unity in the middle, and drives into the clamp at the top', async () => {
+    const run = async (level) => (await byte({ knobs: { [LEVEL]: level, [BYTE]: formula(1) }, seconds: 1 })).out
+    expect((await run(0)).every((v) => v === 0)).toBe(true)
+    // Unity: (r - 128) / 128 * 5 V for a byte r, so each value is a whole
+    // step of 5/128 V, and the top is 127 steps.
+    const unity = await run(0.5)
+    expect(unity.every((v) => Number.isInteger((v * 128) / 5))).toBe(true)
+    expect(Math.max(...unity)).toBeLessThanOrEqual((5 * 127) / 128)
+    expect(Math.min(...unity)).toBeGreaterThanOrEqual(-5)
+    const drive = await run(1)
+    expect(Math.max(...drive)).toBe(5)
+    expect(shareAbove(drive, 4.99)).toBeGreaterThan(2 * shareAbove(unity, 4.99))
+  })
+
+  it('adds CV to the Byte knob, 10 V for the whole table, and clamps past either end', async () => {
+    const knobOnly = (await byte({ knobs: { [BYTE]: formula(8) }, seconds: 0.5 })).out
+    const cv = (await byte({ sources: { [CV]: ['voltage', { volts: 5.3125 }] }, seconds: 0.5 })).out
+    expect(worstDiff(cv, knobOnly)).toBe(0)
+    const top = (await byte({ knobs: { [BYTE]: formula(15) }, seconds: 0.5 })).out
+    const over = (await byte({ knobs: { [BYTE]: 0.5 }, sources: { [CV]: ['voltage', { volts: 10 }] }, seconds: 0.5 }))
+      .out
+    expect(worstDiff(over, top)).toBe(0)
+    const bottom = (await byte({ seconds: 0.5 })).out
+    const under = (await byte({ knobs: { [BYTE]: 1 }, sources: { [CV]: ['voltage', { volts: -5 }] }, seconds: 0.5 }))
+      .out
+    // Knob 1 is formula 15, the top of the dial: 1 - 0.5 is formula 8.
+    expect(worstDiff(under, knobOnly)).toBe(0)
+    const below = (await byte({ knobs: { [BYTE]: 0.2 }, sources: { [CV]: ['voltage', { volts: -5 }] }, seconds: 0.5 }))
+      .out
+    expect(worstDiff(below, bottom)).toBe(0)
+  })
+
+  it('restarts the formula on a rise to 1 V at IN1, not at 0.9 V, and needs a fall to 0.1 V before the next', async () => {
+    // Two engines run side by side, and each step sends each its own IN1
+    // voltage for 0.3 s. While neither restarts, or both restart at the same
+    // sample, the two outputs stay equal.
+    const engine = async () => (await byte({ sources: { [IN1]: ['voltage', { volts: 0 }] }, seconds: 0.01 })).engine
+    const a = await engine()
+    const b = await engine()
+    const step = (va, vb) => {
+      a.setSource(IN1, 'voltage', { volts: va })
+      b.setSource(IN1, 'voltage', { volts: vb })
+      return worstDiff(render(a, 0.3), render(b, 0.3))
+    }
+    expect(step(0.9, 0)).toBe(0)
+    expect(step(1, 1)).toBe(0)
+    // b stays high; a falls to 0.5 V and rises again, so neither restarts.
+    expect(step(0.5, 1)).toBe(0)
+    expect(step(1, 1)).toBe(0)
+    // a falls to 0.1 V, so its next rise restarts it and b does not.
+    expect(step(0.1, 1)).toBe(0)
+    expect(step(1, 1)).toBeGreaterThan(1)
+  })
+
+  it('sets x from IN2, which none of the sixteen stock formulas read', async () => {
+    for (const k of [0, 7, 15]) {
+      const plain = (await byte({ knobs: { [BYTE]: formula(k) }, seconds: 0.5 })).out
+      const aux = (
+        await byte({ knobs: { [BYTE]: formula(k) }, sources: { [IN2]: ['lfo', { rate: 5, level: 5 }] }, seconds: 0.5 })
+      ).out
+      expect(worstDiff(aux, plain), `formula ${k}`).toBe(0)
+    }
+  })
+
+  it('cycles the base rate with a tap on the button, and plays each rate', async () => {
+    const { engine } = await load(desc)
+    engine.process()
+    const seen = [engine.settings()[RATE]]
+    for (let i = 0; i < 4; i++) {
+      pressButton(engine, BUTTON)
+      engine.process()
+      engine.process()
+      seen.push(engine.settings()[RATE])
+    }
+    expect(seen).toEqual([2, 3, 0, 1, 2])
+    // A faster base rate gives more changes in formula 1.
+    const changes = (xs) => xs.reduce((n, v, i) => (i > 0 && v !== xs[i - 1] ? n + 1 : n), 0)
+    const counts = []
+    for (let rate = 0; rate < 4; rate++) {
+      const { out } = await byte({ knobs: { [PITCH]: 0.5, [BYTE]: formula(1) }, rate, seconds: 1 })
+      counts.push(changes(out))
+      expect(changes(out), RATE_HZ[rate]).toBeLessThanOrEqual(RATE_HZ[rate] + 1)
+    }
+    expect(counts).toEqual([...counts].sort((a, b) => a - b))
+  })
+
+  it('restarts the formula when the button is held for 0.5 s, and then keeps the base rate', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      const blocks = (s) => Math.round((s * sampleRate) / BLOCK)
+      // Hold from about 0.5 s to 1.2 s: the restart falls at about 1 s.
+      const c = { knobs: { [BYTE]: formula(1) }, button: [blocks(0.5), blocks(1.2)], seconds: 1.6, sampleRate }
+      const r = await byte(c)
+      const ref = rackReference({ ...c, ins: r.ins, btn: r.btn })
+      expect(worstDiff(r.out, ref.out), `${sampleRate} Hz`).toBe(0)
+      expect(r.settings.at(-1)).toBe(2)
+      // The restart changes the signal from the moment it falls.
+      const plain = await byte({ ...c, button: null })
+      // It falls 0.5 s after the hold starts, and shows at the next tick of
+      // the 16384 Hz base rate. Formula 1 plays t itself for small t, so the
+      // signal after a restart is unlike the plain one.
+      const first = r.out.findIndex((v, i) => v !== plain.out[i])
+      const due = (c.button[0] * BLOCK) / sampleRate + 0.5
+      expect(first / sampleRate - due, `${sampleRate} Hz`).toBeGreaterThan(-2 / sampleRate)
+      expect(first / sampleRate - due, `${sampleRate} Hz`).toBeLessThan(1 / 16384 + 3 / sampleRate)
+      // A short hold changes the base rate, and the JS copy follows it too.
+      const tap = { ...c, button: [blocks(0.5), blocks(0.5) + 3] }
+      const rt = await byte(tap)
+      const reft = rackReference({ ...tap, ins: rt.ins, btn: rt.btn })
+      expect(worstDiff(rt.out, reft.out), `${sampleRate} Hz tap`).toBe(0)
+      expect(rt.settings.at(-1)).toBe(3)
+    }
+  })
+
+  it('reads the base rate setting back, and clamps a value out of range', async () => {
+    const { engine } = await load(desc)
+    for (const [v, want] of [
+      [0, 0],
+      [3, 3],
+      [9, 3],
+      [-1, 0],
+    ]) {
+      engine.setSetting(RATE, v)
+      expect(engine.settings()[RATE]).toBe(want)
+    }
+  })
+
+  it('lights the LED with the size of the output, dark at Level 0 and near full at the top', async () => {
+    const quiet = await byte({ knobs: { [LEVEL]: 0 }, seconds: 0.5 })
+    expect(quiet.lights.every((l) => l[0] === 0)).toBe(true)
+    const loud = await byte({ knobs: { [LEVEL]: 1, [BYTE]: formula(5) }, seconds: 0.5 })
+    expect(Math.max(...loud.lights.map((l) => l[0]))).toBeGreaterThan(0.99)
+    expect(loud.lights.every((l) => l[0] >= 0 && l[0] <= 1)).toBe(true)
+  })
+
+  it('restarts the voice and puts the base rate back to 16384 Hz on reset, and keeps the knobs', async () => {
+    const knobs = { [PITCH]: 0.8, [LEVEL]: 0.7, [BYTE]: formula(9) }
+    const r = await byte({ knobs, rate: 0, seconds: 0.7 })
+    r.engine.wm.wm_reset()
+    expect(r.engine.settings()[RATE]).toBe(2)
+    expect(r.engine.lights()[0]).toBe(0)
+    const fresh = await byte({ knobs, seconds: 0.01 })
+    // The fresh engine has run one block; run the reset one the same way.
+    render(r.engine, 0.01)
+    expect(worstDiff(render(r.engine, 0.5), render(fresh.engine, 0.5))).toBe(0)
+  })
+
+  it('puts a NaN knob back to its default', async () => {
+    const base = (await byte({ seconds: 0.5 })).out
+    for (const i of KNOBS) {
+      const { engine } = await load(desc)
+      engine.wm.wm_set_control(i, NaN)
+      expect(worstDiff(render(engine, 0.5), base), desc.controls[i].name).toBe(0)
+    }
+  })
+
+  it('selects formula 0 on a NaN at CV and ignores a NaN at IN2 and IN1, as the Rack module does', async () => {
+    const formula0 = (await byte({ seconds: 0.5 })).out
+    const nan = ['voltage', { volts: NaN }]
+    const cv = (await byte({ knobs: { [BYTE]: formula(7) }, sources: { [CV]: nan }, seconds: 0.5 })).out
+    expect(worstDiff(cv, formula0)).toBe(0)
+    const others = (await byte({ sources: { [IN1]: nan, [IN2]: nan }, seconds: 0.5 })).out
+    expect(worstDiff(others, formula0)).toBe(0)
+  })
+
+  it('stays inside +/-5 V with no NaN at every knob extreme and rate', async () => {
+    for (const pitch of [0, 1]) {
+      for (const level of [0, 1]) {
+        for (const sel of [0, 1]) {
+          for (let rate = 0; rate < 4; rate++) {
+            const knobs = { [PITCH]: pitch, [LEVEL]: level, [BYTE]: sel }
+            const { out } = await byte({ knobs, rate, seconds: 0.3 })
+            const label = `${JSON.stringify(knobs)} rate ${rate}`
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              label,
+            ).toBe(true)
+          }
+        }
+      }
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-acid303'))('mod2-acid303 behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-acid303')
+  const [TURING, DECAY, TRANSPOSE, BUTTON] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [SCALE, WAVE] = [0, 1]
+  const KNOBS = [TURING, DECAY, TRANSPOSE]
+
+  // C's roundf: halves round away from zero (Math.round rounds them up).
+  const roundf = (x) => Math.sign(x) * Math.round(Math.abs(x))
+
+  // A knob value as the wasm holds it: the page scales it to 0..1
+  // (normalizeControl in bench.js), and the wasm stores that as a float.
+  function param(i, value) {
+    const { min, max } = desc.controls[i]
+    return f((Math.min(max, Math.max(min, value)) - min) / (max - min))
+  }
+
+  // A plain JS copy of sc::Acid303Core (Acid303Core.h), in 32-bit floats.
+  function acidCore() {
+    const c = {
+      pattern: Array.from({ length: 16 }, () => ({ note: 0, oct: 0, gate: false, accent: false, slide: false })),
+      stepIndex: 0,
+      stepLen: 16,
+      scaleMode: 0,
+      waveMode: 4,
+      turingProb: 1,
+      decay01: f(0.5),
+      rootSemis: 0,
+      accentHold: false,
+      freeRun: false,
+      internalInterval: f(0.125),
+      phase: 0,
+      phaseInc: 0,
+      currentFreq: 110,
+      targetFreq: 110,
+      ampVal: 0,
+      biteVal: 0,
+      gateVal: 0,
+      gateOpen: false,
+      lpZ: 0,
+      prevSlide: false,
+      ampDecayRef: f(0.999),
+      biteDecayRef: f(0.99),
+      rateExp: 1,
+      ampDecayEff: f(0.999),
+      biteDecayEff: f(0.99),
+      gateRelEff: f(0.86),
+      slideEff: f(0.035),
+      lpEff: f(0.22),
+      lastDt: 0,
+      stepDur: f(0.125),
+      gateLen: f(0.0625),
+      gateTimer: 0,
+      sinceClock: f(1e9),
+      hadClock: false,
+      internalTimer: 0,
+      rng: 0x1234567,
+    }
+    const SCALES = [
+      [0, 2, 3, 5, 7, 8, 10],
+      [0, 1, 3, 5, 7, 8, 10],
+      [0, 2, 3, 5, 7, 9, 10],
+      [0, 2, 4, 5, 7, 9, 11],
+    ]
+    const rnd = () => {
+      let s = c.rng
+      s = (s ^ (s << 13)) >>> 0
+      s = (s ^ (s >>> 17)) >>> 0
+      s = (s ^ (s << 5)) >>> 0
+      c.rng = s
+      return s
+    }
+    const rndN = (n) => rnd() % n
+    const pickScaleDegree = () => SCALES[c.scaleMode][rndN(7)]
+    const midiToFreq = (midi) => f(440 * f(Math.pow(2, f(f(midi - 69) / 12))))
+    const saw = (p) => f((p >>> 8) / 8388608 - 1)
+
+    c.setTuring = (x) => {
+      x = scClamp(x, 0, 1)
+      const dist = f(f(Math.abs(f(x - 0.5))) / 0.5)
+      const p = scClamp(f(1 - dist), 0, 1)
+      let len = x < 0.5 ? 8 : 16
+      if (p > f(0.92)) len = 16
+      c.turingProb = p
+      c.stepLen = len
+    }
+    c.cycleScale = () => (c.scaleMode = (c.scaleMode + 1) & 3)
+    c.cycleWave = () => (c.waveMode = (c.waveMode + 1) % 6)
+
+    function enforceRhythmConstraints() {
+      const pat = c.pattern
+      pat[0].gate = true
+      let restRun = 0
+      for (let i = 0; i < c.stepLen; i++) {
+        if (!pat[i].gate) restRun++
+        else restRun = 0
+        if (restRun > 3) {
+          pat[i].gate = true
+          restRun = 0
+        }
+        if (pat[i].slide) pat[i].gate = true
+      }
+      for (let i = 0; i < c.stepLen; i += 4) pat[i].gate = true
+    }
+
+    c.regen = () => {
+      for (let i = 0; i < 16; i++) {
+        let gate = rnd() % 100 < 78
+        const accent = rnd() % 100 < 28
+        const slide = rnd() % 100 < 22
+        if (i % 4 === 0) gate = rnd() % 100 < 92
+        const s = c.pattern[i]
+        s.gate = gate
+        s.accent = accent
+        s.slide = slide
+        s.note = pickScaleDegree()
+        const octPick = rnd() % 100
+        s.oct = octPick < 18 ? 1 : octPick < 35 ? -1 : 0
+      }
+      const start = rndN(12)
+      for (let k = 0; k < 4; k++) {
+        c.pattern[start + k].gate = true
+        c.pattern[start + k].slide = k !== 0
+        if (k === 2) c.pattern[start + k].accent = true
+      }
+      c.stepLen = 16
+      enforceRhythmConstraints()
+    }
+
+    function mutateStepAt(idx, prob) {
+      const s = c.pattern[idx]
+      const gateP = f(prob * f(0.6))
+      const accP = f(prob * f(0.4))
+      const slideP = f(prob * f(0.35))
+      const octP = f(f(0.08) + f(f(0.22) * prob))
+      const chance = (p) => rnd() % 1000 < Math.trunc(f(p * 1000))
+      if (chance(prob)) s.note = pickScaleDegree()
+      if (chance(gateP)) {
+        const r = rnd() % 100
+        s.gate = idx % 4 === 0 ? r < 92 : r < 78
+      }
+      if (chance(accP)) s.accent = rnd() % 100 < 32
+      if (chance(slideP)) s.slide = rnd() % 100 < 26
+      if (chance(octP)) {
+        const r = rnd() % 100
+        s.oct = r < 50 ? 0 : r < 85 ? 1 : -1
+      }
+      if (s.slide) s.gate = true
+    }
+
+    function updateRate(dt) {
+      c.lastDt = dt
+      c.rateExp = f(31250 * dt)
+      c.ampDecayEff = f(Math.pow(c.ampDecayRef, c.rateExp))
+      c.biteDecayEff = f(Math.pow(c.biteDecayRef, c.rateExp))
+      c.gateRelEff = f(Math.pow(f(0.86), c.rateExp))
+      c.slideEff = f(1 - f(Math.pow(f(1 - f(0.035)), c.rateExp)))
+      c.lpEff = f(1 - f(Math.pow(f(1 - f(0.22)), c.rateExp)))
+    }
+
+    function oscSample(p) {
+      switch (c.waveMode) {
+        case 0:
+          return saw(p)
+        case 1:
+          return p >>> 31 ? 1 : -1
+        case 2:
+          return f(f(2 * Math.abs(saw(p))) - 1)
+        case 3:
+          return p >>> 30 === 0 ? 1 : -1
+        case 4: {
+          const p2 = (p + ((c.phaseInc * 3) >>> 0)) >>> 0
+          const p3 = (p - ((c.phaseInc * 2) >>> 0)) >>> 0
+          const sum = f(f(saw(p) + f(f(0.6) * saw(p2))) + f(f(0.6) * saw(p3)))
+          return f(sum * f(0.55))
+        }
+        case 5: {
+          const t = f(f(2 * Math.abs(saw(p))) - 1)
+          return f(t - f(f(f(t * t) * t) * 0.25))
+        }
+      }
+      return 0
+    }
+
+    // oscOversample is 2.
+    function oscSampleAvg() {
+      const sub = Math.floor(c.phaseInc / 2)
+      c.phase = (c.phase + sub) >>> 0
+      let acc = oscSample(c.phase)
+      c.phase = (c.phase + (c.phaseInc - sub)) >>> 0
+      acc = f(acc + oscSample(c.phase))
+      return f(acc * 0.5)
+    }
+
+    function triggerStep(idx) {
+      const s = c.pattern[idx]
+      if (s.slide) s.gate = true
+      const midi = 45 + c.rootSemis + s.note + 12 * s.oct
+      const isAcc = s.accent || c.accentHold
+      c.targetFreq = midiToFreq(midi)
+      const d = c.decay01
+      const baseDecay = f(f(0.9955) + f(d * f(0.00435)))
+      c.ampDecayRef = f(baseDecay + (isAcc ? f(0.0022) : 0))
+      if (c.ampDecayRef > f(0.99995)) c.ampDecayRef = f(0.99995)
+      c.biteDecayRef = f(f(0.99) + f(d * f(0.0088)))
+      c.ampDecayEff = f(Math.pow(c.ampDecayRef, c.rateExp))
+      c.biteDecayEff = f(Math.pow(c.biteDecayRef, c.rateExp))
+      const tieFromPrev = c.prevSlide
+      c.prevSlide = s.slide
+      let gateFrac = isAcc ? f(0.78) : 0.5
+      if (s.slide) gateFrac = f(1.05)
+      c.gateLen = f(c.stepDur * gateFrac)
+      if (s.gate && !tieFromPrev) {
+        c.ampVal = isAcc ? f(1 + f(0.35)) : 1
+        c.biteVal = isAcc ? f(1 + f(0.65)) : 1
+      }
+      if (!s.slide) c.currentFreq = c.targetFreq
+    }
+
+    function advance(external) {
+      if (external) {
+        if (c.hadClock && c.sinceClock >= f(0.02) && c.sinceClock <= 0.5) c.stepDur = c.sinceClock
+        c.hadClock = true
+        c.sinceClock = 0
+      } else {
+        c.stepDur = c.internalInterval
+      }
+      c.stepIndex++
+      if (c.stepIndex >= c.stepLen) c.stepIndex = 0
+      mutateStepAt(c.stepIndex, c.turingProb)
+      enforceRhythmConstraints()
+      c.gateTimer = 0
+      triggerStep(c.stepIndex)
+      c.gateOpen = c.pattern[c.stepIndex].gate
+    }
+    c.clock = () => advance(true)
+
+    c.reset = () => {
+      Object.assign(c, {
+        rng: 0x1234567,
+        scaleMode: 0,
+        waveMode: 4,
+        phase: 0,
+        phaseInc: 0,
+        currentFreq: 110,
+        targetFreq: 110,
+        ampVal: 0,
+        biteVal: 0,
+        gateVal: 0,
+        gateOpen: false,
+        lpZ: 0,
+        prevSlide: false,
+        hadClock: false,
+        sinceClock: f(1e9),
+        internalTimer: 0,
+        stepDur: f(0.125),
+        gateLen: f(0.0625),
+        gateTimer: 0,
+        lastDt: 0,
+        rateExp: 1,
+      })
+      c.regen()
+      c.stepIndex = 0
+      triggerStep(0)
+      c.gateOpen = c.pattern[0].gate
+      c.gateVal = 1
+    }
+
+    c.lightLevel = () => scClamp(c.ampVal, 0, 1)
+
+    c.process = (dt) => {
+      if (dt !== c.lastDt) updateRate(dt)
+      c.sinceClock = f(c.sinceClock + dt)
+      c.gateTimer = f(c.gateTimer + dt)
+      if (c.gateOpen && c.gateTimer >= c.gateLen) c.gateOpen = false
+      if (c.freeRun && c.sinceClock > 1.5) {
+        c.internalTimer = f(c.internalTimer + dt)
+        if (c.internalTimer >= c.internalInterval) {
+          c.internalTimer = 0
+          advance(false)
+        }
+      }
+      c.currentFreq = f(c.currentFreq + f(f(c.targetFreq - c.currentFreq) * c.slideEff))
+      let inc = f(f(c.currentFreq * 4294967296) * dt)
+      if (inc < 1) inc = 1
+      c.phaseInc = Math.trunc(inc)
+      const osc = oscSampleAvg()
+      c.ampVal = f(c.ampVal * c.ampDecayEff)
+      if (c.ampVal < f(0.00001)) c.ampVal = 0
+      c.biteVal = f(c.biteVal * c.biteDecayEff)
+      if (c.biteVal < f(0.00001)) c.biteVal = 0
+      const bite = f(f(0.25) + f(c.biteVal * f(0.55)))
+      let y = scClamp(f(osc * bite), -1, 1)
+      c.lpZ = f(c.lpZ + f(c.lpEff * f(y - c.lpZ)))
+      y = c.lpZ
+      if (c.gateOpen) c.gateVal = 1
+      else c.gateVal = f(c.gateVal * c.gateRelEff)
+      if (c.gateVal < f(0.00001)) c.gateVal = 0
+      const amp = f(f(c.ampVal * f(0.65)) * c.gateVal)
+      return scClamp(f(y * amp), -1, 1)
+    }
+    return c
+  }
+
+  // A plain JS copy of sc::Acid303Button (Acid303Core.h).
+  function acidButton() {
+    const b = { wasDown: false, clickCount: 0, heldSec: 0, sinceClickSec: 1 }
+    b.update = (dt, down, voice) => {
+      b.heldSec = Math.min(f(b.heldSec + dt), 1)
+      b.sinceClickSec = Math.min(f(b.sinceClickSec + dt), 1)
+      if (down && !b.wasDown) {
+        b.heldSec = 0
+        b.wasDown = true
+      } else if (!down && b.wasDown) {
+        b.wasDown = false
+        if (b.heldSec > f(0.5205)) {
+          voice.regen()
+          b.clickCount = 0
+          return
+        }
+        if (b.sinceClickSec < f(0.3495)) b.clickCount++
+        else b.clickCount = 1
+        b.sinceClickSec = 0
+        if (b.clickCount === 2) {
+          voice.cycleWave()
+          b.clickCount = 0
+          return
+        }
+      }
+      if (b.clickCount === 1 && b.sinceClickSec > f(0.3805)) {
+        voice.cycleScale()
+        b.clickCount = 0
+      }
+    }
+    return b
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-acid303.cpp) as the glue runs it: the core always may free-run, and
+  // the CV is clamped to +/-10 V first (see the glue's header comment).
+  // `down` gives the button state for each block. It returns the audio volts
+  // and the LED per sample.
+  function rackReference({ knobs, scale, wave, down, ins, sampleRate }) {
+    const k = Object.fromEntries(KNOBS.map((i) => [i, param(i, knobs[i] ?? desc.controls[i].default)]))
+    const dt = f(1 / sampleRate)
+    const core = acidCore()
+    const button = acidButton()
+    const clock = rackSchmitt()
+    core.reset()
+    core.scaleMode = scale
+    core.waveMode = wave
+    let light = 0
+    const out = new Float64Array(ins[0].length)
+    const light01 = new Float64Array(out.length)
+    for (let s = 0; s < out.length; s++) {
+      button.update(dt, down(Math.floor(s / BLOCK)), core)
+      core.setTuring(k[TURING])
+      core.decay01 = k[DECAY]
+      const potSemis = roundf(f(-12 + f(k[TRANSPOSE] * 24)))
+      const cvSemis = roundf(f(rackClamp(f(ins[CV][s]), -10, 10) * 12))
+      core.rootSemis = Math.min(48, Math.max(-48, potSemis + cvSemis))
+      core.accentHold = ins[IN2][s] > 1
+      core.freeRun = true
+      core.internalInterval = f(f(0.06) + f(k[TRANSPOSE] * f(f(0.22) - f(0.06))))
+      if (clock(ins[IN1][s])) core.clock()
+      out[s] = f(core.process(dt) * 5)
+      light = smoothLight(light, core.lightLevel(), dt)
+      light01[s] = light
+    }
+    return { out, light: light01 }
+  }
+
+  // Set the knobs (in their JSON ranges), the settings and the sources, then
+  // run block by block. `down(b)` holds the button in block b; the glue sees
+  // it straight through wm_set_control, so a hold can last many blocks. A
+  // clock on IN1 starts after one low block: the trigger starts
+  // uninitialized, as in Rack, so it then counts the first edge, and the
+  // free run makes no step before it.
+  async function acid({
+    knobs = {},
+    scale = 0,
+    wave = 4,
+    clock = null,
+    accent = null,
+    cv = null,
+    bpm = 120,
+    down = () => false,
+    seconds = 2,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    for (const [i, v] of Object.entries(knobs)) engine.setControl(Number(i), v)
+    engine.setSetting(SCALE, scale)
+    engine.setSetting(WAVE, wave)
+    if (accent) engine.setSource(IN2, accent[0], accent[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const lights = []
+    for (let b = 0; b < blocks; b++) {
+      if (clock && b === 1) engine.setSource(IN1, clock[0], clock[1])
+      engine.wm.wm_set_control(BUTTON, down(b) ? 1 : 0)
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+    }
+    return { engine, out, ins, lights }
+  }
+
+  // Blocks in which the light rises: a new note starts there.
+  function noteStarts(lights) {
+    const starts = []
+    for (let b = 1; b < lights.length; b++) if (lights[b][0] > lights[b - 1][0] + 0.05) starts.push(b)
+    return starts
+  }
+
+  // The button held from block `from` for `blocks` blocks.
+  const hold = (from, blocks) => (b) => b >= from && b < from + blocks
+  const blocksOf = (seconds) => Math.round((seconds * SR) / BLOCK)
+
+  it('describes three knobs, a button, the scale and waveform settings, a clock, an accent gate and a 1 V/oct CV', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'gate'],
+      [CV, 'CV', 'voct'],
+    ])
+    // IN1 starts off, so the voice free-runs as in the Rack module with no
+    // cable.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'off'])
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([
+      [SCALE, 0, 4],
+      [WAVE, 4, 6],
+    ])
+    expect(desc.controls[BUTTON].type).toBe('button')
+    // Transpose shows the Rack param's display range.
+    expect(KNOBS.map((i) => [desc.controls[i].min, desc.controls[i].max, desc.controls[i].default])).toEqual([
+      [0, 1, 0.5],
+      [0, 1, 0.5],
+      [-12, 12, 0],
+    ])
+    expect(controlText(desc.controls[TRANSPOSE], -7)).toBe('-7.00 semitones')
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, and its LED within 0.001, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      { knobs: { [TURING]: 0, [DECAY]: 1, [TRANSPOSE]: -12 }, wave: 0 },
+      { knobs: { [TURING]: 1, [DECAY]: 0, [TRANSPOSE]: 12 }, scale: 3, wave: 1 },
+      { knobs: { [TURING]: 0.3, [DECAY]: 0.8, [TRANSPOSE]: -5.4 }, scale: 1, wave: 2 },
+      { knobs: { [TURING]: 0.7, [TRANSPOSE]: 3.5 }, scale: 2, wave: 3 },
+      { knobs: { [DECAY]: 0.2 }, wave: 5, accent: ['lfo', { rate: 0.7, level: 5, shape: 3 }] },
+      // A clock on IN1 at 300 BPM (0.2 s a step), then a CV note sequence.
+      { clock: ['clock'], bpm: 300, cv: ['sequence', { notes: '0 7 -5 12', octave: 0 }] },
+      // A clock slower than 0.5 s keeps the last step length.
+      { clock: ['clock', { width: 10 }], bpm: 100, knobs: { [TURING]: 0.9 } },
+      // An LFO on CV sweeps the transpose through its semitone clamp.
+      { cv: ['lfo', { rate: 1.3, level: 5, shape: 1 }], wave: 0 },
+      // A hold of 0.6 s regenerates the pattern; then a short press steps the
+      // scale and a double click steps the waveform.
+      {
+        down: (b) =>
+          hold(20, blocksOf(0.6))(b) ||
+          hold(blocksOf(1), 4)(b) ||
+          hold(blocksOf(1.6), 4)(b) ||
+          hold(blocksOf(1.7), 4)(b),
+      },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const r = await acid({ ...c, sampleRate, seconds: 2.5 })
+        const ref = rackReference({
+          knobs: c.knobs ?? {},
+          scale: c.scale ?? 0,
+          wave: c.wave ?? 4,
+          down: c.down ?? (() => false),
+          ins: r.ins,
+          sampleRate,
+        })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBeLessThan(1e-3)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-3)
+        expect(span(r.out), label).toBeGreaterThan(1)
+      }
+    }
+  })
+
+  it('free-runs with IN1 off, at 60 ms a step with Transpose at -12 and 220 ms at +12', async () => {
+    // Turing at 0 locks an 8-step pattern, so the rate of notes follows the
+    // step rate.
+    const rate = async (transpose) => {
+      const { lights } = await acid({ knobs: { [TURING]: 0, [TRANSPOSE]: transpose }, seconds: 7.04 })
+      return noteStarts(lights).length
+    }
+    const fast = await rate(-12)
+    const slow = await rate(12)
+    expect(slow).toBeGreaterThan(5)
+    // 7.04 s is 117 steps of 60 ms and 32 of 220 ms, a ratio of 3.66. The
+    // note counts come lower at the fast tempo: an accent decays slowly, so
+    // the LED is still full when the next note starts, and that start does
+    // not count.
+    expect(fast / slow).toBeGreaterThan(2.5)
+    expect(fast / slow).toBeLessThan(4.5)
+  })
+
+  it('steps on each clock edge at IN1 and starts no note between edges', async () => {
+    const { lights, ins } = await acid({ knobs: { [TURING]: 0 }, clock: ['clock'], bpm: 240, seconds: 3 })
+    const edgeBlocks = new Set(risingEdges(ins[IN1]).map((i) => Math.floor(i / BLOCK)))
+    const starts = noteStarts(lights)
+    // Rests, ties and slow accents hide some steps, so count fewer notes than
+    // edges.
+    expect(starts.length).toBeGreaterThan(4)
+    // Each note starts in the block of a clock edge (noteStarts skips block
+    // 0, where step 0 starts).
+    for (const b of starts) expect(edgeBlocks.has(b), `block ${b}`).toBe(true)
+  })
+
+  it('fires at 1 V on IN1, not at 0.9 V', async () => {
+    // Pulses of `top` volts, 0.25 s high every 0.5 s, after one low block (the
+    // trigger starts uninitialized, as in Rack). `top` 0 is no pulse at all.
+    const pulses = async (top) => {
+      const { engine } = await load(desc)
+      engine.setSource(IN1, 'voltage', { volts: 0 })
+      engine.process()
+      const out = new Float32Array(blocksOf(2.5) * BLOCK)
+      for (let b = 0; b < blocksOf(2.5); b++) {
+        const t = (b * BLOCK) / SR
+        engine.setSource(IN1, 'voltage', { volts: t % 0.5 < 0.25 ? top : 0 })
+        out.set(engine.process()[0].buf, b * BLOCK)
+      }
+      return out
+    }
+    const free = await pulses(0)
+    // 0.9 V is no clock, so the voice free-runs as with no pulse.
+    expect(worstDiff(await pulses(0.9), free)).toBe(0)
+    expect(worstDiff(await pulses(1), free)).toBeGreaterThan(0.5)
+  })
+
+  it('forces accents while IN2 is above 1 V, and reads a NaN there as no accent', async () => {
+    const plain = (await acid({ knobs: { [TURING]: 0 } })).out
+    const accented = (await acid({ knobs: { [TURING]: 0 }, accent: ['voltage', { volts: 5 }] })).out
+    const just = (await acid({ knobs: { [TURING]: 0 }, accent: ['voltage', { volts: 1 }] })).out
+    const nan = (await acid({ knobs: { [TURING]: 0 }, accent: ['voltage', { volts: NaN }] })).out
+    // An accent starts the amp envelope 35% higher and holds the gate longer.
+    expect(energy(accented)).toBeGreaterThan(1.3 * energy(plain))
+    // The test is "above 1 V", so 1 V is no accent.
+    expect(worstDiff(just, plain)).toBe(0)
+    expect(worstDiff(nan, plain)).toBe(0)
+  })
+
+  it('transposes by whole semitones from CV, summed with the knob, and clamps at 48 semitones', async () => {
+    // A clock on IN1 sets the tempo, so the Transpose knob changes only the
+    // pitch here.
+    const run = async (transpose, volts) =>
+      (await acid({ knobs: { [TRANSPOSE]: transpose }, clock: ['clock'], bpm: 300, cv: ['voltage', { volts }] })).out
+    const zero = await run(0, 0)
+    expect(worstDiff(await run(12, 0), await run(0, 1))).toBe(0)
+    expect(worstDiff(await run(-5, 0), await run(7, -1))).toBe(0)
+    // 0.04 V is 0.48 semitones and rounds to 0.
+    expect(worstDiff(await run(0, 0.04), zero)).toBe(0)
+    expect(worstDiff(await run(0, 1), zero)).toBeGreaterThan(0.5)
+    // From 5 V up the sum holds at +48; a NaN reads as +10 V.
+    const top = await run(0, 5)
+    expect(worstDiff(await run(-12, 5), top)).toBe(0)
+    expect(worstDiff(await run(0, 10), top)).toBe(0)
+    expect(worstDiff(await run(0, NaN), top)).toBe(0)
+    expect(worstDiff(await run(12, -5), await run(0, -10))).toBe(0)
+  })
+
+  it('steps the scale on a short press, the waveform on a double click, and regenerates on a hold', async () => {
+    const settingsAfter = async (down, seconds = 1.5, start = {}) => {
+      const r = await acid({ down, seconds, ...start })
+      return r.engine.settings()
+    }
+    // A short press: the scale steps 0.38 s after the release.
+    expect(await settingsAfter(hold(10, 4))).toEqual([1, 4])
+    // Two clicks 0.2 s apart: the waveform steps, the scale stays.
+    expect(await settingsAfter((b) => hold(10, 4)(b) || hold(10 + blocksOf(0.2), 4)(b))).toEqual([0, 5])
+    // Two clicks 0.45 s apart are two short presses.
+    expect(await settingsAfter((b) => hold(10, 4)(b) || hold(10 + blocksOf(0.45), 4)(b), 2)).toEqual([2, 4])
+    // Both wrap.
+    expect(await settingsAfter(hold(10, 4), 1.5, { scale: 3 })).toEqual([0, 4])
+    expect(await settingsAfter((b) => hold(10, 4)(b) || hold(10 + blocksOf(0.2), 4)(b), 1.5, { wave: 5 })).toEqual([
+      0, 0,
+    ])
+    // A hold longer than 520 ms writes a new pattern and keeps both settings.
+    const plain = (await acid({ seconds: 3 })).out
+    const held = await acid({ down: hold(10, blocksOf(0.6)), seconds: 3 })
+    expect(held.engine.settings()).toEqual([0, 4])
+    const after = blocksOf(1) * BLOCK
+    expect(worstDiff(held.out.subarray(after), plain.subarray(after))).toBeGreaterThan(0.5)
+    // A hold of 0.5 s is a short press.
+    expect(await settingsAfter(hold(10, blocksOf(0.5)))).toEqual([1, 4])
+  })
+
+  it('sets the scale and the waveform from the settings, clamped to their choices', async () => {
+    const { engine } = await load(desc)
+    engine.setSetting(SCALE, 9)
+    engine.setSetting(WAVE, -3)
+    expect(engine.settings()).toEqual([3, 0])
+    // Each waveform sounds different.
+    const outs = []
+    for (let wave = 0; wave < 6; wave++) outs.push((await acid({ wave, seconds: 1 })).out)
+    for (let a = 0; a < 6; a++)
+      for (let b = a + 1; b < 6; b++) expect(worstDiff(outs[a], outs[b]), `${a} vs ${b}`).toBeGreaterThan(0.1)
+    // A new scale changes the notes that the mutations pick.
+    const minor = (await acid({ seconds: 3 })).out
+    const major = (await acid({ scale: 3, seconds: 3 })).out
+    expect(worstDiff(minor, major)).toBeGreaterThan(0.5)
+  })
+
+  it('changes the sound with each knob', async () => {
+    const base = (await acid()).out
+    for (const [i, value] of [
+      [TURING, 0.1],
+      [DECAY, 0.9],
+      [TRANSPOSE, 5],
+    ]) {
+      const out = (await acid({ knobs: { [i]: value } })).out
+      expect(worstDiff(out, base), desc.controls[i].name).toBeGreaterThan(0.5)
+    }
+    // More decay holds each note longer.
+    const short = (await acid({ knobs: { [DECAY]: 0 } })).out
+    const long = (await acid({ knobs: { [DECAY]: 1 } })).out
+    expect(energy(long)).toBeGreaterThan(2 * energy(short))
+  })
+
+  it('pulses the LED with the amp envelope on each note', async () => {
+    const { lights } = await acid({ knobs: { [DECAY]: 0 }, seconds: 3 })
+    const l = lights.map((x) => x[0])
+    expect(Math.max(...l)).toBeGreaterThan(0.9)
+    expect(Math.max(...l)).toBeLessThanOrEqual(1)
+    expect(Math.min(...l.slice(10))).toBeLessThan(0.1)
+    expect(noteStarts(lights).length).toBeGreaterThan(8)
+  })
+
+  it('starts over on reset: default scale and waveform, step 0 and the first pattern', async () => {
+    const fresh = (await acid({ seconds: 2 })).out
+    const r = await acid({ scale: 2, wave: 1, clock: ['clock'], down: hold(5, blocksOf(0.6)), seconds: 2 })
+    r.engine.wm.wm_reset()
+    expect(r.engine.settings()).toEqual([0, 4])
+    r.engine.setSource(IN1, 'off')
+    const after = render(r.engine, (blocksOf(2) * BLOCK) / SR)
+    expect(worstDiff(after, fresh)).toBe(0)
+  })
+
+  it('plays its default sound after a NaN on each knob', async () => {
+    const base = (await acid()).out
+    for (const i of KNOBS) {
+      const { engine } = await load(desc)
+      engine.wm.wm_set_control(i, NaN)
+      expect(worstDiff(render(engine, (blocksOf(2) * BLOCK) / SR), base), desc.controls[i].name).toBe(0)
+    }
+  })
+
+  it('stays inside +/-5 V with no NaN at every knob extreme and every waveform', async () => {
+    for (const wave of [0, 1, 2, 3, 4, 5]) {
+      for (const turing of [0, 0.5, 1]) {
+        for (const decay of [0, 1]) {
+          for (const transpose of [-12, 12]) {
+            const knobs = { [TURING]: turing, [DECAY]: decay, [TRANSPOSE]: transpose }
+            const { out } = await acid({
+              knobs,
+              wave,
+              accent: ['voltage', { volts: 5 }],
+              cv: ['voltage', { volts: 3 }],
+              seconds: 0.5,
+            })
+            const label = JSON.stringify({ wave, ...knobs })
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              label,
+            ).toBe(true)
+            expect(span(out), label).toBeGreaterThan(0.1)
+          }
+        }
+      }
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-spiral'))('mod2-spiral behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-spiral')
+  const [FREQ, SPEED, WIDTH, BTN] = [0, 1, 2, 3]
+  const [MODE, DIR] = [0, 1]
+  const CV = 2
+  const MODES = [0, 1, 2, 3, 4, 5, 6, 7, 8]
+  // The Rack module's kLongPress, in seconds.
+  const LONG_PRESS = f(0.4)
+  // Constants of SpiralCore.h.
+  const NUM_PARTIALS = 12
+  const RISSET_LAYERS = 8
+  const AMP_SMOOTH_RATE = f(110.04)
+
+  // Run the web module and return its output, its CV input as the source
+  // filled it, the button state per block, and the light and the settings
+  // after each block. `button` lists presses as [first block, blocks held].
+  // The bench holds a press for at least one block, and a release after
+  // that goes straight in, so the wasm sees the button down for exactly
+  // those blocks. Pass `engine` to go on with a web module that already runs.
+  async function spiral({
+    engine = null,
+    mode = 0,
+    dir = 1,
+    freq = 0.5,
+    speed = 0.4,
+    width = 0.4,
+    cv = null,
+    button = [],
+    seconds = 0.5,
+    sampleRate = SR,
+  } = {}) {
+    if (!engine) {
+      ;({ engine } = await load(desc, sampleRate))
+      engine.setSetting(MODE, mode)
+      engine.setSetting(DIR, dir)
+    }
+    engine.setControl(FREQ, freq)
+    engine.setControl(SPEED, speed)
+    engine.setControl(WIDTH, width)
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const btn = new Array(blocks).fill(0)
+    for (const [start, held] of button) for (let b = start; b < start + held && b < blocks; b++) btn[b] = 1
+    const out = new Float32Array(blocks * BLOCK)
+    const cvIn = new Float32Array(blocks * BLOCK)
+    const lights = []
+    const settings = []
+    for (let b = 0; b < blocks; b++) {
+      engine.setControl(BTN, btn[b])
+      out.set(engine.process()[0].buf, b * BLOCK)
+      cvIn.set(engine.inputs[0].buf, b * BLOCK)
+      lights.push(engine.lights()[0])
+      settings.push(engine.settings())
+    }
+    return { engine, out, cvIn, btn, lights, settings }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-spiral.cpp) with all of SpiralCore (SpiralCore.h) and the output
+  // chain from sc_dsp.h (DcBlocker, two OutputLpBiquad, softSat), in 32-bit
+  // floats. It takes the button state per block, as spiral() returns it, and
+  // returns the audio volts and the light per sample.
+  function rackReference({ mode, dir, freq, speed, width, cvIn, btn, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const ampAlpha = f(1 - f(Math.exp(f(f(-dt) * AMP_SMOOTH_RATE))))
+    const smoothAmp = (current, target) => f(current + f(f(target - current) * ampAlpha))
+    const wrap01 = (p) => {
+      p = f(p - Math.floor(p))
+      return p < 0 ? f(p + 1) : p
+    }
+    const sine = (phase01) => f(Math.sin(f(phase01 * TWO_PI)))
+    const cosSqWindow = (distance, w) => {
+      const x = f(Math.abs(distance) / w)
+      if (x >= 1) return 0
+      const c = f(Math.cos(f(f(x * PI_F) * 0.5)))
+      return f(c * c)
+    }
+    const shepardAmp = (hz, center, w) => {
+      if (hz < 18 || hz > 20000) return 0
+      return cosSqWindow(f(Math.log2(f(hz / center))), w)
+    }
+    // fmodf by 12 is exact, as is JS % on the same floats.
+    const wrapOct = (octavePos) => {
+      octavePos = f(octavePos % NUM_PARTIALS)
+      return octavePos < 0 ? f(octavePos + NUM_PARTIALS) : octavePos
+    }
+    const octaveHz = (octavePos) => f(20 * f(2 ** octavePos))
+    const partialFreq = (i, sweep, rising) => octaveHz(wrapOct(rising ? f(i + sweep) : f(i + f(1 - sweep))))
+    const partials = (n) => Array.from({ length: n }, () => ({ phase: 0, amplitude: 0 }))
+
+    // One partial: smooth its amplitude toward `target`, then advance its
+    // phase and return its amplitude, or 0 if it is too quiet to play.
+    const advance = (p, hz, target, floor = f(0.0005)) => {
+      p.amplitude = smoothAmp(p.amplitude, target)
+      if (p.amplitude < floor) return 0
+      p.phase = wrap01(f(p.phase + f(hz * dt)))
+      return p.amplitude
+    }
+
+    const shepard = partials(NUM_PARTIALS)
+    const tritone = partials(2 * NUM_PARTIALS)
+    const cluster = partials(3 * NUM_PARTIALS)
+    const euler = partials(NUM_PARTIALS)
+    const rissetPhase = new Array(RISSET_LAYERS).fill(0)
+    const rissetAmp = new Array(RISSET_LAYERS).fill(0)
+    let [sweep, barberAM, eulerRotation] = [0, 0, 0]
+    let [dcX1, dcY1] = [0, 0]
+    const lp = [
+      [0, 0, 0, 0],
+      [0, 0, 0, 0],
+    ]
+    let [modeParam, dirParam] = [mode, dir]
+    let [btnHeld, btnPrev, longFired] = [0, false, false]
+    let [centerFreq, envW, aux, noteClass, eulerSpread] = [0, 0, 0, 0, 0]
+
+    const synthShepard = (rising, gain, widthScale, am) => {
+      let [mix, total] = [0, 0]
+      const amNorm = f(barberAM / TWO_PI)
+      for (let i = 0; i < NUM_PARTIALS; i++) {
+        const hz = partialFreq(i, sweep, rising)
+        const amp = advance(shepard[i], hz, shepardAmp(hz, centerFreq, widthScale ? f(envW * widthScale) : envW))
+        if (!amp) continue
+        let x = f(sine(shepard[i].phase) * amp)
+        if (am) {
+          const offset = f(i / NUM_PARTIALS)
+          x = f(x * f(0.75 + f(0.25 * f(Math.sin(f(TWO_PI * f(amNorm + offset)))))))
+        }
+        mix = f(mix + x)
+        total = f(total + amp)
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * gain)
+    }
+
+    const synthRisset = (accelerating) => {
+      let [mix, total] = [0, 0]
+      const baseBPM = f(72 * f(0.3 + f(aux * 2)))
+      for (let i = 0; i < RISSET_LAYERS; i++) {
+        const layerRatio = 2 ** i
+        const sweepMod = accelerating ? f(2 ** sweep) : f(2 ** f(1 - sweep))
+        const pulseFreq = f(f(f(baseBPM / 60) * layerRatio) * sweepMod)
+        const octaveFromCenter = f(f(Math.log2(f(layerRatio * sweepMod))) - RISSET_LAYERS / 2)
+        rissetAmp[i] = smoothAmp(rissetAmp[i], cosSqWindow(octaveFromCenter, envW))
+        const amp = rissetAmp[i]
+        if (amp < f(0.001)) continue
+        rissetPhase[i] = wrap01(f(rissetPhase[i] + f(pulseFreq * dt)))
+        const phase = rissetPhase[i]
+        const pulse = phase < f(0.12) ? f(0.5 + f(0.5 * f(Math.cos(f(PI_F * f(phase / f(0.12))))))) : 0
+        mix = f(mix + f(pulse * amp))
+        total = f(total + amp)
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(f(mix * 2) - 1)
+    }
+
+    // Tritone paradox (explorer false) and Tritone explorer (explorer true).
+    const synthTritone = (explorer) => {
+      let [mix, total] = [0, 0]
+      const pitchOffset = f(noteClass / 12)
+      for (let set = 0; set < 2; set++) {
+        for (let i = 0; i < NUM_PARTIALS; i++) {
+          let hz
+          if (explorer) {
+            const offset = set === 0 ? pitchOffset : f(f(pitchOffset + 0.5) % 1)
+            hz = octaveHz(f(f(i + offset) % NUM_PARTIALS))
+          } else {
+            hz = partialFreq(i, f(f(sweep + (set === 0 ? 0 : 0.5)) % 1), true)
+          }
+          const p = tritone[set * NUM_PARTIALS + i]
+          const amp = advance(p, hz, shepardAmp(hz, centerFreq, envW))
+          if (!amp) continue
+          mix = f(mix + f(sine(p.phase) * amp))
+          total = f(total + amp)
+        }
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * f(0.88))
+    }
+
+    const synthCluster = (rising, minor) => {
+      let [mix, total] = [0, 0]
+      const intervals = [0, minor ? f(3 / 12) : f(4 / 12), f(7 / 12)]
+      const gains = [1, f(0.72), f(0.6)]
+      for (let voice = 0; voice < 3; voice++) {
+        for (let i = 0; i < NUM_PARTIALS; i++) {
+          const pos = rising ? f(f(i + sweep) + intervals[voice]) : f(f(i + f(1 - sweep)) + intervals[voice])
+          const hz = octaveHz(wrapOct(pos))
+          const p = cluster[voice * NUM_PARTIALS + i]
+          const amp = advance(p, hz, f(shepardAmp(hz, centerFreq, f(envW * f(0.8))) * gains[voice]))
+          if (!amp) continue
+          mix = f(mix + f(sine(p.phase) * amp))
+          total = f(total + amp)
+        }
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * f(0.88))
+    }
+
+    const synthEuler = () => {
+      let [mix, total] = [0, 0]
+      for (let i = 0; i < NUM_PARTIALS; i++) {
+        const angle = f(eulerRotation + f(f(i * PI_F) * 0.25))
+        const radius = f(0.5 + f(f(i * f(0.15)) * eulerSpread))
+        const octaveOffset = f(radius * f(Math.cos(angle)))
+        const harmonicMix = f(0.5 + f(0.5 * f(Math.sin(angle))))
+        const hz = octaveHz(wrapOct(f(f(i + sweep) + f(octaveOffset * 0.5))))
+        const p = euler[i]
+        const amp = advance(p, hz, shepardAmp(hz, centerFreq, envW))
+        if (!amp) continue
+        const s = sine(p.phase)
+        const tri = f(f(2 / PI_F) * f(Math.asin(scClamp(s, -1, 1))))
+        const wave = f(f(s * f(1 - f(harmonicMix * f(0.4)))) + f(f(tri * harmonicMix) * f(0.4)))
+        mix = f(mix + f(wave * amp))
+        total = f(total + amp)
+      }
+      if (total > f(0.01)) mix = f(mix / total)
+      return f(mix * f(0.9))
+    }
+
+    const lpProcess = (st, x) => {
+      const y = f(
+        f(f(f(f(f(0.1518) * x) + f(f(0.3036) * st[0])) + f(f(0.1518) * st[1])) - f(f(-0.5765) * st[2])) -
+          f(f(0.1838) * st[3]),
+      )
+      st[1] = st[0]
+      st[0] = x
+      st[3] = st[2]
+      st[2] = y
+      return y
+    }
+
+    const out = new Float64Array(cvIn.length)
+    const light = new Float64Array(cvIn.length)
+    for (let s = 0; s < out.length; s++) {
+      // The button: a short press steps the mode, a long press flips the
+      // direction.
+      const down = btn[Math.floor(s / BLOCK)] > 0.5
+      if (down) {
+        btnHeld = f(btnHeld + dt)
+        if (!longFired && btnHeld >= LONG_PRESS) {
+          dirParam = dirParam > 0.5 ? 0 : 1
+          longFired = true
+        }
+      } else {
+        if (btnPrev && !longFired) modeParam = (Math.round(modeParam) + 1) % 9
+        btnHeld = 0
+        longFired = false
+      }
+      btnPrev = down
+      const m = modeParam
+      const up = dirParam > 0.5
+
+      // SpiralCore::setParams.
+      const centerOct = f(f(f(freq) * 5) + cvIn[s])
+      centerFreq = scClamp(f(32 * f(2 ** centerOct)), 32, 2000)
+      const speedParam = scClamp(f(speed), 0, 1)
+      aux = scClamp(f(width), 0, 1)
+      if (m === 5) {
+        noteClass = Math.trunc(f(aux * f(11.99)))
+        envW = f(1.8)
+      } else if (m === 8) {
+        eulerSpread = f(0.5 + f(aux * f(1.5)))
+        envW = f(1.5 + f(aux * f(0.8)))
+      } else if (m === 3) envW = f(1.8)
+      else envW = f(1 + f(aux * 2))
+
+      // SpiralCore::process.
+      let x
+      if (m === 0) x = synthShepard(true, f(0.92))
+      else if (m === 1) x = synthShepard(false, f(0.92))
+      else if (m === 2) x = synthShepard(up, f(0.92), f(0.65), true)
+      else if (m === 3) x = synthRisset(up)
+      else if (m === 4) x = synthTritone(false)
+      else if (m === 5) x = synthTritone(true)
+      else if (m === 6) x = synthCluster(up, false)
+      else if (m === 7) x = synthCluster(up, true)
+      else x = synthEuler()
+
+      const cyclesPerSec = f(0.008 * f(120 ** speedParam))
+      sweep = wrap01(f(sweep + f(cyclesPerSec * dt)))
+      if (m === 2) {
+        barberAM = f(barberAM + f(f(f(cyclesPerSec * TWO_PI) * f(0.35)) * dt))
+        if (barberAM >= TWO_PI) barberAM = f(barberAM - TWO_PI)
+      }
+      if (m === 8) {
+        eulerRotation = f(eulerRotation + f(f(f(cyclesPerSec * TWO_PI) * f(0.2)) * dt))
+        if (eulerRotation >= TWO_PI) eulerRotation = f(eulerRotation - TWO_PI)
+      }
+
+      const dcOut = f(f(x - dcX1) + f(f(0.998) * dcY1))
+      dcX1 = x
+      dcY1 = dcOut
+      x = lpProcess(lp[1], lpProcess(lp[0], dcOut))
+      if (x > 3) x = 1
+      else if (x < -3) x = -1
+      else {
+        const x2 = f(x * x)
+        x = f(f(x * f(27 + x2)) / f(27 + f(9 * x2)))
+      }
+      out[s] = f(x * 5)
+      light[s] = up ? 1 : 0
+    }
+    return { out, light }
+  }
+
+  // Power summed over partials 2..5 of a Shepard grid 20 * 2^(k + offset) Hz,
+  // in a 0.1 s window that starts at `start` seconds.
+  function gridPower(out, start, offset) {
+    const win = out.subarray(Math.round(start * SR), Math.round((start + 0.1) * SR))
+    let p = 0
+    for (let k = 2; k <= 5; k++) p += powerAt(win, 20 * 2 ** (k + offset), SR)
+    return p
+  }
+
+  it('describes one +/-5 V audio output, a 1 V/oct input, a button and the two Rack menu settings', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    // IN1 and IN2 do nothing in the Rack module, so the JSON leaves them out.
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([[CV, 'CV', 'voct']])
+    expect(desc.controls.map((c) => c.type)).toEqual(['knob', 'knob', 'knob', 'button'])
+    expect(desc.settings.map((s) => [s.name, s.default, s.choices.length])).toEqual([
+      ['Mode', 0, 9],
+      ['Direction', 1, 2],
+    ])
+    expect(desc.credit.license).toBe('CC0 1.0 Universal')
+    expect(defaultMonitor(desc.outputs)).toBe(null)
+  })
+
+  it('matches a JS copy of the Rack module in every mode, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      ...MODES.map((mode) => ({ mode, dir: 1, freq: 0.5, speed: 0.6, width: 0.4 })),
+      // Down in each mode that reads the direction, at other knob settings.
+      ...[2, 3, 6, 7].map((mode) => ({ mode, dir: 0, freq: 0.3, speed: 0.9, width: 0.8 })),
+      // Both ends of the width (pitch class 0 and 11 in Tritone explorer).
+      { mode: 5, freq: 0.7, speed: 0.2, width: 0 },
+      { mode: 5, freq: 0.7, speed: 0.2, width: 1 },
+      { mode: 8, freq: 0.2, speed: 1, width: 1 },
+      { mode: 3, freq: 0.5, speed: 1, width: 1 },
+      // A note sequence and an LFO on CV.
+      { mode: 0, freq: 0.4, speed: 0.5, width: 0.5, cv: ['sequence', { notes: '0 7 12 3', octave: 0 }] },
+      { mode: 6, freq: 0.5, speed: 0.5, width: 0.3, cv: ['lfo', { rate: 3, level: 1 }] },
+      // Two taps step the mode 0 -> 1 -> 2, and a long press flips the
+      // direction in Barber pole.
+      {
+        mode: 0,
+        freq: 0.5,
+        speed: 0.8,
+        width: 0.5,
+        button: [
+          [20, 1],
+          [60, 3],
+        ],
+        seconds: 1,
+      },
+      { mode: 2, freq: 0.5, speed: 0.8, width: 0.5, button: [[10, 170]], seconds: 1 },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const run = await spiral({ seconds: 0.5, ...c, sampleRate })
+        const ref = rackReference({ dir: 1, ...c, cvIn: run.cvIn, btn: run.btn, sampleRate })
+        // Math.sin, Math.exp, Math.log2 and 2 ** x round in double, then to
+        // float. The wasm's sinf, expf, log2f and powf can differ from that
+        // in the last bit, and a phase or a smoothed amplitude keeps such a
+        // difference. The worst case seen is 2 uV, a few float steps at 5 V;
+        // 10 uV allows for that and finds any real change.
+        expect(worstDiff(run.out, ref.out), `${sampleRate} Hz, ${JSON.stringify(c)}`).toBeLessThan(1e-5)
+        expect(span(run.out), JSON.stringify(c)).toBeGreaterThan(1)
+        expect(
+          worstLightDiff(
+            run.lights.map((l) => [l]),
+            ref.light,
+          ),
+        ).toBe(0)
+      }
+    }
+  })
+
+  it('gives nine different sounds across the modes', async () => {
+    const outs = []
+    for (const mode of MODES) outs.push((await spiral({ mode, seconds: 0.3 })).out)
+    for (let a = 0; a < outs.length; a++) {
+      for (let b = a + 1; b < outs.length; b++) {
+        expect(worstDiff(outs[a], outs[b]), `modes ${a} and ${b}`).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('steps the mode on each tap of the button, from Euler spiral back to Shepard rising', async () => {
+    const { engine } = await load(desc)
+    const tap = () => {
+      pressButton(engine, BTN)
+      engine.process()
+      engine.process()
+    }
+    for (let i = 1; i <= 9; i++) {
+      tap()
+      expect(engine.settings()[MODE]).toBe(i % 9)
+      // A tap does not flip the direction.
+      expect(engine.settings()[DIR]).toBe(1)
+    }
+  })
+
+  it('flips the direction and the light after 0.4 s on the button, and leaves the mode', async () => {
+    // At 48 kHz, 0.4 s is 150 blocks.
+    const { engine, settings, lights } = await spiral({ mode: 3, button: [[5, 152]], seconds: 0.5 })
+    expect(settings[5 + 148]).toEqual([3, 1])
+    expect(lights[5 + 148]).toBe(1)
+    expect(settings[5 + 151]).toEqual([3, 0])
+    expect(lights[5 + 151]).toBe(0)
+    // The release after a long press is not a tap.
+    expect(settings.at(-1)).toEqual([3, 0])
+    // A second long press flips it back.
+    const again = await spiral({ engine, button: [[2, 160]], seconds: 0.5 })
+    expect(again.settings.at(-1)).toEqual([3, 1])
+    expect(again.lights.at(-1)).toBe(1)
+    // A press just under 0.4 s is a tap.
+    const short = await spiral({ engine, button: [[2, 148]], seconds: 0.5 })
+    expect(short.settings.at(-1)).toEqual([4, 1])
+  })
+
+  it('lights the LED while the Direction setting is Up', async () => {
+    const { engine } = await load(desc)
+    engine.process()
+    expect(engine.lights()[0]).toBe(1)
+    engine.setSetting(DIR, 0)
+    engine.process()
+    expect(engine.lights()[0]).toBe(0)
+    expect(engine.settings()[DIR]).toBe(0)
+    engine.setSetting(DIR, 1)
+    engine.process()
+    expect(engine.lights()[0]).toBe(1)
+  })
+
+  it('clamps the settings into their ranges', async () => {
+    const { engine } = await load(desc)
+    engine.setSetting(MODE, 12)
+    engine.setSetting(DIR, 5)
+    expect(engine.settings()).toEqual([8, 1])
+    engine.setSetting(MODE, -3)
+    engine.setSetting(DIR, -1)
+    expect(engine.settings()).toEqual([0, 0])
+  })
+
+  it('glides the partials up in Shepard rising and down in Shepard falling, at the speed that SPEED sets', async () => {
+    // At SPEED 1 the sweep moves 0.96 octave per second, so near 0.26 s the
+    // partials sit a quarter octave above the 20 Hz grid when rising, and
+    // three quarters above it (a quarter below) when falling.
+    const rising = (await spiral({ mode: 0, speed: 1, seconds: 0.4 })).out
+    const falling = (await spiral({ mode: 1, speed: 1, seconds: 0.4 })).out
+    expect(gridPower(rising, 0.21, 0.25)).toBeGreaterThan(20 * gridPower(rising, 0.21, 0.75))
+    expect(gridPower(falling, 0.21, 0.75)).toBeGreaterThan(20 * gridPower(falling, 0.21, 0.25))
+    // At SPEED 0 the sweep moves 0.008 octave per second: the partials stay
+    // on the grid.
+    const slow = (await spiral({ mode: 0, speed: 0, seconds: 0.4 })).out
+    expect(gridPower(slow, 0.21, 0)).toBeGreaterThan(20 * gridPower(slow, 0.21, 0.5))
+  })
+
+  it('glides by the Direction setting in Barber pole and in both clusters', async () => {
+    for (const mode of [2, 6, 7]) {
+      const up = (await spiral({ mode, dir: 1, speed: 1, seconds: 0.4 })).out
+      const down = (await spiral({ mode, dir: 0, speed: 1, seconds: 0.4 })).out
+      // The root voice of each cluster sits on the same grid as Shepard.
+      expect(gridPower(up, 0.21, 0.25), `mode ${mode}`).toBeGreaterThan(5 * gridPower(up, 0.21, 0.75))
+      expect(gridPower(down, 0.21, 0.75), `mode ${mode}`).toBeGreaterThan(5 * gridPower(down, 0.21, 0.25))
+    }
+  })
+
+  it('moves the window center with FREQ, and +1 V on CV moves it as FREQ + 0.2 does', async () => {
+    // Shepard rising at SPEED 0: partials at 20 * 2^k Hz. The window center
+    // is 32 * 2^(5 * FREQ) Hz, so FREQ 0.2 puts it on 64 Hz and FREQ 0.8 on
+    // 512 Hz.
+    const low = (await spiral({ freq: 0.2, speed: 0, width: 0, seconds: 0.3 })).out.subarray(SR / 10)
+    const high = (await spiral({ freq: 0.8, speed: 0, width: 0, seconds: 0.3 })).out.subarray(SR / 10)
+    expect(powerAt(low, 80, SR)).toBeGreaterThan(10 * powerAt(low, 640, SR))
+    expect(powerAt(high, 640, SR)).toBeGreaterThan(10 * powerAt(high, 80, SR))
+    for (const mode of MODES) {
+      const a = (await spiral({ mode, freq: 0.4, cv: ['voltage', { volts: 1 }], seconds: 0.3 })).out
+      const b = (await spiral({ mode, freq: 0.6, cv: ['voltage', { volts: 0 }], seconds: 0.3 })).out
+      expect(worstDiff(a, b), `mode ${mode}`).toBeLessThan(1e-3)
+    }
+  })
+
+  it('keeps the window center between 32 Hz and 2 kHz', async () => {
+    // Past either end the center stops, so more CV gives the same sound.
+    const a = (await spiral({ freq: 1, cv: ['voltage', { volts: 2 }], seconds: 0.2 })).out
+    const b = (await spiral({ freq: 1, cv: ['voltage', { volts: 5 }], seconds: 0.2 })).out
+    expect(worstDiff(a, b)).toBe(0)
+    const c = (await spiral({ freq: 0, cv: ['voltage', { volts: -1 }], seconds: 0.2 })).out
+    const d = (await spiral({ freq: 0, cv: ['voltage', { volts: -5 }], seconds: 0.2 })).out
+    expect(worstDiff(c, d)).toBe(0)
+  })
+
+  it('widens the window with WIDTH in Shepard rising', async () => {
+    // FREQ 0.5 puts the center on 181 Hz. The partials at 40 and 640 Hz are
+    // about 2 octaves away: outside a 1-octave window (WIDTH 0), inside a
+    // 3-octave window (WIDTH 1).
+    const far = (out) => powerAt(out, 40, SR) + powerAt(out, 640, SR)
+    const narrow = (await spiral({ speed: 0, width: 0, seconds: 0.3 })).out.subarray(SR / 10)
+    const wide = (await spiral({ speed: 0, width: 1, seconds: 0.3 })).out.subarray(SR / 10)
+    expect(far(wide)).toBeGreaterThan(100 * far(narrow))
+  })
+
+  it('picks the pitch class with WIDTH in Tritone explorer', async () => {
+    // Pitch class c puts the partials on 20 * 2^(k + c/12) Hz and a tritone
+    // above. Class 6 is class 0 with the two sets swapped.
+    const at = async (width) => (await spiral({ mode: 5, width, seconds: 0.3 })).out
+    const class0 = await at(0)
+    // The core truncates WIDTH * 11.99, so aim at the middle of each class.
+    const class3 = await at(3.5 / 11.99)
+    const class6 = await at(6.5 / 11.99)
+    expect(gridPower(class0, 0.15, 0)).toBeGreaterThan(20 * gridPower(class0, 0.15, 0.25))
+    expect(gridPower(class3, 0.15, 0.25)).toBeGreaterThan(20 * gridPower(class3, 0.15, 0))
+    expect(worstDiff(class0, class6)).toBeLessThan(1e-3)
+  })
+
+  it('sets the tempo of the Risset rhythm with WIDTH', async () => {
+    // The pulses repeat faster as WIDTH goes up: count the rising edges
+    // through 0 V.
+    const pulses = async (width) => risingZeroCrossings((await spiral({ mode: 3, width, speed: 0, seconds: 2 })).out)
+    const slow = await pulses(0)
+    const fast = await pulses(1)
+    expect(slow).toBeGreaterThan(0)
+    expect(fast).toBeGreaterThan(3 * slow)
+  })
+
+  it('spreads the partials with WIDTH in Euler spiral', async () => {
+    const a = (await spiral({ mode: 8, width: 0, seconds: 0.3 })).out
+    const b = (await spiral({ mode: 8, width: 1, seconds: 0.3 })).out
+    expect(worstDiff(a, b)).toBeGreaterThan(0.5)
+  })
+
+  it('starts again from mode 0, direction Up and a silent core on reset', async () => {
+    const { engine } = await spiral({ mode: 6, dir: 0, button: [[3, 1]], seconds: 0.3 })
+    expect(engine.settings()).toEqual([7, 0])
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([0, 1])
+    const after = await spiral({ engine, seconds: 0.3 })
+    const fresh = await spiral({ seconds: 0.3 })
+    expect(worstDiff(after.out, fresh.out)).toBe(0)
+    expect(after.lights.at(-1)).toBe(1)
+  })
+
+  it('puts a knob back to its default on a NaN, in every mode', async () => {
+    for (const mode of MODES) {
+      for (const knob of [FREQ, SPEED, WIDTH]) {
+        const { engine } = await load(desc)
+        engine.setSetting(MODE, mode)
+        const values = { freq: 0.5, speed: 0.4, width: 0.4 }
+        const name = ['freq', 'speed', 'width'][knob]
+        const run = await spiral({ engine, ...values, seconds: 0.01 })
+        engine.setControl(knob, NaN)
+        const during = render(engine, 0.2)
+        engine.setControl(knob, values[name])
+        const after = render(engine, 0.2)
+        const ref = await spiral({ mode, ...values, seconds: run.out.length / SR + 0.4 })
+        const both = Float32Array.from([...run.out, ...during, ...after])
+        expect(worstDiff(both, ref.out), `mode ${mode} knob ${knob}`).toBe(0)
+      }
+    }
+  })
+
+  it('reads a NaN on CV as 0 V, in every mode', async () => {
+    for (const mode of MODES) {
+      const a = (await spiral({ mode, cv: ['voltage', { volts: NaN }], seconds: 0.2 })).out
+      const b = (await spiral({ mode, cv: ['voltage', { volts: 0 }], seconds: 0.2 })).out
+      expect(
+        a.every((v) => Number.isFinite(v)),
+        `mode ${mode}`,
+      ).toBe(true)
+      expect(worstDiff(a, b), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('stays inside +/-5 V with no NaN in every mode, at every knob and CV extreme', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      for (const mode of MODES) {
+        for (const [freq, volts] of [
+          [1, 10],
+          [0, -10],
+        ]) {
+          for (const knob of [0, 1]) {
+            const { out } = await spiral({
+              mode,
+              dir: knob,
+              freq,
+              speed: knob,
+              width: knob,
+              cv: ['voltage', { volts }],
+              sampleRate,
+              seconds: 0.25,
+            })
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              JSON.stringify({ sampleRate, mode, freq, volts, knob }),
+            ).toBe(true)
+          }
+        }
+      }
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-flux'))('mod2-flux behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-flux')
+  const [FREQ, RATE, CHAR, BUTTON] = [0, 1, 2, 3]
+  // Jack indices in the wasm, and the same jacks' places in desc.inputs (the
+  // order of renderBlocks' `ins`).
+  const [IN1, CV] = [0, 2]
+  const [J_IN1, J_CV] = [0, 1]
+  const MODE = 0
+  const [MODAL, KARPLUS, WHITE, PINK, SH, QUANTUM, DRONE] = [0, 1, 2, 3, 4, 5, 6]
+  const MODES = [MODAL, KARPLUS, WHITE, PINK, SH, QUANTUM, DRONE]
+  const DEFAULT_KNOBS = [0.5, 0.5, 0.5]
+
+  // Run a fresh module for `seconds`. The knobs, the mode and the sources are
+  // set before the first block. `hold` lists [first, end) block ranges with
+  // the button down. Returns the audio, both input jacks, the light after
+  // each block and the mode after each block.
+  async function flux({
+    knobs = DEFAULT_KNOBS,
+    mode = MODAL,
+    trig = null,
+    cv = null,
+    hold = [],
+    bpm = 120,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    knobs.forEach((v, i) => engine.setControl(i, v))
+    engine.setSetting(MODE, mode)
+    if (trig) engine.setSource(IN1, trig[0], trig[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const buttons = Array.from({ length: blocks }, (_, b) => hold.some(([a, e]) => b >= a && b < e))
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const lights = []
+    const modes = []
+    for (let b = 0; b < blocks; b++) {
+      engine.setControl(BUTTON, buttons[b] ? 1 : 0)
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights()[0])
+      modes.push(engine.settings()[MODE])
+    }
+    return { engine, out, ins, lights, modes, buttons }
+  }
+
+  // Blocks in `seconds`, rounded up: the length of a button hold.
+  const blocksFor = (seconds, sampleRate = SR) => Math.ceil((seconds * sampleRate) / BLOCK)
+
+  // Number of blinks: rises of the per-block light through 0.5.
+  const blinks = (lights) => risingEdges(lights, 0.5).length + (lights[0] >= 0.5 ? 1 : 0)
+
+  // ---- JS copy of sc::FluxCore (FluxCore.h), in 32-bit floats ----
+
+  const AUDIO_FS = f(150000000 / 4096) // kFluxAudioFs
+  const MARIMBA = [1, 2.76, 5.4, 8.93, 13.34, 18.64, 24.82, 31.87, 39.81, 48.62, 58.31, 68.88].map(f)
+  const BELL = [1, 1.88, 2.83, 3.76, 4.67, 5.52, 6.35, 7.15, 7.93, 8.69, 9.43, 10.15].map(f)
+  const [B0, B1, B2, A1, A2] = [0.1518, 0.3036, 0.1518, -0.5765, 0.1838].map(f)
+
+  // sc::OutputLpBiquad (sc_dsp.h).
+  function outputLp() {
+    let [x1, x2, y1, y2] = [0, 0, 0, 0]
+    return (x) => {
+      const y = f(f(f(f(f(B0 * x) + f(B1 * x1)) + f(B2 * x2)) - f(A1 * y1)) - f(A2 * y2))
+      x2 = x1
+      x1 = x
+      y2 = y1
+      y1 = y
+      return y
+    }
+  }
+
+  // sc::softSat (sc_dsp.h).
+  function softSat(x) {
+    if (x > 3) return 1
+    if (x < -3) return -1
+    const x2 = f(x * x)
+    return f(f(x * f(27 + x2)) / f(27 + f(9 * x2)))
+  }
+
+  function fluxCore() {
+    const rng = { state: 0 }
+    // FluxCore::rnd01: the next xorshift state's top 24 bits over 2^24.
+    // noise1f() steps the same state and maps it to -1..1 instead.
+    const next01 = () => {
+      let s = rng.state
+      s = (s ^ (s << 13)) >>> 0
+      s = (s ^ (s >>> 17)) >>> 0
+      s = (s ^ (s << 5)) >>> 0
+      rng.state = s
+      return f((s >>> 8) * f(1 / 16777216))
+    }
+    const noise = () => noise1f(rng)
+    const c = { mode: 0, fired: false }
+    let centerFreq, speed, aux
+    const resPhase = new Float32Array(12)
+    const resVel = new Float32Array(12)
+    let resExcitation
+    const ks = new Float32Array(4096)
+    let ksWrite, ksLast, ksLast2, ksNeedsPluck
+    const pinkRows = new Float32Array(6)
+    let pinkIndex, pinkSum
+    let shValue, shTarget, shPhase
+    let lx, ly, lz, quantumOut
+    const dronePhase = new Float32Array(16)
+    const droneAmps = new Float32Array(16)
+    const droneTarget = new Float32Array(16)
+    let exciteTimer, pluckTimer, droneTimer
+    let dcX1, dcY1, lp1, lp2
+
+    c.reset = () => {
+      centerFreq = 440
+      speed = 0.5
+      aux = 0.5
+      rng.state = 0x12345678
+      resPhase.fill(0)
+      resVel.fill(0)
+      resExcitation = 1
+      ks.fill(0)
+      ksWrite = 0
+      ksLast = 0
+      ksLast2 = 0
+      ksNeedsPluck = true
+      pinkRows.fill(0)
+      pinkIndex = 0
+      pinkSum = 0
+      shValue = 0
+      shTarget = 0
+      shPhase = 0
+      lx = f(0.1)
+      ly = 0
+      lz = 0
+      quantumOut = 0
+      for (let i = 0; i < 16; i++) {
+        dronePhase[i] = 0
+        droneAmps[i] = f(f(0.3) + f(f(0.7) * next01()))
+        droneTarget[i] = droneAmps[i]
+      }
+      exciteTimer = 0
+      pluckTimer = 0
+      droneTimer = 0
+      dcX1 = 0
+      dcY1 = 0
+      lp1 = outputLp()
+      lp2 = outputLp()
+      c.fired = false
+    }
+
+    c.setMode = (m) => {
+      if (m >= 7) m = 6
+      if (m === c.mode) return
+      c.mode = m
+      if (m === 0) resExcitation = 1
+      if (m === 1) ksNeedsPluck = true
+    }
+
+    c.setParams = (hz, s, a) => {
+      centerFreq = hz
+      speed = s
+      aux = a
+    }
+
+    c.trigger = () => {
+      if (c.mode === 0) resExcitation = f(1.2)
+      else if (c.mode === 1) ksNeedsPluck = true
+      c.fired = true
+    }
+
+    const interval = (base, slope) => f(f(base - f(speed * slope)) * f(0.001))
+
+    function advanceTimers(dt) {
+      if (c.mode === 0) {
+        exciteTimer = f(exciteTimer + dt)
+        if (exciteTimer >= interval(3000, 2700)) {
+          resExcitation = f(f(0.7) + f(aux * 0.5))
+          exciteTimer = 0
+          c.fired = true
+        }
+      } else if (c.mode === 1) {
+        pluckTimer = f(pluckTimer + dt)
+        if (pluckTimer >= interval(3500, 3200)) {
+          ksNeedsPluck = true
+          pluckTimer = 0
+          c.fired = true
+        }
+      } else if (c.mode === 6) {
+        droneTimer = f(droneTimer + dt)
+        if (droneTimer >= interval(4000, 3500)) {
+          droneTimer = 0
+          for (let i = 0; i < 16; i++) droneTarget[i] = f(f(0.1) + f(f(0.9) * next01()))
+        }
+      }
+    }
+
+    function modal(dt, fs) {
+      let mix = 0
+      let excite = 0
+      if (resExcitation > f(0.001)) {
+        excite = f(noise() * resExcitation)
+        resExcitation = f(resExcitation * f(0.994))
+      }
+      const baseDecay = f(f(0.9985) + f(speed * f(0.0014)))
+      for (let i = 0; i < 12; i++) {
+        const n = i + 1
+        let ratio
+        if (aux < 0.25) ratio = n
+        else if (aux < 0.5) {
+          const inharmonicity = f(f(f(aux - 0.25) * 4) * f(0.001))
+          ratio = f(n * f(1 + f(f(inharmonicity * n) * n)))
+        } else if (aux < 0.75) {
+          const blend = f(f(aux - 0.5) * 4)
+          ratio = f(f(n * f(1 - blend)) + f(MARIMBA[i] * blend))
+        } else ratio = BELL[i]
+        const modeFreq = f(centerFreq * ratio)
+        if (modeFreq > f(fs * f(0.45))) continue
+        let decay = f(baseDecay - f(i * f(0.0003)))
+        if (decay < f(0.99)) decay = f(0.99)
+        const phaseInc = f(f(modeFreq * TWO_PI) * dt)
+        const exciteGain = f(1 / f(1 + f(i * f(0.4))))
+        resVel[i] = f(resVel[i] + f(excite * exciteGain))
+        resPhase[i] = f(resPhase[i] + phaseInc)
+        if (resPhase[i] > TWO_PI) resPhase[i] = f(resPhase[i] - TWO_PI)
+        resVel[i] = f(resVel[i] * decay)
+        const modeGain = f(1 / f(1 + f(i * 0.25)))
+        mix = f(mix + f(f(resVel[i] * f(Math.sin(resPhase[i]))) * modeGain))
+      }
+      return f(mix * f(0.35))
+    }
+
+    function karplus(dt, fs) {
+      if (ksNeedsPluck) {
+        let period = Math.trunc(f(fs / centerFreq))
+        if (period > 4095) period = 4095
+        if (period < 2) period = 2
+        const front = Math.trunc(period / 8)
+        for (let i = 0; i < period; i++) {
+          const env = f(0.5 - f(0.5 * f(Math.cos(f(f(TWO_PI * i) / period)))))
+          const impulse = i < front ? f(1 - f(i / f(period / 8))) : 0
+          const nz = noise()
+          ks[i] = f(f(f(nz * f(0.7)) + f(impulse * f(0.3))) * env)
+        }
+        ks.fill(0, period)
+        ksWrite = period
+        ksNeedsPluck = false
+        ksLast = 0
+        ksLast2 = 0
+      }
+      let delay = f(fs / centerFreq)
+      if (delay > 4094) delay = 4094
+      if (delay < 2) delay = 2
+      let readPos = f(ksWrite - delay)
+      while (readPos < 0) readPos = f(readPos + 4096)
+      const i0 = Math.trunc(readPos) & 4095
+      const frac = f(readPos - Math.floor(readPos))
+      const ym1 = ks[(i0 - 1 + 4096) & 4095]
+      const y0 = ks[i0]
+      const y1 = ks[(i0 + 1) & 4095]
+      const y2 = ks[(i0 + 2) & 4095]
+      const c1 = f(0.5 * f(y1 - ym1))
+      const c2 = f(f(f(ym1 - f(2.5 * y0)) + f(2 * y1)) - f(0.5 * y2))
+      const c3 = f(f(0.5 * f(y2 - ym1)) + f(1.5 * f(y0 - y1)))
+      const sample = f(f(f(f(f(f(c3 * frac) + c2) * frac) + c1) * frac) + y0)
+      const filterCoef = f(f(0.2) + f(aux * 0.5))
+      let filtered = f(f(ksLast * filterCoef) + f(sample * f(1 - filterCoef)))
+      const brightness = f(f(0.3) + f(aux * f(0.6)))
+      filtered = f(ksLast2 + f(f(filtered - ksLast2) * brightness))
+      ksLast2 = filtered
+      ksLast = sample
+      const feedback = f(f(0.998) - f(f(1 - aux) * f(0.015)))
+      ks[ksWrite] = f(filtered * feedback)
+      ksWrite = (ksWrite + 1) & 4095
+      return f(filtered * f(0.95))
+    }
+
+    const white = () => {
+      const level = f(f(0.4) + f(aux * f(0.55)))
+      return f(noise() * level)
+    }
+
+    function pink() {
+      const x = pinkIndex + 1
+      let zeros = 31 - Math.clz32(x & -x) // __builtin_ctz
+      if (zeros >= 6) zeros = 5
+      pinkSum = f(pinkSum - pinkRows[zeros])
+      pinkRows[zeros] = f(noise() * 0.5)
+      pinkSum = f(pinkSum + pinkRows[zeros])
+      pinkIndex = (pinkIndex + 1) & 63
+      const level = f(0.5 + f(aux * 0.5))
+      return f(f(f(pinkSum + f(noise() * 0.5)) * f(0.22)) * level)
+    }
+
+    function sampleHold(dt) {
+      let rate = f(centerFreq * f(0.05))
+      if (rate < 0.5) rate = 0.5
+      if (rate > 500) rate = 500
+      shPhase = f(shPhase + f(rate * dt))
+      if (shPhase >= 1) {
+        shPhase = f(shPhase - 1)
+        shTarget = noise()
+      }
+      const slew = f(f(0.01) + f(f(1 - aux) * f(0.99)))
+      shValue = f(shValue + f(f(shTarget - shValue) * slew))
+      return f(shValue * f(0.95))
+    }
+
+    // Lorenz chaos. LorenzCore::step() and the clamps use no libm call, so
+    // this copy follows the wasm bit for bit, chaos or not.
+    function quantum(dt) {
+      const beta = f(8 / 3)
+      const stepDt = f(f(f(0.00005) + f(speed * f(0.0006))) * f(AUDIO_FS * dt))
+      for (let k = 0; k < 2; k++) {
+        const dx = f(10 * f(ly - lx))
+        const dy = f(f(lx * f(28 - lz)) - ly)
+        const dz = f(f(lx * ly) - f(beta * lz))
+        lx = f(lx + f(dx * stepDt))
+        ly = f(ly + f(dy * stepDt))
+        lz = f(lz + f(dz * stepDt))
+        if (![lx, ly, lz].every(Number.isFinite)) [lx, ly, lz] = [f(0.1), 0, 0]
+      }
+      lx = Math.min(Math.max(lx, -50), 50)
+      ly = Math.min(Math.max(ly, -50), 50)
+      if (lz > 80) lz = 80
+      if (lz < 0) lz = f(0.1)
+      const chaos = f(f(f(lx * f(0.7)) + f(ly * f(0.3))) / 25)
+      const uncertainty = f(f(noise() * f(0.2)) * aux)
+      quantumOut = f(quantumOut + f(f(f(chaos + uncertainty) - quantumOut) * f(0.08)))
+      return quantumOut
+    }
+
+    function drone(dt, fs) {
+      let mix = 0
+      for (let i = 0; i < 16; i++) {
+        const h = i + 1
+        const hz = f(centerFreq * h)
+        if (hz > f(fs * f(0.45))) continue
+        droneAmps[i] = f(droneAmps[i] + f(f(droneTarget[i] - droneAmps[i]) * f(0.00002)))
+        dronePhase[i] = f(dronePhase[i] + f(hz * dt))
+        dronePhase[i] = f(dronePhase[i] - Math.floor(dronePhase[i]))
+        const baseAmp = f(1 / f(1 + f(f(0.3) * h)))
+        mix = f(mix + f(f(f(Math.sin(f(dronePhase[i] * TWO_PI))) * baseAmp) * droneAmps[i]))
+      }
+      return f(mix * f(0.16))
+    }
+
+    c.process = (dt) => {
+      const fs = f(1 / dt)
+      advanceTimers(dt)
+      const m = c.mode
+      let x
+      if (m === 0) x = modal(dt, fs)
+      else if (m === 1) x = karplus(dt, fs)
+      else if (m === 2) x = white()
+      else if (m === 3) x = pink()
+      else if (m === 4) x = sampleHold(dt)
+      else if (m === 5) x = quantum(dt)
+      else x = drone(dt, fs)
+      // DcBlocker, then one low-pass for noise and two for tonal modes.
+      const y = f(f(x - dcX1) + f(f(0.998) * dcY1))
+      dcX1 = x
+      dcY1 = y
+      let z = lp1(y)
+      if (m < 2 || m > 5) z = lp2(z)
+      return softSat(z)
+    }
+
+    c.reset()
+    return c
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-flux.cpp) around the core copy above. `ins` are the IN1 and CV
+  // samples the wasm read, and `buttons` the button per block. Returns the
+  // audio volts and the light per sample, and the mode after each block.
+  function rackReference({ knobs = DEFAULT_KNOBS, mode = MODAL, ins, buttons, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const [freqKnob, rate, char] = knobs.map(f)
+    const core = fluxCore()
+    const trigger = rackSchmitt()
+    let modeParam = mode
+    let [btnHeld, btnPrev, longFired] = [0, false, false]
+    let ledRemaining = 0
+    let light = 0
+    const out = new Float64Array(ins[J_IN1].length)
+    const lights = new Float64Array(out.length)
+    const modes = []
+    for (let s = 0; s < out.length; s++) {
+      core.setMode(modeParam)
+      const level = f(f(freqKnob * 5) + ins[J_CV][s])
+      core.setParams(rackClamp(f(32 * f(2 ** level)), 32, 2000), rate, char)
+      const btn = buttons[Math.floor(s / BLOCK)]
+      let buttonTrig = false
+      if (btn) {
+        btnHeld = f(btnHeld + dt)
+        if (!longFired && btnHeld >= f(0.4)) {
+          buttonTrig = true
+          longFired = true
+        }
+      } else {
+        if (btnPrev && !longFired) modeParam = (modeParam + 1) % 7
+        btnHeld = 0
+        longFired = false
+      }
+      btnPrev = btn
+      if (trigger(ins[J_IN1][s]) || buttonTrig) core.trigger()
+      const audio = core.process(dt)
+      if (core.fired) {
+        core.fired = false
+        if (f(0.05) > ledRemaining) ledRemaining = f(0.05)
+      }
+      out[s] = f(audio * 5)
+      let led = 0
+      if (ledRemaining > 0) {
+        ledRemaining = f(ledRemaining - dt)
+        led = 1
+      }
+      light = smoothLight(light, led, dt)
+      lights[s] = light
+      if (s % BLOCK === BLOCK - 1) modes.push(modeParam)
+    }
+    return { out, lights, modes }
+  }
+
+  it('describes one +/-5 V audio output, a trigger input that starts on the clock, a 1 V/oct input and a mode setting', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    // IN2 is unused, so the JSON leaves it out.
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [CV, 'CV', 'voct'],
+    ])
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off'])
+    expect(desc.controls.map((c) => c.type)).toEqual(['knob', 'knob', 'knob', 'button'])
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices])).toEqual([
+      [MODE, 0, ['Modal', 'Karplus', 'White', 'Pink', 'S&H', 'Quantum', 'Drone']],
+    ])
+    expect(desc.lights.map((l) => l.index)).toEqual([0])
+    expect(defaultMonitor(desc.outputs)).toBe(null)
+  })
+
+  // The wasm's sinf (Modal, Drone), cosf (the Karplus pluck) and powf (the
+  // pitch) can differ from JS Math.sin, Math.cos and 2 ** x in the last bit.
+  // Those differences stay small, near 10 uV at worst, so the test allows
+  // 1 mV, as the other references do. White, Pink and Quantum do not read
+  // the pitch and call no libm function.
+  it('matches a JS copy of the Rack module in every mode within 1 mV, at 48000 and 44100 Hz', async () => {
+    const H = blocksFor(0.45)
+    const cases = [
+      // Every mode at the defaults, with the clock on IN1.
+      ...MODES.map((mode) => ({ mode, trig: ['clock'] })),
+      // Every mode with no trigger, the auto-trigger fast and other knobs.
+      ...MODES.map((mode) => ({ mode, knobs: [0.9, 1, 0.1] })),
+      ...MODES.map((mode) => ({ mode, knobs: [0.1, 0, 1] })),
+      // The four modal tunings: harmonic, piano, marimba and bell.
+      ...[0.1, 0.3, 0.6, 0.9].map((c) => ({ mode: MODAL, knobs: [0.4, 1, c], trig: ['clock'] })),
+      // Karplus at both ends of the pitch range and of Character.
+      { mode: KARPLUS, knobs: [0, 1, 0], trig: ['clock'], bpm: 240 },
+      { mode: KARPLUS, knobs: [1, 1, 1], trig: ['clock'], bpm: 240 },
+      // CV moves the pitch while the voice plays.
+      { mode: KARPLUS, trig: ['clock'], bpm: 300, cv: ['sequence', { notes: '0 7 12 3', octave: -1 }] },
+      { mode: MODAL, trig: ['clock'], cv: ['lfo', { rate: 3, level: 1 }] },
+      { mode: SH, knobs: [0.8, 0.5, 0.3], cv: ['lfo', { rate: 2, level: 2 }] },
+      { mode: DRONE, knobs: [0.3, 1, 0.5], cv: ['lfo', { rate: 0.5, level: 0.5 }] },
+      // Two short presses step Modal to Karplus to White; a hold excites.
+      {
+        mode: MODAL,
+        hold: [
+          [20, 21],
+          [60, 62],
+          [100, 100 + H],
+        ],
+      },
+      // A short press, then a hold that plucks Karplus and keeps the mode.
+      {
+        mode: MODAL,
+        knobs: [0.5, 0, 0.5],
+        hold: [
+          [30, 31],
+          [80, 80 + H],
+        ],
+      },
+      // Drone wraps round to Modal.
+      { mode: DRONE, hold: [[50, 51]], trig: ['clock'] },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const r = await flux({ ...c, sampleRate, seconds: c.hold ? 2 : 1 })
+        const ref = rackReference({ ...c, ins: r.ins, buttons: r.buttons, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBeLessThan(1e-3)
+        expect(span(r.out), label).toBeGreaterThan(0.1)
+        expect(r.modes, label).toEqual(ref.modes)
+        const lightDiff = Math.max(...r.lights.map((l, b) => Math.abs(l - ref.lights[(b + 1) * BLOCK - 1])))
+        expect(lightDiff, label).toBeLessThan(1e-6)
+      }
+    }
+  })
+
+  it('follows the Lorenz copy bit for bit for 5 s in Quantum mode, since that mode calls no libm function', async () => {
+    // The chaos would turn any last-bit difference into a large one, so an
+    // exact match over a long run shows the copy is exact.
+    for (const sampleRate of [48000, 44100]) {
+      for (const knobs of [DEFAULT_KNOBS, [0.5, 1, 1], [0.5, 0, 0]]) {
+        const r = await flux({ mode: QUANTUM, knobs, seconds: 5, sampleRate })
+        const ref = rackReference({ mode: QUANTUM, knobs, ins: r.ins, buttons: r.buttons, sampleRate })
+        expect(worstDiff(r.out, ref.out), `${sampleRate} Hz, ${knobs}`).toBe(0)
+      }
+    }
+  })
+
+  it('gives seven different sounds across the modes', async () => {
+    const outs = []
+    for (const mode of MODES) outs.push((await flux({ mode, knobs: [0.5, 1, 0.5], trig: ['clock'] })).out)
+    for (let a = 0; a < outs.length; a++) {
+      expect(span(outs[a]), `mode ${a}`).toBeGreaterThan(0.5)
+      for (let b = a + 1; b < outs.length; b++) {
+        expect(worstDiff(outs[a], outs[b]), `modes ${a} and ${b}`).toBeGreaterThan(0.5)
+      }
+    }
+  })
+
+  it('sets the pitch with FREQ, 32 Hz at 0 and one octave for each 0.2, in Drone and harmonic Modal', async () => {
+    // Knob 0.4 is 128 Hz and 0.6 is 256 Hz. 256 Hz is the second harmonic of
+    // 128 Hz, but 128 Hz is not in a 256 Hz voice. Both modes have partials
+    // at whole multiples of the pitch (Modal with CHARACTER below 0.25). The
+    // Karplus loop filters shift its pitch a little below the nominal one, so
+    // the reference test covers Karplus pitch instead.
+    for (const [mode, char] of [
+      [DRONE, 0.5],
+      [MODAL, 0.1],
+    ]) {
+      const low = (await flux({ mode, knobs: [0.4, 1, char], seconds: 1 })).out.subarray(SR / 2)
+      const high = (await flux({ mode, knobs: [0.6, 1, char], seconds: 1 })).out.subarray(SR / 2)
+      expect(powerAt(low, 128, SR), `mode ${mode}`).toBeGreaterThan(100 * powerAt(high, 128, SR))
+      expect(powerAt(high, 256, SR), `mode ${mode}`).toBeGreaterThan(100 * powerAt(high, 128, SR))
+    }
+  })
+
+  it('adds the CV to FREQ at 1 V/oct, sample for sample', async () => {
+    for (const mode of [MODAL, KARPLUS, SH, DRONE]) {
+      // Knob 0.2 plus 1 V is the same level as knob 0.4: 2 "volts", 128 Hz.
+      const byCv = (await flux({ mode, knobs: [0.2, 1, 0.5], cv: ['voltage', { volts: 1 }], trig: ['clock'] })).out
+      const byKnob = (await flux({ mode, knobs: [0.4, 1, 0.5], trig: ['clock'] })).out
+      expect(worstDiff(byCv, byKnob), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('limits the pitch to 32..2000 Hz, so CV beyond either end changes nothing', async () => {
+    for (const mode of [KARPLUS, DRONE]) {
+      const top = (await flux({ mode, knobs: [1, 1, 0.5], cv: ['voltage', { volts: 1 }] })).out
+      const over = (await flux({ mode, knobs: [1, 1, 0.5], cv: ['voltage', { volts: 10 }] })).out
+      expect(worstDiff(top, over), `mode ${mode}`).toBe(0)
+      const bottom = (await flux({ mode, knobs: [0, 1, 0.5] })).out
+      const under = (await flux({ mode, knobs: [0, 1, 0.5], cv: ['voltage', { volts: -5 }] })).out
+      expect(worstDiff(bottom, under), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('fires Modal and Karplus on their own, faster as RATE goes up, and blinks the LED each time', async () => {
+    // Intervals: Modal 3 s at RATE 0 and 0.3 s at RATE 1; Karplus 3.5 s and
+    // 0.3 s. No trigger on IN1.
+    for (const mode of [MODAL, KARPLUS]) {
+      const fast = await flux({ mode, knobs: [0.5, 1, 0.5], seconds: 3.1 })
+      const slow = await flux({ mode, knobs: [0.5, 0, 0.5], seconds: 3.1 })
+      expect(blinks(fast.lights), `mode ${mode}`).toBe(10)
+      expect(blinks(slow.lights), `mode ${mode}`).toBe(mode === MODAL ? 1 : 0)
+    }
+    // Drone's timer changes the harmonic balance but does not blink.
+    expect(blinks((await flux({ mode: DRONE, knobs: [0.5, 1, 0.5], seconds: 3 })).lights)).toBe(0)
+  })
+
+  it('runs the Lorenz chaos faster as RATE goes up in Quantum mode', async () => {
+    const fast = (await flux({ mode: QUANTUM, knobs: [0.5, 1, 0], seconds: 2 })).out
+    const slow = (await flux({ mode: QUANTUM, knobs: [0.5, 0, 0], seconds: 2 })).out
+    expect(travel(fast)).toBeGreaterThan(5 * travel(slow))
+  })
+
+  it('changes the sound with CHARACTER in each mode but Drone, which ignores it', async () => {
+    for (const mode of MODES) {
+      const a = (await flux({ mode, knobs: [0.5, 1, 0], trig: ['clock'] })).out
+      const b = (await flux({ mode, knobs: [0.5, 1, 1], trig: ['clock'] })).out
+      if (mode === DRONE) expect(worstDiff(a, b)).toBe(0)
+      else expect(worstDiff(a, b), `mode ${mode}`).toBeGreaterThan(0.1)
+    }
+    // White gets louder: its level goes from 0.4 to 0.95, the same noise
+    // each time. The soft saturator squeezes the loud end a little, so the
+    // RMS ratio lands a little under 0.95 / 0.4. S&H gets smoother.
+    const rms = (xs) => Math.sqrt(energy(xs) / xs.length)
+    const white = async (c) => rms((await flux({ mode: WHITE, knobs: [0.5, 0.5, c] })).out)
+    const louder = (await white(1)) / (await white(0))
+    expect(louder).toBeGreaterThan(2)
+    expect(louder).toBeLessThan(0.95 / 0.4)
+    // S&H at CHARACTER 0 jumps to each new value at once; at 1 it slews
+    // there. Measure the largest change from one sample to the next.
+    const steepest = async (c) => {
+      const out = (await flux({ mode: SH, knobs: [1, 0.5, c] })).out
+      return Math.max(...out.subarray(1).map((v, i) => Math.abs(v - out[i])))
+    }
+    expect(await steepest(0)).toBeGreaterThan(10 * (await steepest(1)))
+  })
+
+  it('makes Pink darker than White', async () => {
+    // The share of the energy that passes a one-pole low-pass near 200 Hz.
+    const lowShare = async (mode) => {
+      const out = (await flux({ mode, seconds: 2 })).out
+      let y = 0
+      const low = out.map((v) => (y += (v - y) * 0.026))
+      return energy(low) / energy(out)
+    }
+    expect(await lowShare(PINK)).toBeGreaterThan(3 * (await lowShare(WHITE)))
+  })
+
+  it('steps the mode on each short press, wrapping after Drone, and reads it back as the setting', async () => {
+    const hold = Array.from({ length: 7 }, (_, i) => [10 + 10 * i, 11 + 10 * i])
+    const { modes } = await flux({ hold, seconds: 0.5 })
+    // The press is down for block 10; its release steps the mode in block 11.
+    expect(modes[10]).toBe(MODAL)
+    for (let i = 0; i < 7; i++) expect(modes[11 + 10 * i], `press ${i}`).toBe((i + 1) % 7)
+  })
+
+  it('excites or plucks on a 0.4 s hold and keeps the mode', async () => {
+    const H = blocksFor(0.45)
+    for (const mode of [MODAL, KARPLUS, WHITE]) {
+      // RATE 0: no auto-trigger inside 2 s, only the start-up excite.
+      const held = await flux({ mode, knobs: [0.5, 0, 0.5], hold: [[50, 50 + H]], seconds: 2 })
+      expect(
+        held.modes.every((m) => m === mode),
+        `mode ${mode}`,
+      ).toBe(true)
+      // The LED blinks once, 0.4 s into the hold.
+      const at = Math.ceil((0.4 * SR) / BLOCK)
+      expect(blinks(held.lights.slice(40)), `mode ${mode}`).toBe(1)
+      expect(held.lights[50 + at], `mode ${mode}`).toBeGreaterThan(0.5)
+      expect(held.lights[50 + at - 2], `mode ${mode}`).toBeLessThan(0.5)
+      if (mode !== WHITE) {
+        // The excite or pluck sounds: louder after the hold than before it.
+        const plain = (await flux({ mode, knobs: [0.5, 0, 0.5], seconds: 2 })).out
+        const after = (o) => energy(o.subarray((50 + at) * BLOCK, (50 + at) * BLOCK + SR / 4))
+        expect(after(held.out), `mode ${mode}`).toBeGreaterThan(10 * after(plain) + 1)
+      }
+    }
+  })
+
+  it('sets the mode from the setting, and clamps it to 0..6', async () => {
+    const { engine } = await load(desc)
+    for (const [v, want] of [
+      [3, 3],
+      [6, 6],
+      [9, 6],
+      [-1, 0],
+    ]) {
+      engine.setSetting(MODE, v)
+      engine.process()
+      expect(engine.settings()[MODE], `setting ${v}`).toBe(want)
+    }
+    // A setting sent mid-run plays the same as a module that started there.
+    engine.wm.wm_reset()
+    engine.setSetting(MODE, PINK)
+    const set = render(engine, 0.5)
+    const fresh = (await flux({ mode: PINK, seconds: 0.5 })).out
+    expect(worstDiff(set, fresh)).toBe(0)
+  })
+
+  it('excites on 1 V at IN1, not 0.9 V, and needs the input to fall to 0.1 V first, in every mode', async () => {
+    for (const mode of [WHITE, MODAL]) {
+      // RATE 0 keeps the timers quiet for the 2.4 s of this test.
+      const { engine } = await flux({ mode, knobs: [0.5, 0, 0.5], trig: ['voltage', { volts: 0 }], seconds: 0.1 })
+      const blinksAt = (volts) => {
+        engine.setSource(IN1, 'voltage', { volts })
+        const lights = []
+        for (let b = 0; b < blocksFor(0.4); b++) {
+          engine.process()
+          lights.push(engine.lights()[0])
+        }
+        return blinks(lights)
+      }
+      expect(blinksAt(0.9), `mode ${mode}`).toBe(0)
+      expect(blinksAt(1), `mode ${mode}`).toBe(1)
+      expect(blinksAt(0.5), `mode ${mode}`).toBe(0)
+      expect(blinksAt(1), `mode ${mode}`).toBe(0)
+      expect(blinksAt(0.1), `mode ${mode}`).toBe(0)
+      expect(blinksAt(1), `mode ${mode}`).toBe(1)
+    }
+  })
+
+  it('blinks the LED for 50 ms on each clock trigger, and stays dark in the noise modes with IN1 off', async () => {
+    const { lights } = await flux({ mode: WHITE, trig: ['clock'], seconds: 2.1 })
+    // 120 BPM: a clock pulse every 0.5 s, from 0. The pulse at 0 does not
+    // fire: like Rack's, the trigger starts uninitialized, and its first
+    // input only sets its state. So the LED blinks at 0.5, 1, 1.5 and 2 s.
+    expect(blinks(lights)).toBe(4)
+    // A 50 ms pulse (18.75 blocks) holds the light at 1 for 18 or 19 blocks.
+    const first = lights.indexOf(1)
+    expect(first).toBe(Math.floor((0.5 * SR) / BLOCK))
+    const on = lights.slice(first).findIndex((l) => l !== 1)
+    expect(on).toBeGreaterThanOrEqual(18)
+    expect(on).toBeLessThanOrEqual(19)
+    for (const mode of [WHITE, PINK, SH, QUANTUM, DRONE]) {
+      expect(
+        (await flux({ mode, seconds: 1 })).lights.every((l) => l === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+    }
+  })
+
+  it('goes back to Modal and plays as a fresh module after wm_reset', async () => {
+    const { engine } = await flux({ mode: KARPLUS, knobs: [0.3, 0.7, 0.2], trig: ['clock'], seconds: 0.7 })
+    engine.setControl(BUTTON, 1)
+    engine.process()
+    engine.setControl(BUTTON, 0)
+    engine.setSource(IN1, 'off')
+    engine.wm.wm_reset()
+    expect(engine.settings()[MODE]).toBe(MODAL)
+    expect(engine.lights()[0]).toBe(0)
+    const after = render(engine, 1)
+    const fresh = (await flux({ knobs: [0.3, 0.7, 0.2], seconds: 1 })).out
+    expect(worstDiff(after, fresh)).toBe(0)
+  })
+
+  it('plays the default sound after a NaN on each knob, in every mode', async () => {
+    // Rack never holds a NaN param, so the glue puts the knob back to its
+    // default. Without that, a NaN pitch would stay in the Karplus delay and
+    // the resonator phases for good.
+    for (const mode of MODES) {
+      const base = (await flux({ mode, trig: ['clock'], seconds: 0.6 })).out
+      for (const k of [FREQ, RATE, CHAR]) {
+        const knobs = [...DEFAULT_KNOBS]
+        knobs[k] = NaN
+        const out = (await flux({ mode, knobs, trig: ['clock'], seconds: 0.6 })).out
+        expect(worstDiff(out, base), `mode ${mode}, knob ${k}`).toBe(0)
+      }
+    }
+  })
+
+  it('reads a NaN on CV as 2000 Hz, as Rack clamp() does, and recovers', async () => {
+    for (const mode of [MODAL, KARPLUS, DRONE]) {
+      const top = (await flux({ mode, knobs: [1, 1, 0.5], cv: ['voltage', { volts: 10 }], seconds: 0.5 })).out
+      const r = await flux({ mode, knobs: [1, 1, 0.5], cv: ['voltage', { volts: NaN }], seconds: 0.5 })
+      expect(worstDiff(r.out, top), `mode ${mode}`).toBe(0)
+      r.engine.setSource(CV, 'voltage', { volts: -2 })
+      const after = render(r.engine, 1)
+      expect(after.every(Number.isFinite), `mode ${mode}`).toBe(true)
+      expect(span(after), `mode ${mode}`).toBeGreaterThan(0.1)
+    }
+  })
+
+  // The core's soft saturator can round to 1 plus one float step, so the
+  // output can reach 5 V plus about 0.5 uV, in Rack too. The test allows
+  // 1 uV over the range for that.
+  it('stays inside +/-5 V with no NaN in every mode at every knob and CV extreme', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      for (const mode of MODES) {
+        for (const freq of [0, 1]) {
+          for (const rate of [0, 1]) {
+            for (const char of [0, 1]) {
+              for (const volts of [-5, 10]) {
+                const c = { mode, knobs: [freq, rate, char], cv: ['voltage', { volts }] }
+                const { out } = await flux({ ...c, trig: ['clock'], bpm: 480, seconds: 0.5, sampleRate })
+                expect(
+                  out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5 + 1e-6),
+                  JSON.stringify({ sampleRate, ...c }),
+                ).toBe(true)
+              }
+            }
+          }
+        }
+      }
+    }
+  })
+})

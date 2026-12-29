@@ -1,0 +1,45 @@
+{
+  "slug": "mod2-byte",
+  "name": "Byte",
+  "description": "Bytebeat emitter: sixteen tiny integer formulas over a running counter make 8-bit music.",
+  "panel": { "svg": "mod2-byte.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    { "index": 0, "name": "Pitch scaling", "type": "knob", "x": 10.03, "y": 21.7, "min": 0, "max": 1, "default": 0.5 },
+    { "index": 1, "name": "Level", "type": "knob", "x": 10.04, "y": 40.06, "min": 0, "max": 1, "default": 0.5 },
+    {
+      "index": 2,
+      "name": "Bytebeat formula",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0
+    },
+    { "index": 3, "name": "Tap to cycle base rate, hold to restart", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Base rate",
+      "default": 2,
+      "choices": ["8000 Hz", "11025 Hz", "16384 Hz (GRAINS)", "22050 Hz"]
+    }
+  ],
+  "lights": [{ "index": 0, "name": "Output level", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    { "index": 0, "name": "Reset", "short": "IN1", "kind": "trigger", "x": 5.31, "y": 99.32 },
+    { "index": 1, "name": "Auxiliary variable x (0..10V)", "short": "IN2", "kind": "cv", "x": 14.71, "y": 99.3 },
+    { "index": 2, "name": "Formula select CV", "short": "CV", "kind": "cv", "x": 14.71, "y": 112.28 }
+  ],
+  "outputs": [
+    { "index": 0, "name": "Audio", "short": "OUT", "kind": "audio", "range": [-5, 5], "x": 5.31, "y": 112.28 }
+  ],
+  "credit": {
+    "text": "Byte by Sean Luke, from the GRAINS project",
+    "url": "https://github.com/eclab/grains",
+    "license": "Apache License 2.0",
+    "licenseUrl": "https://www.apache.org/licenses/LICENSE-2.0"
+  },
+  "glueLicense": "MIT"
+}
