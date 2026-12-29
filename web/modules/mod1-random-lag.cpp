@@ -19,8 +19,8 @@
 		control 3  GRAV_CONTROL     -> Gravity mode, a latch (0 is the random
 		                               walk, 1 pulls the walk back to 0), as in
 		                               the Rack module
-		input 0    F1_INPUT         -> Lag-amount CV, 0..10 V: 0 V lets F2
-		                               drift from F4, 10 V makes it follow
+		input 0    F1_INPUT         -> Lag-amount CV, 0..5 V: 0 V lets F2
+		                               drift from F4, 5 V makes it follow
 		                               closely
 		input 1    F3_INPUT         -> Chaos depth CV, 0..5 V adds to Chaos
 		output 0   F2_OUTPUT        -> Lagged walk, 0..10 V
@@ -122,9 +122,9 @@ void wm_process(int n) {
 
 	float walk01 = 0.f;
 	for (int s = 0; s < n; s++) {
-		// F1 lag-amount CV: 0..10 V -> the core's lagCV 0..1. wm::clamp turns
+		// F1 lag-amount CV: 0..5 V -> the core's lagCV 0..1. wm::clamp turns
 		// a NaN into the top of the range, as Rack's clamp() does.
-		const float lagCV = wm::clamp(inputs[F1_INPUT][s] / 10.f, 0.f, 1.f);
+		const float lagCV = wm::clamp(inputs[F1_INPUT][s] / 5.f, 0.f, 1.f);
 
 		// F3 chaos CV: 0..5 V -> 0..1, added to the Chaos knob in the core.
 		const float cv3 = wm::clamp(inputs[F3_INPUT][s] / 5.f, 0.f, 1.f);

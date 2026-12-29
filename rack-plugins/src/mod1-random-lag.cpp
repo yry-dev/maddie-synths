@@ -16,8 +16,10 @@
 		POT2 BIAS  — shifts both outputs up or down
 		POT3 CHAOS — step size / depth
 		BUTTON     — latch: gravity mode pulls the walk back toward 0
-		F1 in      — lag-amount CV: how tightly F2 follows F4 (0V = independent)
-		F3 in      — chaos depth CV (additive to CHAOS knob)
+		F1 in      — lag-amount CV, 0..5V: how tightly F2 follows F4
+		             (0V = independent, 5V = tight following, as on the
+		             MOD1 ADC, which is full scale at 5V)
+		F3 in      — chaos depth CV, 0..5V (additive to CHAOS knob)
 		F2 out     — lagged walk (0..10V)
 		F4 out     — main walk (0..10V)
 		LED        — brightness tracks the main walk value
@@ -40,7 +42,7 @@ struct RandomLag : Module {
 		PARAMS_LEN
 	};
 	enum InputId {
-		F1_INPUT,   // lag-amount CV (0V = F2 independent of F4)
+		F1_INPUT,   // lag-amount CV (0V = F2 independent of F4, 5V = tight)
 		F3_INPUT,   // chaos depth CV (additive)
 		INPUTS_LEN
 	};
@@ -80,8 +82,9 @@ struct RandomLag : Module {
 		core.gravityMode = params[GRAV_PARAM].getValue() > 0.5f;
 
 		// F1 lag-amount CV (firmware: A3 analog in). 0V = F2 independent of F4,
-		// higher = tighter following. Maps 0..10V -> core lagCV 0..1.
-		const float lagCV = clamp(inputs[F1_INPUT].getVoltage() / 10.f, 0.f, 1.f);
+		// higher = tighter following. Maps 0..5V -> core lagCV 0..1: the
+		// firmware divides the reading of the 5V ADC by 1023.
+		const float lagCV = clamp(inputs[F1_INPUT].getVoltage() / 5.f, 0.f, 1.f);
 
 		// F3 chaos CV: 0..5V normalised to 0..1, additive to CHAOS knob.
 		const float cv3 = clamp(inputs[F3_INPUT].getVoltage() / 5.f, 0.f, 1.f);
