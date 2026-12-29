@@ -8286,3 +8286,313 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-tardy'))('mod1-tardy behavio
     expect((output - input) / SR).toBeLessThan(1 / 1000)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-square-vco'))('mod2-square-vco behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-square-vco')
+  const [TUNE, OCTAVE, VIB, CHIP] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  // An Octave knob value inside each of the six steps (1, 2, 4, 8, 16, 32x).
+  const OCTAVE_STEPS = [0, 0.2, 0.4, 0.6, 0.8, 1]
+  const VIB_DEFAULT = desc.controls[VIB].default
+
+  // Set the knobs and the sources, run one block, press the chiptune button
+  // `chip` times, then run `seconds`. Each press takes two blocks: one with
+  // the button down and one with it up, because the web module reads the
+  // button once per block and counts only a change from up to down. The
+  // first block lets the button trigger see the button up: like Rack's, it
+  // starts uninitialized. The returned jacks include all these blocks; `ins`
+  // holds IN1, IN2 and CV as the sources filled them.
+  async function sq({
+    tune = 0,
+    octave = 0,
+    vib = VIB_DEFAULT,
+    chip = 0,
+    in1 = null,
+    in2 = null,
+    cv = null,
+    seconds = 1,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TUNE, tune)
+    engine.setControl(OCTAVE, octave)
+    engine.setControl(VIB, vib)
+    if (in1) engine.setSource(IN1, in1[0], in1[1])
+    if (in2) engine.setSource(IN2, in2[0], in2[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const out = []
+    const ins = [[], [], []]
+    const step = () => {
+      out.push(...engine.process()[0].buf)
+      engine.inputs.forEach(({ buf }, j) => ins[j].push(...buf))
+    }
+    step()
+    for (let i = 0; i < chip; i++) {
+      engine.setControl(CHIP, 1)
+      engine.setControl(CHIP, 0)
+      step()
+      step()
+    }
+    const run = renderJacks(engine, seconds)
+    return {
+      engine,
+      out: Float32Array.from([...out, ...run.outs[0]]),
+      ins: ins.map((xs, j) => Float32Array.from([...xs, ...run.ins[j]])),
+    }
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-square-vco.cpp) with the core's knob mappings and
+  // SquareVcoCore::process (SquareVcoCore.h), in 32-bit floats. It returns
+  // the audio volts per sample. Press number i of the chiptune button lands
+  // at the start of block 2i - 1, as in sq() above.
+  function rackReference({ tune, octave, vib, chip, ins, sampleRate }) {
+    const dt = f(1 / sampleRate)
+    const edges = [102, 308, 514, 720, 926].map((a) => f(a / 1023))
+    const octaveIdx = (v) => {
+      const z = edges.findIndex((edge) => v < edge)
+      return z === -1 ? 5 : z
+    }
+    const freqFactor = f(1 + f(tune))
+    const out = new Float64Array(ins[0].length)
+    let [oscPhase, lfoPhase, chipPhase] = [0, 0, 0]
+    for (let s = 0; s < out.length; s++) {
+      const chiptuneOn = Math.min(chip, Math.floor((Math.floor(s / BLOCK) + 1) / 2)) % 2 === 1
+      const idx = octaveIdx(rackClamp(f(f(octave) + f(ins[IN1][s] / 10)), 0, 1))
+      const vibDepth = f(rackClamp(f(f(vib) + f(ins[IN2][s] / 10)), 0, 1) * f(0.05))
+      const cvMult = f(2 ** ins[CV][s])
+      // SquareVcoCore::process().
+      lfoPhase = f(lfoPhase + f(10 * dt))
+      if (lfoPhase >= 1) lfoPhase = f(lfoPhase - 1)
+      const vibratoMod = f(1 + f(f(Math.sin(f(lfoPhase * TWO_PI))) * vibDepth))
+      let freq = f(f(f(f(40 * freqFactor) * 2 ** idx) * cvMult) * vibratoMod)
+      if (chiptuneOn) {
+        chipPhase = f(chipPhase + f(20 * dt))
+        if (chipPhase >= 1) chipPhase = f(chipPhase - 1)
+        if (chipPhase >= 0.5) freq = f(freq * 2)
+      }
+      freq = scClamp(freq, 1, 20000)
+      oscPhase = f(oscPhase + f(freq * dt))
+      if (oscPhase >= 1) oscPhase = f(oscPhase - 1)
+      out[s] = oscPhase < 0.5 ? 5 : -5
+    }
+    return out
+  }
+
+  // Pitch in Hz: rising edges per second over the whole render, which runs
+  // one block longer than `seconds`.
+  async function hz(opts) {
+    const sampleRate = opts.sampleRate ?? SR
+    const { out } = await sq({ ...opts, seconds: 1 })
+    return risingZeroCrossings(out) / (out.length / sampleRate)
+  }
+
+  // Rising edges of a signal in the first and the second half of each
+  // vibrato LFO cycle (10 Hz, from phase 0 at the first sample). It counts
+  // only whole LFO cycles.
+  function edgesByLfoHalf(out, sampleRate) {
+    const halves = [0, 0]
+    const cycle = sampleRate / 10
+    const end = Math.floor(out.length / cycle) * cycle
+    for (let i = 1; i < end; i++) {
+      if (out[i - 1] < 0 && out[i] >= 0) halves[Math.floor((i * 20) / sampleRate) % 2]++
+    }
+    return halves
+  }
+
+  it('describes one +/-5 V audio output, two CV inputs and a 1 V/oct input', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'cv'],
+      [IN2, 'IN2', 'cv'],
+      [CV, 'CV', 'voct'],
+    ])
+    expect(desc.controls[CHIP].type).toBe('button')
+    expect(desc.settings).toEqual([])
+    expect(desc.credit.license).toBe('CC0 1.0 Universal')
+    // An audio output plays directly, so the monitor starts off.
+    expect(defaultMonitor(desc.outputs)).toBe(null)
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      ...OCTAVE_STEPS.map((octave, i) => ({ tune: i / 5, octave, vib: i / 5, chip: i % 3 })),
+      // Sources on each CV jack.
+      { tune: 0.3, octave: 0.3, vib: 0.4, chip: 0, cv: ['sequence', { notes: '0 7 12 3', octave: 1 }] },
+      { tune: 0.7, octave: 0.5, vib: 0.2, chip: 1, cv: ['lfo', { rate: 3, level: 0.5 }] },
+      { tune: 0.1, octave: 0.2, vib: 0.4, chip: 0, in1: ['lfo', { rate: 2, level: 5 }] },
+      { tune: 0.5, octave: 0.6, vib: 0, chip: 1, in2: ['lfo', { rate: 4, level: 5 }] },
+      { tune: 0.9, octave: 1, vib: 1, chip: 0, in1: ['voltage', { volts: -5 }], in2: ['voltage', { volts: -5 }] },
+      // Two presses turn the chiptune mode back off.
+      { tune: 0.2, octave: 0.4, vib: 0.6, chip: 2 },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const { out, ins } = await sq({ ...c, sampleRate, seconds: 0.5 })
+        const ref = rackReference({ chip: 0, ...c, ins, sampleRate })
+        expect(worstDiff(out, ref), `${sampleRate} Hz, ${JSON.stringify(c)}`).toBe(0)
+        expect(span(out)).toBe(10)
+      }
+    }
+  })
+
+  it('plays a 40 Hz square at the defaults, from 40 to 80 Hz across Tune', async () => {
+    const { out } = await sq()
+    expect(out.every((v) => v === 5 || v === -5)).toBe(true)
+    expect(Math.abs((await hz({})) - 40)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, tune: 0.5 })) - 60)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, tune: 1 })) - 80)).toBeLessThanOrEqual(1)
+  })
+
+  it('steps the pitch 1, 2, 4, 8, 16 and 32 times across Octave', async () => {
+    for (const [k, octave] of OCTAVE_STEPS.entries()) {
+      expect(Math.abs((await hz({ vib: 0, octave })) - 40 * 2 ** k), `octave ${octave}`).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it('adds IN1 to the Octave knob, 10 V for the full turn', async () => {
+    // Knob 0.4 and knob 0 with 4 V on IN1 give the same samples.
+    const knob = (await sq({ octave: 0.4, seconds: 0.25 })).out
+    const cv = (await sq({ octave: 0, in1: ['voltage', { volts: 4 }], seconds: 0.25 })).out
+    expect(worstDiff(knob, cv)).toBe(0)
+    expect(Math.abs((await hz({ vib: 0, octave: 0, in1: ['voltage', { volts: 4 }] })) - 160)).toBeLessThanOrEqual(1)
+    // A negative CV lowers the step, and the sum stops at the knob ends.
+    expect(Math.abs((await hz({ vib: 0, octave: 1, in1: ['voltage', { volts: -5 }] })) - 160)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, octave: 0.2, in1: ['voltage', { volts: -5 }] })) - 40)).toBeLessThanOrEqual(1)
+    expect(Math.abs((await hz({ vib: 0, octave: 0.8, in1: ['voltage', { volts: 10 }] })) - 1280)).toBeLessThanOrEqual(1)
+  })
+
+  it('bends the pitch at 10 Hz by the Vibrato depth, and holds it still at 0', async () => {
+    // Near 1750 Hz, the first half of each LFO cycle runs fast and the second
+    // half runs slow, by 2/pi of the depth on average. The pitch is not a
+    // whole multiple of 10 Hz, so no edge falls on each cycle's start.
+    const halves = async (opts) => edgesByLfoHalf((await sq({ tune: 0.37, octave: 1, ...opts })).out, SR)
+    const ratio = (depth) => (1 + (2 / Math.PI) * depth) / (1 - (2 / Math.PI) * depth)
+    const [up0, down0] = await halves({ vib: 0 })
+    expect(Math.abs(up0 - down0)).toBeLessThanOrEqual(2)
+    const [up, down] = await halves({ vib: 1 })
+    expect(Math.abs(up / down - ratio(0.05))).toBeLessThan(0.005)
+    const [upDefault, downDefault] = await halves({})
+    expect(Math.abs(upDefault / downDefault - ratio(0.02))).toBeLessThan(0.005)
+  })
+
+  it('adds IN2 to the Vibrato depth knob, 10 V for the full turn', async () => {
+    const knob = (await sq({ octave: 1, vib: 1, seconds: 0.25 })).out
+    const cv = (await sq({ octave: 1, vib: 0, in2: ['voltage', { volts: 10 }], seconds: 0.25 })).out
+    expect(worstDiff(knob, cv)).toBe(0)
+    // -5 V from the default 0.4 reaches 0: no vibrato.
+    const still = (await sq({ octave: 1, vib: 0, seconds: 0.25 })).out
+    const cut = (await sq({ octave: 1, in2: ['voltage', { volts: -5 }], seconds: 0.25 })).out
+    expect(worstDiff(still, cut)).toBe(0)
+  })
+
+  it('doubles the pitch for +1 V on CV, and plays the same pitch at 44100 Hz as at 48000 Hz', async () => {
+    const f0 = await hz({ vib: 0, octave: 0.4, cv: ['voltage', { volts: 0 }] })
+    const f1 = await hz({ vib: 0, octave: 0.4, cv: ['voltage', { volts: 1 }] })
+    expect(Math.abs(f0 - 160)).toBeLessThanOrEqual(1)
+    expect(Math.abs(f1 - 320)).toBeLessThanOrEqual(1)
+    const at44 = await hz({ octave: 0.4, sampleRate: 44100 })
+    expect(Math.abs(at44 - (await hz({ octave: 0.4 })))).toBeLessThanOrEqual(1)
+  })
+
+  it('turns the chiptune mode on and off with the button, and shows it on the LED', async () => {
+    const { engine } = await sq({ vib: 0, octave: 0.4, seconds: 0.01 })
+    const pitch = () => risingZeroCrossings(render(engine, 1))
+    expect(engine.lights()[0]).toBe(0)
+    expect(Math.abs(pitch() - 160)).toBeLessThanOrEqual(1)
+    for (const [light, edges] of [
+      [1, 240],
+      [0, 160],
+    ]) {
+      engine.setControl(CHIP, 1)
+      engine.setControl(CHIP, 0)
+      engine.process()
+      expect(engine.lights()[0]).toBe(light)
+      // On, the pitch spends half of each 20 Hz cycle an octave up: 1.5 times
+      // as many edges in all.
+      expect(Math.abs(pitch() - edges), `light ${light}`).toBeLessThanOrEqual(2)
+    }
+  })
+
+  it('jumps an octave up in the second half of each 20 Hz chiptune cycle', async () => {
+    const { out } = await sq({ vib: 0, octave: 0.4, chip: 1, seconds: 1 })
+    // The chiptune phase starts at the press, at the start of block 1.
+    const halves = [0, 0]
+    for (let i = BLOCK + 1; i < out.length; i++) {
+      if (out[i - 1] < 0 && out[i] >= 0) halves[Math.floor(((i - BLOCK) * 40) / SR) % 2]++
+    }
+    expect(halves[1] / halves[0]).toBeCloseTo(2, 1)
+  })
+
+  it('turns the chiptune mode off and starts over on reset', async () => {
+    const opts = { tune: 0.3, octave: 0.6, vib: 0.8, seconds: 0.25 }
+    const fresh = (await sq(opts)).out
+    const { engine } = await sq({ ...opts, chip: 1 })
+    expect(engine.lights()[0]).toBe(1)
+    engine.wm.wm_reset()
+    expect(engine.lights()[0]).toBe(0)
+    // The button trigger is uninitialized again, so the first block after
+    // reset matches the first block of a new engine.
+    const after = render(engine, 0.25 + BLOCK / SR)
+    expect(worstDiff(after.subarray(0, fresh.length), fresh)).toBe(0)
+    // The button still works after reset.
+    engine.setControl(CHIP, 1)
+    engine.setControl(CHIP, 0)
+    engine.process()
+    expect(engine.lights()[0]).toBe(1)
+  })
+
+  it('stays at +/-5 V with no NaN at both ends of the pitch range', async () => {
+    for (const sampleRate of [44100, 48000]) {
+      for (const [octave, volts, chip] of [
+        [1, 10, 1],
+        [0, -5, 0],
+      ]) {
+        // At the low end the pitch is 1.25 Hz, so run long enough for both
+        // halves of a cycle.
+        const { out } = await sq({ tune: octave, octave, chip, cv: ['voltage', { volts }], sampleRate, seconds: 1 })
+        expect(
+          out.every((v) => v === 5 || v === -5),
+          JSON.stringify({ sampleRate, octave, volts }),
+        ).toBe(true)
+        expect(span(out)).toBe(10)
+      }
+    }
+  })
+
+  // Rack never holds a NaN param, so the glue puts a knob that gets a NaN
+  // back to its default.
+  it('plays the default sound after a NaN on each knob', async () => {
+    const run = async (index) => {
+      const { engine } = await load(desc)
+      if (index !== null) {
+        engine.setControl(index, 0.7)
+        engine.setControl(index, NaN)
+      }
+      return render(engine, 0.5)
+    }
+    const base = await run(null)
+    expect(span(base)).toBe(10)
+    for (const c of desc.controls.filter((x) => x.type === 'knob')) {
+      expect(worstDiff(await run(c.index), base), c.name).toBe(0)
+    }
+  })
+
+  it('reads a NaN on CV as 0 V, and plays on when CV is normal again', async () => {
+    const zero = (await sq({ octave: 0.4, cv: ['voltage', { volts: 0 }], seconds: 0.25 })).out
+    const { engine, out } = await sq({ octave: 0.4, cv: ['voltage', { volts: NaN }], seconds: 0.25 })
+    expect(worstDiff(out, zero)).toBe(0)
+    engine.setSource(CV, 'voltage', { volts: 1 })
+    const after = render(engine, 1)
+    expect(after.every((v) => v === 5 || v === -5)).toBe(true)
+    expect(Math.abs(risingZeroCrossings(after) - 320)).toBeLessThanOrEqual(2)
+  })
+
+  it('reads a NaN on IN1 or IN2 as the top of the knob range, as Rack clamp() does', async () => {
+    const top = (await sq({ octave: 1, vib: 1, seconds: 0.25 })).out
+    const nan = (
+      await sq({ octave: 0, vib: 0, in1: ['voltage', { volts: NaN }], in2: ['voltage', { volts: NaN }], seconds: 0.25 })
+    ).out
+    expect(worstDiff(nan, top)).toBe(0)
+  })
+})
