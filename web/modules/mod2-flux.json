@@ -1,0 +1,72 @@
+{
+  "slug": "mod2-flux",
+  "name": "Flux",
+  "description": "Seven-mode voice, from tuned resonance through noise to chaos: Modal and Karplus ring and pluck, White, Pink and S&H are noise, Quantum follows a Lorenz attractor, and Drone is a slow harmonic texture. The bench clock on IN1 excites Modal and plucks Karplus, which also fire on their own at the Rate knob. Tap the button, or use the Mode setting, to step the mode; hold it to excite or pluck.",
+  "panel": { "svg": "mod2-flux.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Frequency (32 Hz up 5 octaves)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Rate / chaos rate",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Character / brightness / slew",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    { "index": 3, "name": "Tap to step the mode, hold to excite or pluck", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Mode",
+      "default": 0,
+      "choices": ["Modal", "Karplus", "White", "Pink", "S&H", "Quantum", "Drone"]
+    }
+  ],
+  "lights": [
+    { "index": 0, "name": "Trigger (blinks on each excite or pluck)", "x": 5.34, "y": 87.92, "color": "#4cff4c" }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Trigger (excite or pluck)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    { "index": 2, "name": "1V/Oct pitch", "short": "CV", "kind": "voct", "x": 14.71, "y": 112.28 }
+  ],
+  "outputs": [
+    { "index": 0, "name": "Audio", "short": "OUT", "kind": "audio", "range": [-5, 5], "x": 5.31, "y": 112.28 }
+  ],
+  "credit": {
+    "text": "Flux by HAGIWO (the link goes to the author's blog)",
+    "url": "https://note.com/solder_state",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}
