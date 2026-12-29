@@ -10322,3 +10322,686 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-byte'))('mod2-byte behavior'
     }
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-acid303'))('mod2-acid303 behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-acid303')
+  const [TURING, DECAY, TRANSPOSE, BUTTON] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [SCALE, WAVE] = [0, 1]
+  const KNOBS = [TURING, DECAY, TRANSPOSE]
+
+  // C's roundf: halves round away from zero (Math.round rounds them up).
+  const roundf = (x) => Math.sign(x) * Math.round(Math.abs(x))
+
+  // A knob value as the wasm holds it: the page scales it to 0..1
+  // (normalizeControl in bench.js), and the wasm stores that as a float.
+  function param(i, value) {
+    const { min, max } = desc.controls[i]
+    return f((Math.min(max, Math.max(min, value)) - min) / (max - min))
+  }
+
+  // A plain JS copy of sc::Acid303Core (Acid303Core.h), in 32-bit floats.
+  function acidCore() {
+    const c = {
+      pattern: Array.from({ length: 16 }, () => ({ note: 0, oct: 0, gate: false, accent: false, slide: false })),
+      stepIndex: 0,
+      stepLen: 16,
+      scaleMode: 0,
+      waveMode: 4,
+      turingProb: 1,
+      decay01: f(0.5),
+      rootSemis: 0,
+      accentHold: false,
+      freeRun: false,
+      internalInterval: f(0.125),
+      phase: 0,
+      phaseInc: 0,
+      currentFreq: 110,
+      targetFreq: 110,
+      ampVal: 0,
+      biteVal: 0,
+      gateVal: 0,
+      gateOpen: false,
+      lpZ: 0,
+      prevSlide: false,
+      ampDecayRef: f(0.999),
+      biteDecayRef: f(0.99),
+      rateExp: 1,
+      ampDecayEff: f(0.999),
+      biteDecayEff: f(0.99),
+      gateRelEff: f(0.86),
+      slideEff: f(0.035),
+      lpEff: f(0.22),
+      lastDt: 0,
+      stepDur: f(0.125),
+      gateLen: f(0.0625),
+      gateTimer: 0,
+      sinceClock: f(1e9),
+      hadClock: false,
+      internalTimer: 0,
+      rng: 0x1234567,
+    }
+    const SCALES = [
+      [0, 2, 3, 5, 7, 8, 10],
+      [0, 1, 3, 5, 7, 8, 10],
+      [0, 2, 3, 5, 7, 9, 10],
+      [0, 2, 4, 5, 7, 9, 11],
+    ]
+    const rnd = () => {
+      let s = c.rng
+      s = (s ^ (s << 13)) >>> 0
+      s = (s ^ (s >>> 17)) >>> 0
+      s = (s ^ (s << 5)) >>> 0
+      c.rng = s
+      return s
+    }
+    const rndN = (n) => rnd() % n
+    const pickScaleDegree = () => SCALES[c.scaleMode][rndN(7)]
+    const midiToFreq = (midi) => f(440 * f(Math.pow(2, f(f(midi - 69) / 12))))
+    const saw = (p) => f((p >>> 8) / 8388608 - 1)
+
+    c.setTuring = (x) => {
+      x = scClamp(x, 0, 1)
+      const dist = f(f(Math.abs(f(x - 0.5))) / 0.5)
+      const p = scClamp(f(1 - dist), 0, 1)
+      let len = x < 0.5 ? 8 : 16
+      if (p > f(0.92)) len = 16
+      c.turingProb = p
+      c.stepLen = len
+    }
+    c.cycleScale = () => (c.scaleMode = (c.scaleMode + 1) & 3)
+    c.cycleWave = () => (c.waveMode = (c.waveMode + 1) % 6)
+
+    function enforceRhythmConstraints() {
+      const pat = c.pattern
+      pat[0].gate = true
+      let restRun = 0
+      for (let i = 0; i < c.stepLen; i++) {
+        if (!pat[i].gate) restRun++
+        else restRun = 0
+        if (restRun > 3) {
+          pat[i].gate = true
+          restRun = 0
+        }
+        if (pat[i].slide) pat[i].gate = true
+      }
+      for (let i = 0; i < c.stepLen; i += 4) pat[i].gate = true
+    }
+
+    c.regen = () => {
+      for (let i = 0; i < 16; i++) {
+        let gate = rnd() % 100 < 78
+        const accent = rnd() % 100 < 28
+        const slide = rnd() % 100 < 22
+        if (i % 4 === 0) gate = rnd() % 100 < 92
+        const s = c.pattern[i]
+        s.gate = gate
+        s.accent = accent
+        s.slide = slide
+        s.note = pickScaleDegree()
+        const octPick = rnd() % 100
+        s.oct = octPick < 18 ? 1 : octPick < 35 ? -1 : 0
+      }
+      const start = rndN(12)
+      for (let k = 0; k < 4; k++) {
+        c.pattern[start + k].gate = true
+        c.pattern[start + k].slide = k !== 0
+        if (k === 2) c.pattern[start + k].accent = true
+      }
+      c.stepLen = 16
+      enforceRhythmConstraints()
+    }
+
+    function mutateStepAt(idx, prob) {
+      const s = c.pattern[idx]
+      const gateP = f(prob * f(0.6))
+      const accP = f(prob * f(0.4))
+      const slideP = f(prob * f(0.35))
+      const octP = f(f(0.08) + f(f(0.22) * prob))
+      const chance = (p) => rnd() % 1000 < Math.trunc(f(p * 1000))
+      if (chance(prob)) s.note = pickScaleDegree()
+      if (chance(gateP)) {
+        const r = rnd() % 100
+        s.gate = idx % 4 === 0 ? r < 92 : r < 78
+      }
+      if (chance(accP)) s.accent = rnd() % 100 < 32
+      if (chance(slideP)) s.slide = rnd() % 100 < 26
+      if (chance(octP)) {
+        const r = rnd() % 100
+        s.oct = r < 50 ? 0 : r < 85 ? 1 : -1
+      }
+      if (s.slide) s.gate = true
+    }
+
+    function updateRate(dt) {
+      c.lastDt = dt
+      c.rateExp = f(31250 * dt)
+      c.ampDecayEff = f(Math.pow(c.ampDecayRef, c.rateExp))
+      c.biteDecayEff = f(Math.pow(c.biteDecayRef, c.rateExp))
+      c.gateRelEff = f(Math.pow(f(0.86), c.rateExp))
+      c.slideEff = f(1 - f(Math.pow(f(1 - f(0.035)), c.rateExp)))
+      c.lpEff = f(1 - f(Math.pow(f(1 - f(0.22)), c.rateExp)))
+    }
+
+    function oscSample(p) {
+      switch (c.waveMode) {
+        case 0:
+          return saw(p)
+        case 1:
+          return p >>> 31 ? 1 : -1
+        case 2:
+          return f(f(2 * Math.abs(saw(p))) - 1)
+        case 3:
+          return p >>> 30 === 0 ? 1 : -1
+        case 4: {
+          const p2 = (p + ((c.phaseInc * 3) >>> 0)) >>> 0
+          const p3 = (p - ((c.phaseInc * 2) >>> 0)) >>> 0
+          const sum = f(f(saw(p) + f(f(0.6) * saw(p2))) + f(f(0.6) * saw(p3)))
+          return f(sum * f(0.55))
+        }
+        case 5: {
+          const t = f(f(2 * Math.abs(saw(p))) - 1)
+          return f(t - f(f(f(t * t) * t) * 0.25))
+        }
+      }
+      return 0
+    }
+
+    // oscOversample is 2.
+    function oscSampleAvg() {
+      const sub = Math.floor(c.phaseInc / 2)
+      c.phase = (c.phase + sub) >>> 0
+      let acc = oscSample(c.phase)
+      c.phase = (c.phase + (c.phaseInc - sub)) >>> 0
+      acc = f(acc + oscSample(c.phase))
+      return f(acc * 0.5)
+    }
+
+    function triggerStep(idx) {
+      const s = c.pattern[idx]
+      if (s.slide) s.gate = true
+      const midi = 45 + c.rootSemis + s.note + 12 * s.oct
+      const isAcc = s.accent || c.accentHold
+      c.targetFreq = midiToFreq(midi)
+      const d = c.decay01
+      const baseDecay = f(f(0.9955) + f(d * f(0.00435)))
+      c.ampDecayRef = f(baseDecay + (isAcc ? f(0.0022) : 0))
+      if (c.ampDecayRef > f(0.99995)) c.ampDecayRef = f(0.99995)
+      c.biteDecayRef = f(f(0.99) + f(d * f(0.0088)))
+      c.ampDecayEff = f(Math.pow(c.ampDecayRef, c.rateExp))
+      c.biteDecayEff = f(Math.pow(c.biteDecayRef, c.rateExp))
+      const tieFromPrev = c.prevSlide
+      c.prevSlide = s.slide
+      let gateFrac = isAcc ? f(0.78) : 0.5
+      if (s.slide) gateFrac = f(1.05)
+      c.gateLen = f(c.stepDur * gateFrac)
+      if (s.gate && !tieFromPrev) {
+        c.ampVal = isAcc ? f(1 + f(0.35)) : 1
+        c.biteVal = isAcc ? f(1 + f(0.65)) : 1
+      }
+      if (!s.slide) c.currentFreq = c.targetFreq
+    }
+
+    function advance(external) {
+      if (external) {
+        if (c.hadClock && c.sinceClock >= f(0.02) && c.sinceClock <= 0.5) c.stepDur = c.sinceClock
+        c.hadClock = true
+        c.sinceClock = 0
+      } else {
+        c.stepDur = c.internalInterval
+      }
+      c.stepIndex++
+      if (c.stepIndex >= c.stepLen) c.stepIndex = 0
+      mutateStepAt(c.stepIndex, c.turingProb)
+      enforceRhythmConstraints()
+      c.gateTimer = 0
+      triggerStep(c.stepIndex)
+      c.gateOpen = c.pattern[c.stepIndex].gate
+    }
+    c.clock = () => advance(true)
+
+    c.reset = () => {
+      Object.assign(c, {
+        rng: 0x1234567,
+        scaleMode: 0,
+        waveMode: 4,
+        phase: 0,
+        phaseInc: 0,
+        currentFreq: 110,
+        targetFreq: 110,
+        ampVal: 0,
+        biteVal: 0,
+        gateVal: 0,
+        gateOpen: false,
+        lpZ: 0,
+        prevSlide: false,
+        hadClock: false,
+        sinceClock: f(1e9),
+        internalTimer: 0,
+        stepDur: f(0.125),
+        gateLen: f(0.0625),
+        gateTimer: 0,
+        lastDt: 0,
+        rateExp: 1,
+      })
+      c.regen()
+      c.stepIndex = 0
+      triggerStep(0)
+      c.gateOpen = c.pattern[0].gate
+      c.gateVal = 1
+    }
+
+    c.lightLevel = () => scClamp(c.ampVal, 0, 1)
+
+    c.process = (dt) => {
+      if (dt !== c.lastDt) updateRate(dt)
+      c.sinceClock = f(c.sinceClock + dt)
+      c.gateTimer = f(c.gateTimer + dt)
+      if (c.gateOpen && c.gateTimer >= c.gateLen) c.gateOpen = false
+      if (c.freeRun && c.sinceClock > 1.5) {
+        c.internalTimer = f(c.internalTimer + dt)
+        if (c.internalTimer >= c.internalInterval) {
+          c.internalTimer = 0
+          advance(false)
+        }
+      }
+      c.currentFreq = f(c.currentFreq + f(f(c.targetFreq - c.currentFreq) * c.slideEff))
+      let inc = f(f(c.currentFreq * 4294967296) * dt)
+      if (inc < 1) inc = 1
+      c.phaseInc = Math.trunc(inc)
+      const osc = oscSampleAvg()
+      c.ampVal = f(c.ampVal * c.ampDecayEff)
+      if (c.ampVal < f(0.00001)) c.ampVal = 0
+      c.biteVal = f(c.biteVal * c.biteDecayEff)
+      if (c.biteVal < f(0.00001)) c.biteVal = 0
+      const bite = f(f(0.25) + f(c.biteVal * f(0.55)))
+      let y = scClamp(f(osc * bite), -1, 1)
+      c.lpZ = f(c.lpZ + f(c.lpEff * f(y - c.lpZ)))
+      y = c.lpZ
+      if (c.gateOpen) c.gateVal = 1
+      else c.gateVal = f(c.gateVal * c.gateRelEff)
+      if (c.gateVal < f(0.00001)) c.gateVal = 0
+      const amp = f(f(c.ampVal * f(0.65)) * c.gateVal)
+      return scClamp(f(y * amp), -1, 1)
+    }
+    return c
+  }
+
+  // A plain JS copy of sc::Acid303Button (Acid303Core.h).
+  function acidButton() {
+    const b = { wasDown: false, clickCount: 0, heldSec: 0, sinceClickSec: 1 }
+    b.update = (dt, down, voice) => {
+      b.heldSec = Math.min(f(b.heldSec + dt), 1)
+      b.sinceClickSec = Math.min(f(b.sinceClickSec + dt), 1)
+      if (down && !b.wasDown) {
+        b.heldSec = 0
+        b.wasDown = true
+      } else if (!down && b.wasDown) {
+        b.wasDown = false
+        if (b.heldSec > f(0.5205)) {
+          voice.regen()
+          b.clickCount = 0
+          return
+        }
+        if (b.sinceClickSec < f(0.3495)) b.clickCount++
+        else b.clickCount = 1
+        b.sinceClickSec = 0
+        if (b.clickCount === 2) {
+          voice.cycleWave()
+          b.clickCount = 0
+          return
+        }
+      }
+      if (b.clickCount === 1 && b.sinceClickSec > f(0.3805)) {
+        voice.cycleScale()
+        b.clickCount = 0
+      }
+    }
+    return b
+  }
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-acid303.cpp) as the glue runs it: the core always may free-run, and
+  // the CV is clamped to +/-10 V first (see the glue's header comment).
+  // `down` gives the button state for each block. It returns the audio volts
+  // and the LED per sample.
+  function rackReference({ knobs, scale, wave, down, ins, sampleRate }) {
+    const k = Object.fromEntries(KNOBS.map((i) => [i, param(i, knobs[i] ?? desc.controls[i].default)]))
+    const dt = f(1 / sampleRate)
+    const core = acidCore()
+    const button = acidButton()
+    const clock = rackSchmitt()
+    core.reset()
+    core.scaleMode = scale
+    core.waveMode = wave
+    let light = 0
+    const out = new Float64Array(ins[0].length)
+    const light01 = new Float64Array(out.length)
+    for (let s = 0; s < out.length; s++) {
+      button.update(dt, down(Math.floor(s / BLOCK)), core)
+      core.setTuring(k[TURING])
+      core.decay01 = k[DECAY]
+      const potSemis = roundf(f(-12 + f(k[TRANSPOSE] * 24)))
+      const cvSemis = roundf(f(rackClamp(f(ins[CV][s]), -10, 10) * 12))
+      core.rootSemis = Math.min(48, Math.max(-48, potSemis + cvSemis))
+      core.accentHold = ins[IN2][s] > 1
+      core.freeRun = true
+      core.internalInterval = f(f(0.06) + f(k[TRANSPOSE] * f(f(0.22) - f(0.06))))
+      if (clock(ins[IN1][s])) core.clock()
+      out[s] = f(core.process(dt) * 5)
+      light = smoothLight(light, core.lightLevel(), dt)
+      light01[s] = light
+    }
+    return { out, light: light01 }
+  }
+
+  // Set the knobs (in their JSON ranges), the settings and the sources, then
+  // run block by block. `down(b)` holds the button in block b; the glue sees
+  // it straight through wm_set_control, so a hold can last many blocks. A
+  // clock on IN1 starts after one low block: the trigger starts
+  // uninitialized, as in Rack, so it then counts the first edge, and the
+  // free run makes no step before it.
+  async function acid({
+    knobs = {},
+    scale = 0,
+    wave = 4,
+    clock = null,
+    accent = null,
+    cv = null,
+    bpm = 120,
+    down = () => false,
+    seconds = 2,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setBpm(bpm)
+    for (const [i, v] of Object.entries(knobs)) engine.setControl(Number(i), v)
+    engine.setSetting(SCALE, scale)
+    engine.setSetting(WAVE, wave)
+    if (accent) engine.setSource(IN2, accent[0], accent[1])
+    if (cv) engine.setSource(CV, cv[0], cv[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const lights = []
+    for (let b = 0; b < blocks; b++) {
+      if (clock && b === 1) engine.setSource(IN1, clock[0], clock[1])
+      engine.wm.wm_set_control(BUTTON, down(b) ? 1 : 0)
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+    }
+    return { engine, out, ins, lights }
+  }
+
+  // Blocks in which the light rises: a new note starts there.
+  function noteStarts(lights) {
+    const starts = []
+    for (let b = 1; b < lights.length; b++) if (lights[b][0] > lights[b - 1][0] + 0.05) starts.push(b)
+    return starts
+  }
+
+  // The button held from block `from` for `blocks` blocks.
+  const hold = (from, blocks) => (b) => b >= from && b < from + blocks
+  const blocksOf = (seconds) => Math.round((seconds * SR) / BLOCK)
+
+  it('describes three knobs, a button, the scale and waveform settings, a clock, an accent gate and a 1 V/oct CV', () => {
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'gate'],
+      [CV, 'CV', 'voct'],
+    ])
+    // IN1 starts off, so the voice free-runs as in the Rack module with no
+    // cable.
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'off'])
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([
+      [SCALE, 0, 4],
+      [WAVE, 4, 6],
+    ])
+    expect(desc.controls[BUTTON].type).toBe('button')
+    // Transpose shows the Rack param's display range.
+    expect(KNOBS.map((i) => [desc.controls[i].min, desc.controls[i].max, desc.controls[i].default])).toEqual([
+      [0, 1, 0.5],
+      [0, 1, 0.5],
+      [-12, 12, 0],
+    ])
+    expect(controlText(desc.controls[TRANSPOSE], -7)).toBe('-7.00 semitones')
+  })
+
+  it('matches a JS copy of the Rack module within 1 mV, and its LED within 0.001, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      { knobs: { [TURING]: 0, [DECAY]: 1, [TRANSPOSE]: -12 }, wave: 0 },
+      { knobs: { [TURING]: 1, [DECAY]: 0, [TRANSPOSE]: 12 }, scale: 3, wave: 1 },
+      { knobs: { [TURING]: 0.3, [DECAY]: 0.8, [TRANSPOSE]: -5.4 }, scale: 1, wave: 2 },
+      { knobs: { [TURING]: 0.7, [TRANSPOSE]: 3.5 }, scale: 2, wave: 3 },
+      { knobs: { [DECAY]: 0.2 }, wave: 5, accent: ['lfo', { rate: 0.7, level: 5, shape: 3 }] },
+      // A clock on IN1 at 300 BPM (0.2 s a step), then a CV note sequence.
+      { clock: ['clock'], bpm: 300, cv: ['sequence', { notes: '0 7 -5 12', octave: 0 }] },
+      // A clock slower than 0.5 s keeps the last step length.
+      { clock: ['clock', { width: 10 }], bpm: 100, knobs: { [TURING]: 0.9 } },
+      // An LFO on CV sweeps the transpose through its semitone clamp.
+      { cv: ['lfo', { rate: 1.3, level: 5, shape: 1 }], wave: 0 },
+      // A hold of 0.6 s regenerates the pattern; then a short press steps the
+      // scale and a double click steps the waveform.
+      {
+        down: (b) =>
+          hold(20, blocksOf(0.6))(b) ||
+          hold(blocksOf(1), 4)(b) ||
+          hold(blocksOf(1.6), 4)(b) ||
+          hold(blocksOf(1.7), 4)(b),
+      },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const r = await acid({ ...c, sampleRate, seconds: 2.5 })
+        const ref = rackReference({
+          knobs: c.knobs ?? {},
+          scale: c.scale ?? 0,
+          wave: c.wave ?? 4,
+          down: c.down ?? (() => false),
+          ins: r.ins,
+          sampleRate,
+        })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBeLessThan(1e-3)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-3)
+        expect(span(r.out), label).toBeGreaterThan(1)
+      }
+    }
+  })
+
+  it('free-runs with IN1 off, at 60 ms a step with Transpose at -12 and 220 ms at +12', async () => {
+    // Turing at 0 locks an 8-step pattern, so the rate of notes follows the
+    // step rate.
+    const rate = async (transpose) => {
+      const { lights } = await acid({ knobs: { [TURING]: 0, [TRANSPOSE]: transpose }, seconds: 7.04 })
+      return noteStarts(lights).length
+    }
+    const fast = await rate(-12)
+    const slow = await rate(12)
+    expect(slow).toBeGreaterThan(5)
+    // 7.04 s is 117 steps of 60 ms and 32 of 220 ms, a ratio of 3.66. The
+    // note counts come lower at the fast tempo: an accent decays slowly, so
+    // the LED is still full when the next note starts, and that start does
+    // not count.
+    expect(fast / slow).toBeGreaterThan(2.5)
+    expect(fast / slow).toBeLessThan(4.5)
+  })
+
+  it('steps on each clock edge at IN1 and starts no note between edges', async () => {
+    const { lights, ins } = await acid({ knobs: { [TURING]: 0 }, clock: ['clock'], bpm: 240, seconds: 3 })
+    const edgeBlocks = new Set(risingEdges(ins[IN1]).map((i) => Math.floor(i / BLOCK)))
+    const starts = noteStarts(lights)
+    // Rests, ties and slow accents hide some steps, so count fewer notes than
+    // edges.
+    expect(starts.length).toBeGreaterThan(4)
+    // Each note starts in the block of a clock edge (noteStarts skips block
+    // 0, where step 0 starts).
+    for (const b of starts) expect(edgeBlocks.has(b), `block ${b}`).toBe(true)
+  })
+
+  it('fires at 1 V on IN1, not at 0.9 V', async () => {
+    // Pulses of `top` volts, 0.25 s high every 0.5 s, after one low block (the
+    // trigger starts uninitialized, as in Rack). `top` 0 is no pulse at all.
+    const pulses = async (top) => {
+      const { engine } = await load(desc)
+      engine.setSource(IN1, 'voltage', { volts: 0 })
+      engine.process()
+      const out = new Float32Array(blocksOf(2.5) * BLOCK)
+      for (let b = 0; b < blocksOf(2.5); b++) {
+        const t = (b * BLOCK) / SR
+        engine.setSource(IN1, 'voltage', { volts: t % 0.5 < 0.25 ? top : 0 })
+        out.set(engine.process()[0].buf, b * BLOCK)
+      }
+      return out
+    }
+    const free = await pulses(0)
+    // 0.9 V is no clock, so the voice free-runs as with no pulse.
+    expect(worstDiff(await pulses(0.9), free)).toBe(0)
+    expect(worstDiff(await pulses(1), free)).toBeGreaterThan(0.5)
+  })
+
+  it('forces accents while IN2 is above 1 V, and reads a NaN there as no accent', async () => {
+    const plain = (await acid({ knobs: { [TURING]: 0 } })).out
+    const accented = (await acid({ knobs: { [TURING]: 0 }, accent: ['voltage', { volts: 5 }] })).out
+    const just = (await acid({ knobs: { [TURING]: 0 }, accent: ['voltage', { volts: 1 }] })).out
+    const nan = (await acid({ knobs: { [TURING]: 0 }, accent: ['voltage', { volts: NaN }] })).out
+    // An accent starts the amp envelope 35% higher and holds the gate longer.
+    expect(energy(accented)).toBeGreaterThan(1.3 * energy(plain))
+    // The test is "above 1 V", so 1 V is no accent.
+    expect(worstDiff(just, plain)).toBe(0)
+    expect(worstDiff(nan, plain)).toBe(0)
+  })
+
+  it('transposes by whole semitones from CV, summed with the knob, and clamps at 48 semitones', async () => {
+    // A clock on IN1 sets the tempo, so the Transpose knob changes only the
+    // pitch here.
+    const run = async (transpose, volts) =>
+      (await acid({ knobs: { [TRANSPOSE]: transpose }, clock: ['clock'], bpm: 300, cv: ['voltage', { volts }] })).out
+    const zero = await run(0, 0)
+    expect(worstDiff(await run(12, 0), await run(0, 1))).toBe(0)
+    expect(worstDiff(await run(-5, 0), await run(7, -1))).toBe(0)
+    // 0.04 V is 0.48 semitones and rounds to 0.
+    expect(worstDiff(await run(0, 0.04), zero)).toBe(0)
+    expect(worstDiff(await run(0, 1), zero)).toBeGreaterThan(0.5)
+    // From 5 V up the sum holds at +48; a NaN reads as +10 V.
+    const top = await run(0, 5)
+    expect(worstDiff(await run(-12, 5), top)).toBe(0)
+    expect(worstDiff(await run(0, 10), top)).toBe(0)
+    expect(worstDiff(await run(0, NaN), top)).toBe(0)
+    expect(worstDiff(await run(12, -5), await run(0, -10))).toBe(0)
+  })
+
+  it('steps the scale on a short press, the waveform on a double click, and regenerates on a hold', async () => {
+    const settingsAfter = async (down, seconds = 1.5, start = {}) => {
+      const r = await acid({ down, seconds, ...start })
+      return r.engine.settings()
+    }
+    // A short press: the scale steps 0.38 s after the release.
+    expect(await settingsAfter(hold(10, 4))).toEqual([1, 4])
+    // Two clicks 0.2 s apart: the waveform steps, the scale stays.
+    expect(await settingsAfter((b) => hold(10, 4)(b) || hold(10 + blocksOf(0.2), 4)(b))).toEqual([0, 5])
+    // Two clicks 0.45 s apart are two short presses.
+    expect(await settingsAfter((b) => hold(10, 4)(b) || hold(10 + blocksOf(0.45), 4)(b), 2)).toEqual([2, 4])
+    // Both wrap.
+    expect(await settingsAfter(hold(10, 4), 1.5, { scale: 3 })).toEqual([0, 4])
+    expect(await settingsAfter((b) => hold(10, 4)(b) || hold(10 + blocksOf(0.2), 4)(b), 1.5, { wave: 5 })).toEqual([
+      0, 0,
+    ])
+    // A hold longer than 520 ms writes a new pattern and keeps both settings.
+    const plain = (await acid({ seconds: 3 })).out
+    const held = await acid({ down: hold(10, blocksOf(0.6)), seconds: 3 })
+    expect(held.engine.settings()).toEqual([0, 4])
+    const after = blocksOf(1) * BLOCK
+    expect(worstDiff(held.out.subarray(after), plain.subarray(after))).toBeGreaterThan(0.5)
+    // A hold of 0.5 s is a short press.
+    expect(await settingsAfter(hold(10, blocksOf(0.5)))).toEqual([1, 4])
+  })
+
+  it('sets the scale and the waveform from the settings, clamped to their choices', async () => {
+    const { engine } = await load(desc)
+    engine.setSetting(SCALE, 9)
+    engine.setSetting(WAVE, -3)
+    expect(engine.settings()).toEqual([3, 0])
+    // Each waveform sounds different.
+    const outs = []
+    for (let wave = 0; wave < 6; wave++) outs.push((await acid({ wave, seconds: 1 })).out)
+    for (let a = 0; a < 6; a++)
+      for (let b = a + 1; b < 6; b++) expect(worstDiff(outs[a], outs[b]), `${a} vs ${b}`).toBeGreaterThan(0.1)
+    // A new scale changes the notes that the mutations pick.
+    const minor = (await acid({ seconds: 3 })).out
+    const major = (await acid({ scale: 3, seconds: 3 })).out
+    expect(worstDiff(minor, major)).toBeGreaterThan(0.5)
+  })
+
+  it('changes the sound with each knob', async () => {
+    const base = (await acid()).out
+    for (const [i, value] of [
+      [TURING, 0.1],
+      [DECAY, 0.9],
+      [TRANSPOSE, 5],
+    ]) {
+      const out = (await acid({ knobs: { [i]: value } })).out
+      expect(worstDiff(out, base), desc.controls[i].name).toBeGreaterThan(0.5)
+    }
+    // More decay holds each note longer.
+    const short = (await acid({ knobs: { [DECAY]: 0 } })).out
+    const long = (await acid({ knobs: { [DECAY]: 1 } })).out
+    expect(energy(long)).toBeGreaterThan(2 * energy(short))
+  })
+
+  it('pulses the LED with the amp envelope on each note', async () => {
+    const { lights } = await acid({ knobs: { [DECAY]: 0 }, seconds: 3 })
+    const l = lights.map((x) => x[0])
+    expect(Math.max(...l)).toBeGreaterThan(0.9)
+    expect(Math.max(...l)).toBeLessThanOrEqual(1)
+    expect(Math.min(...l.slice(10))).toBeLessThan(0.1)
+    expect(noteStarts(lights).length).toBeGreaterThan(8)
+  })
+
+  it('starts over on reset: default scale and waveform, step 0 and the first pattern', async () => {
+    const fresh = (await acid({ seconds: 2 })).out
+    const r = await acid({ scale: 2, wave: 1, clock: ['clock'], down: hold(5, blocksOf(0.6)), seconds: 2 })
+    r.engine.wm.wm_reset()
+    expect(r.engine.settings()).toEqual([0, 4])
+    r.engine.setSource(IN1, 'off')
+    const after = render(r.engine, (blocksOf(2) * BLOCK) / SR)
+    expect(worstDiff(after, fresh)).toBe(0)
+  })
+
+  it('plays its default sound after a NaN on each knob', async () => {
+    const base = (await acid()).out
+    for (const i of KNOBS) {
+      const { engine } = await load(desc)
+      engine.wm.wm_set_control(i, NaN)
+      expect(worstDiff(render(engine, (blocksOf(2) * BLOCK) / SR), base), desc.controls[i].name).toBe(0)
+    }
+  })
+
+  it('stays inside +/-5 V with no NaN at every knob extreme and every waveform', async () => {
+    for (const wave of [0, 1, 2, 3, 4, 5]) {
+      for (const turing of [0, 0.5, 1]) {
+        for (const decay of [0, 1]) {
+          for (const transpose of [-12, 12]) {
+            const knobs = { [TURING]: turing, [DECAY]: decay, [TRANSPOSE]: transpose }
+            const { out } = await acid({
+              knobs,
+              wave,
+              accent: ['voltage', { volts: 5 }],
+              cv: ['voltage', { volts: 3 }],
+              seconds: 0.5,
+            })
+            const label = JSON.stringify({ wave, ...knobs })
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              label,
+            ).toBe(true)
+            expect(span(out), label).toBeGreaterThan(0.1)
+          }
+        }
+      }
+    }
+  })
+})
