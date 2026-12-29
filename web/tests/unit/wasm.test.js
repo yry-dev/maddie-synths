@@ -9872,3 +9872,453 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-droplets'))('mod2-droplets b
     }
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-byte'))('mod2-byte behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-byte')
+  const [PITCH, LEVEL, BYTE, BUTTON] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const RATE = 0
+  const RATE_HZ = [8000, 11025, 16384, 22050]
+  const KNOBS = [PITCH, LEVEL, BYTE]
+
+  // The knob value that selects formula k: the middle of its sixteenth.
+  const formula = (k) => (k + 0.5) / 16
+
+  // Set the knobs, the base rate and the sources, then run. `button` is a
+  // [first, last) range of blocks during which the button is held down.
+  async function byte({ knobs = {}, rate = 2, sources = {}, seconds = 1, sampleRate = SR, button = null } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    for (const [i, v] of Object.entries(knobs)) engine.setControl(Number(i), v)
+    engine.setSetting(RATE, rate)
+    for (const [i, s] of Object.entries(sources)) engine.setSource(Number(i), s[0], s[1])
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const ins = engine.inputs.map(() => new Float32Array(blocks * BLOCK))
+    const btn = new Uint8Array(blocks * BLOCK)
+    const lights = []
+    const settings = []
+    for (let b = 0; b < blocks; b++) {
+      const held = button !== null && b >= button[0] && b < button[1]
+      engine.setControl(BUTTON, held ? 1 : 0)
+      if (held) btn.fill(1, b * BLOCK, (b + 1) * BLOCK)
+      out.set(engine.process()[0].buf, b * BLOCK)
+      engine.inputs.forEach(({ buf }, j) => ins[j].set(buf, b * BLOCK))
+      lights.push(engine.lights())
+      settings.push(engine.settings()[RATE])
+    }
+    return { engine, out, ins, btn, lights, settings }
+  }
+
+  // ---- A JS copy of sc::byteEval (ByteCore.h) in exact 32-bit integers ----
+  //
+  // C's uint32_t arithmetic wraps at 2^32. JS bit operators give signed
+  // 32-bit results, so each value that feeds +, -, *, /, % or a compare goes
+  // through >>> 0 first; Math.imul gives the low 32 bits of a product.
+  const mul = (a, b) => Math.imul(a, b) >>> 0
+  const add = (a, b) => (a + b) >>> 0
+  const shr = (v, n) => (n >= 32 ? 0 : v >>> n) // sc::bbShr
+  const div = (a, b) => (b === 0 ? 0 : Math.floor(a / b)) // sc::bbDiv
+  // sc::bbWrap32: fmodf is exact, so a double % gives the same float.
+  const wrap32 = (v) => {
+    if (!Number.isFinite(v)) return 0
+    const m = f(v % 4294967296)
+    return ((m < 0 ? f(m + 4294967296) : m) >>> 0) | 0
+  }
+
+  function byteEval(expr, t) {
+    let v = 0
+    switch (expr) {
+      case 0:
+        v = mul(t, 42 & (t >>> 10))
+        break
+      case 1:
+        v = t | (t % 255) | (t % 257)
+        break
+      case 2:
+        v = mul(t, (t >>> 11) & (t >>> 8) & (123 & (t >>> 3)))
+        break
+      case 3:
+        v = mul(t, shr(t, (t >>> 9) | (t >>> 8)) & (63 & (t >>> 4)))
+        break
+      case 4:
+        v = add(mul(((t >>> 6) | t | shr(t, t >>> 16)) >>> 0, 10), (t >>> 11) & 7)
+        break
+      case 5:
+        v = mul((t | (t >>> 9) | (t >>> 7)) >>> 0, t) & ((t >>> 11) | (t >>> 9))
+        break
+      case 6:
+        v = (mul(t, 5) & (t >>> 7)) | (mul(t, 3) & (mul(t, 4) >>> 10))
+        break
+      case 7:
+        v = add(mul(((t >>> 7) | t | (t >>> 6)) >>> 0, 10), mul(4, ((t & (t >>> 13)) | (t >>> 6)) >>> 0))
+        break
+      case 8:
+        v = t & 4096 ? (mul(t, (t ^ (t % 255)) >>> 0) | (t >>> 4)) >>> 1 : (t >>> 3) | (t & 8192 ? (t << 2) >>> 0 : t)
+        break
+      case 9:
+        v = (mul(t, (t >>> 8) | (t >>> 9)) & 46 & (t >>> 8)) ^ ((t & (t >>> 13)) | (t >>> 6))
+        break
+      case 10:
+        v = (mul(t, 5) & (t >>> 7)) | (mul(t, 3) & (t >>> 10))
+        break
+      case 11: {
+        const ft = f(t)
+        const x = f(f(f(f(ft / f(1e7)) * ft) * ft) + ft)
+        const m = (wrap32(x) % 127) >>> 0
+        v = m | (t >>> 4) | (t >>> 5) | add(t % 127, t >>> 16) | t
+        break
+      }
+      case 12:
+        v = add(
+          (mul(t >>> 1, 15 & (0x234568a0 >>> ((t >>> 8) & 28))) | (shr(t >>> 1, t >>> 11) ^ (t >>> 12))) >>> 0,
+          (t >>> 4) & t & 24,
+        )
+        break
+      case 13:
+        v = ((t & (t % 255)) - (mul(t, 3) & (t >>> 13) & (t >>> 6))) >>> 0
+        break
+      case 14: {
+        const sh = (7 - (t >>> 15)) >>> 0
+        v = (t >>> 4) | (t & div(t >>> 5, (shr(t, sh) & shr((0 - t) >>> 0, sh)) >>> 0))
+        break
+      }
+      case 15:
+        v = mul(t, ((t >>> 9) & 10) | (((t >>> 11) & 24) ^ ((t >>> 10) & 15 & (t >>> 15))))
+        break
+    }
+    return v & 255
+  }
+
+  // sc::byteStepFromPot.
+  const step = (v01, n) => Math.min(n - 1, Math.max(0, Math.trunc(f(scClamp(v01, 0, 1) * n))))
+
+  // A plain JS copy of the Rack module's process() (rack-plugins/src/
+  // mod2-byte.cpp) with sc::ByteCore (ByteCore.h). `btn` holds the button per
+  // sample. It returns the audio volts and the LED per sample.
+  function rackReference({ knobs = {}, rate = 2, ins, btn = null, sampleRate }) {
+    const k = { [PITCH]: 0.5, [LEVEL]: 0.5, [BYTE]: 0, ...knobs }
+    // The page sends a knob as 0..1; the wasm holds it as a float.
+    const [pitch, level, sel] = KNOBS.map((i) => f(k[i]))
+    const dt = f(1 / sampleRate)
+    const trigger = rackSchmitt()
+    let [btnHeld, btnPrev, longFired, rateParam] = [0, false, false, rate]
+    let [t, count, phase, held, lastExpr] = [0, 1, 0, 0, 0]
+    const n = ins[0].length
+    const out = new Float32Array(n)
+    const light = new Float64Array(n)
+    let lightValue = 0
+    for (let s = 0; s < n; s++) {
+      const pressed = btn !== null && btn[s] === 1
+      if (pressed) {
+        btnHeld = f(btnHeld + dt)
+        if (!longFired && btnHeld >= 0.5) {
+          t = 0
+          longFired = true
+        }
+      } else {
+        if (btnPrev && !longFired) rateParam = (rateParam + 1) % 4
+        btnHeld = 0
+        longFired = false
+      }
+      btnPrev = pressed
+      const rateHz = RATE_HZ[rateParam]
+
+      if (trigger(ins[IN1][s])) t = 0
+
+      // setPitch, setLevel, setExpression and setAux.
+      const pitchStep = step(pitch, 16) + 1
+      const maxCount = pitchStep >= 8 ? 1 : 9 - pitchStep
+      const increment = pitchStep >= 8 ? pitchStep - 7 : 1
+      const gain = step(level, 32)
+      const selector = f(sel + f(ins[CV][s] / 10))
+      const expr = Number.isNaN(selector) ? 0 : step(selector, 16)
+      if (expr !== lastExpr) {
+        t = 0
+        lastExpr = expr
+      }
+
+      // ByteCore::process and tick.
+      phase = f(phase + f(dt * rateHz))
+      let steps = Math.trunc(phase)
+      phase = f(phase - steps)
+      if (steps > 64) steps = 64
+      while (steps-- > 0) {
+        count = (count - 1) & 255
+        if (count !== 0) continue
+        count = maxCount
+        t = add(t, increment)
+        const r = byteEval(expr, t)
+        held = scClamp(f(((r - 128) * gain) >> 4) / 128, -1, 1)
+        held = f(held)
+      }
+
+      out[s] = f(held * 5)
+      lightValue = smoothLight(lightValue, Math.abs(held), dt)
+      light[s] = lightValue
+    }
+    return { out, light }
+  }
+
+  it('describes three knobs, a button, the base rate setting, a reset trigger, two CV inputs and one audio output', () => {
+    expect(desc.controls.map((c) => [c.index, c.type, c.default ?? null])).toEqual([
+      [PITCH, 'knob', 0.5],
+      [LEVEL, 'knob', 0.5],
+      [BYTE, 'knob', 0],
+      [BUTTON, 'button', null],
+    ])
+    expect(desc.settings.map((s) => [s.index, s.default, s.choices.length])).toEqual([[RATE, 2, 4]])
+    expect(desc.inputs.map((j) => [j.index, j.short, j.kind])).toEqual([
+      [IN1, 'IN1', 'trigger'],
+      [IN2, 'IN2', 'cv'],
+      [CV, 'CV', 'cv'],
+    ])
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'off'])
+    expect(desc.outputs.map((j) => [j.short, j.kind, traceRange(j)])).toEqual([['OUT', 'audio', [-5, 5]]])
+    expect(desc.credit.license).toBe('Apache License 2.0')
+  })
+
+  it('matches a JS copy of the Rack module sample for sample, and its LED within 1e-6, at 48000 and 44100 Hz', async () => {
+    const cases = [
+      {},
+      { knobs: { [PITCH]: 0 } },
+      { knobs: { [PITCH]: 1, [LEVEL]: 1 } },
+      { knobs: { [PITCH]: 0.3, [LEVEL]: 0.2, [BYTE]: formula(6) }, rate: 0 },
+      { knobs: { [PITCH]: 0.7, [BYTE]: formula(11) }, rate: 1 },
+      { knobs: { [PITCH]: 0.9, [BYTE]: formula(14) }, rate: 3 },
+      // A clock on IN1 restarts the formula; an LFO on CV scans the table, and
+      // each new formula restarts it too. An LFO on IN2 sets x.
+      {
+        knobs: { [BYTE]: 0.4 },
+        sources: {
+          [IN1]: ['clock'],
+          [IN2]: ['lfo', { rate: 3, level: 5 }],
+          [CV]: ['lfo', { rate: 0.7, level: 5, shape: 2 }],
+        },
+      },
+    ]
+    for (const sampleRate of [48000, 44100]) {
+      for (const c of cases) {
+        const r = await byte({ ...c, sampleRate, seconds: 1.5 })
+        const ref = rackReference({ knobs: c.knobs, rate: c.rate, ins: r.ins, sampleRate })
+        const label = `${sampleRate} Hz, ${JSON.stringify(c)}`
+        expect(worstDiff(r.out, ref.out), label).toBe(0)
+        expect(worstLightDiff(r.lights, ref.light), label).toBeLessThan(1e-6)
+        expect(span(r.out), label).toBeGreaterThan(1)
+      }
+    }
+  })
+
+  it('matches the JS copy on each of the sixteen formulas, long enough for t to pass 2^18', async () => {
+    // Pitch at the top advances t by 9 per tick: about 200000 a second at
+    // 22050 Hz. Formula 14 changes its shape once t passes 8 * 32768.
+    for (let k = 0; k < 16; k++) {
+      const c = { knobs: { [PITCH]: 1, [BYTE]: formula(k) }, rate: 3, seconds: 1.6 }
+      const r = await byte(c)
+      const ref = rackReference({ ...c, ins: r.ins, sampleRate: SR })
+      expect(worstDiff(r.out, ref.out), `formula ${k}`).toBe(0)
+      expect(span(r.out), `formula ${k}`).toBeGreaterThan(1)
+    }
+  })
+
+  it('plays a different signal for each of the sixteen formulas', async () => {
+    const outs = []
+    for (let k = 0; k < 16; k++) outs.push((await byte({ knobs: { [BYTE]: formula(k) }, seconds: 0.5 })).out)
+    for (let a = 0; a < 16; a++) {
+      for (let b = a + 1; b < 16; b++) expect(worstDiff(outs[a], outs[b]), `${a} vs ${b}`).toBeGreaterThan(0.5)
+    }
+  })
+
+  it('evaluates the formula less often below the middle of Pitch, and changes the waveform above it', async () => {
+    // Formula 1 (t|t%255|t%257) gives a new value on nearly every tick, so
+    // the count of changes follows the evaluation rate.
+    const changes = (xs) => xs.reduce((n, v, i) => (i > 0 && v !== xs[i - 1] ? n + 1 : n), 0)
+    const run = async (pitch) => (await byte({ knobs: { [PITCH]: pitch, [BYTE]: formula(1) }, seconds: 1 })).out
+    // Step 1 (Pitch 0) evaluates every 8th tick of 16384 Hz.
+    expect(changes(await run(0))).toBeLessThanOrEqual(16384 / 8 + 1)
+    expect(changes(await run(0.5))).toBeGreaterThan(16384 / 2)
+    // Above the middle every tick is evaluated, but t takes bigger strides.
+    expect(worstDiff(await run(0.5), await run(0.99))).toBeGreaterThan(1)
+  })
+
+  it('silences the output with Level at 0, plays at unity in the middle, and drives into the clamp at the top', async () => {
+    const run = async (level) => (await byte({ knobs: { [LEVEL]: level, [BYTE]: formula(1) }, seconds: 1 })).out
+    expect((await run(0)).every((v) => v === 0)).toBe(true)
+    // Unity: (r - 128) / 128 * 5 V for a byte r, so each value is a whole
+    // step of 5/128 V, and the top is 127 steps.
+    const unity = await run(0.5)
+    expect(unity.every((v) => Number.isInteger((v * 128) / 5))).toBe(true)
+    expect(Math.max(...unity)).toBeLessThanOrEqual((5 * 127) / 128)
+    expect(Math.min(...unity)).toBeGreaterThanOrEqual(-5)
+    const drive = await run(1)
+    expect(Math.max(...drive)).toBe(5)
+    expect(shareAbove(drive, 4.99)).toBeGreaterThan(2 * shareAbove(unity, 4.99))
+  })
+
+  it('adds CV to the Byte knob, 10 V for the whole table, and clamps past either end', async () => {
+    const knobOnly = (await byte({ knobs: { [BYTE]: formula(8) }, seconds: 0.5 })).out
+    const cv = (await byte({ sources: { [CV]: ['voltage', { volts: 5.3125 }] }, seconds: 0.5 })).out
+    expect(worstDiff(cv, knobOnly)).toBe(0)
+    const top = (await byte({ knobs: { [BYTE]: formula(15) }, seconds: 0.5 })).out
+    const over = (await byte({ knobs: { [BYTE]: 0.5 }, sources: { [CV]: ['voltage', { volts: 10 }] }, seconds: 0.5 }))
+      .out
+    expect(worstDiff(over, top)).toBe(0)
+    const bottom = (await byte({ seconds: 0.5 })).out
+    const under = (await byte({ knobs: { [BYTE]: 1 }, sources: { [CV]: ['voltage', { volts: -5 }] }, seconds: 0.5 }))
+      .out
+    // Knob 1 is formula 15, the top of the dial: 1 - 0.5 is formula 8.
+    expect(worstDiff(under, knobOnly)).toBe(0)
+    const below = (await byte({ knobs: { [BYTE]: 0.2 }, sources: { [CV]: ['voltage', { volts: -5 }] }, seconds: 0.5 }))
+      .out
+    expect(worstDiff(below, bottom)).toBe(0)
+  })
+
+  it('restarts the formula on a rise to 1 V at IN1, not at 0.9 V, and needs a fall to 0.1 V before the next', async () => {
+    // Two engines run side by side, and each step sends each its own IN1
+    // voltage for 0.3 s. While neither restarts, or both restart at the same
+    // sample, the two outputs stay equal.
+    const engine = async () => (await byte({ sources: { [IN1]: ['voltage', { volts: 0 }] }, seconds: 0.01 })).engine
+    const a = await engine()
+    const b = await engine()
+    const step = (va, vb) => {
+      a.setSource(IN1, 'voltage', { volts: va })
+      b.setSource(IN1, 'voltage', { volts: vb })
+      return worstDiff(render(a, 0.3), render(b, 0.3))
+    }
+    expect(step(0.9, 0)).toBe(0)
+    expect(step(1, 1)).toBe(0)
+    // b stays high; a falls to 0.5 V and rises again, so neither restarts.
+    expect(step(0.5, 1)).toBe(0)
+    expect(step(1, 1)).toBe(0)
+    // a falls to 0.1 V, so its next rise restarts it and b does not.
+    expect(step(0.1, 1)).toBe(0)
+    expect(step(1, 1)).toBeGreaterThan(1)
+  })
+
+  it('sets x from IN2, which none of the sixteen stock formulas read', async () => {
+    for (const k of [0, 7, 15]) {
+      const plain = (await byte({ knobs: { [BYTE]: formula(k) }, seconds: 0.5 })).out
+      const aux = (
+        await byte({ knobs: { [BYTE]: formula(k) }, sources: { [IN2]: ['lfo', { rate: 5, level: 5 }] }, seconds: 0.5 })
+      ).out
+      expect(worstDiff(aux, plain), `formula ${k}`).toBe(0)
+    }
+  })
+
+  it('cycles the base rate with a tap on the button, and plays each rate', async () => {
+    const { engine } = await load(desc)
+    engine.process()
+    const seen = [engine.settings()[RATE]]
+    for (let i = 0; i < 4; i++) {
+      pressButton(engine, BUTTON)
+      engine.process()
+      engine.process()
+      seen.push(engine.settings()[RATE])
+    }
+    expect(seen).toEqual([2, 3, 0, 1, 2])
+    // A faster base rate gives more changes in formula 1.
+    const changes = (xs) => xs.reduce((n, v, i) => (i > 0 && v !== xs[i - 1] ? n + 1 : n), 0)
+    const counts = []
+    for (let rate = 0; rate < 4; rate++) {
+      const { out } = await byte({ knobs: { [PITCH]: 0.5, [BYTE]: formula(1) }, rate, seconds: 1 })
+      counts.push(changes(out))
+      expect(changes(out), RATE_HZ[rate]).toBeLessThanOrEqual(RATE_HZ[rate] + 1)
+    }
+    expect(counts).toEqual([...counts].sort((a, b) => a - b))
+  })
+
+  it('restarts the formula when the button is held for 0.5 s, and then keeps the base rate', async () => {
+    for (const sampleRate of [48000, 44100]) {
+      const blocks = (s) => Math.round((s * sampleRate) / BLOCK)
+      // Hold from about 0.5 s to 1.2 s: the restart falls at about 1 s.
+      const c = { knobs: { [BYTE]: formula(1) }, button: [blocks(0.5), blocks(1.2)], seconds: 1.6, sampleRate }
+      const r = await byte(c)
+      const ref = rackReference({ ...c, ins: r.ins, btn: r.btn })
+      expect(worstDiff(r.out, ref.out), `${sampleRate} Hz`).toBe(0)
+      expect(r.settings.at(-1)).toBe(2)
+      // The restart changes the signal from the moment it falls.
+      const plain = await byte({ ...c, button: null })
+      // It falls 0.5 s after the hold starts, and shows at the next tick of
+      // the 16384 Hz base rate. Formula 1 plays t itself for small t, so the
+      // signal after a restart is unlike the plain one.
+      const first = r.out.findIndex((v, i) => v !== plain.out[i])
+      const due = (c.button[0] * BLOCK) / sampleRate + 0.5
+      expect(first / sampleRate - due, `${sampleRate} Hz`).toBeGreaterThan(-2 / sampleRate)
+      expect(first / sampleRate - due, `${sampleRate} Hz`).toBeLessThan(1 / 16384 + 3 / sampleRate)
+      // A short hold changes the base rate, and the JS copy follows it too.
+      const tap = { ...c, button: [blocks(0.5), blocks(0.5) + 3] }
+      const rt = await byte(tap)
+      const reft = rackReference({ ...tap, ins: rt.ins, btn: rt.btn })
+      expect(worstDiff(rt.out, reft.out), `${sampleRate} Hz tap`).toBe(0)
+      expect(rt.settings.at(-1)).toBe(3)
+    }
+  })
+
+  it('reads the base rate setting back, and clamps a value out of range', async () => {
+    const { engine } = await load(desc)
+    for (const [v, want] of [
+      [0, 0],
+      [3, 3],
+      [9, 3],
+      [-1, 0],
+    ]) {
+      engine.setSetting(RATE, v)
+      expect(engine.settings()[RATE]).toBe(want)
+    }
+  })
+
+  it('lights the LED with the size of the output, dark at Level 0 and near full at the top', async () => {
+    const quiet = await byte({ knobs: { [LEVEL]: 0 }, seconds: 0.5 })
+    expect(quiet.lights.every((l) => l[0] === 0)).toBe(true)
+    const loud = await byte({ knobs: { [LEVEL]: 1, [BYTE]: formula(5) }, seconds: 0.5 })
+    expect(Math.max(...loud.lights.map((l) => l[0]))).toBeGreaterThan(0.99)
+    expect(loud.lights.every((l) => l[0] >= 0 && l[0] <= 1)).toBe(true)
+  })
+
+  it('restarts the voice and puts the base rate back to 16384 Hz on reset, and keeps the knobs', async () => {
+    const knobs = { [PITCH]: 0.8, [LEVEL]: 0.7, [BYTE]: formula(9) }
+    const r = await byte({ knobs, rate: 0, seconds: 0.7 })
+    r.engine.wm.wm_reset()
+    expect(r.engine.settings()[RATE]).toBe(2)
+    expect(r.engine.lights()[0]).toBe(0)
+    const fresh = await byte({ knobs, seconds: 0.01 })
+    // The fresh engine has run one block; run the reset one the same way.
+    render(r.engine, 0.01)
+    expect(worstDiff(render(r.engine, 0.5), render(fresh.engine, 0.5))).toBe(0)
+  })
+
+  it('puts a NaN knob back to its default', async () => {
+    const base = (await byte({ seconds: 0.5 })).out
+    for (const i of KNOBS) {
+      const { engine } = await load(desc)
+      engine.wm.wm_set_control(i, NaN)
+      expect(worstDiff(render(engine, 0.5), base), desc.controls[i].name).toBe(0)
+    }
+  })
+
+  it('selects formula 0 on a NaN at CV and ignores a NaN at IN2 and IN1, as the Rack module does', async () => {
+    const formula0 = (await byte({ seconds: 0.5 })).out
+    const nan = ['voltage', { volts: NaN }]
+    const cv = (await byte({ knobs: { [BYTE]: formula(7) }, sources: { [CV]: nan }, seconds: 0.5 })).out
+    expect(worstDiff(cv, formula0)).toBe(0)
+    const others = (await byte({ sources: { [IN1]: nan, [IN2]: nan }, seconds: 0.5 })).out
+    expect(worstDiff(others, formula0)).toBe(0)
+  })
+
+  it('stays inside +/-5 V with no NaN at every knob extreme and rate', async () => {
+    for (const pitch of [0, 1]) {
+      for (const level of [0, 1]) {
+        for (const sel of [0, 1]) {
+          for (let rate = 0; rate < 4; rate++) {
+            const knobs = { [PITCH]: pitch, [LEVEL]: level, [BYTE]: sel }
+            const { out } = await byte({ knobs, rate, seconds: 0.3 })
+            const label = `${JSON.stringify(knobs)} rate ${rate}`
+            expect(
+              out.every((v) => Number.isFinite(v) && v >= -5 && v <= 5),
+              label,
+            ).toBe(true)
+          }
+        }
+      }
+    }
+  })
+})
