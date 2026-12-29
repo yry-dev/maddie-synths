@@ -14834,3 +14834,364 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
     expect(Math.abs(risingZeroCrossings(r.out) - carrierHz(0.55))).toBeLessThanOrEqual(1)
   })
 })
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-filter')
+  const [FREQ, SHAPE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const MODE_SETTING = 0
+  const [TILT, LP, HP, BP] = [0, 1, 2, 3]
+  const sine = (pitch, level = 0.25) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+
+  // The knob mappings, as the core's comments state them.
+  const cutoffHz = (knob) => 20 * 800 ** knob
+  const resonanceQ = (knob) => 0.5 * 40 ** knob
+  const tiltDb = (knob) => -6 + 12 * knob
+  // The knob that gives Q = 1 / sqrt(2): there the -3 dB point of the
+  // low-pass and the high-pass is the cutoff.
+  const BUTTERWORTH = Math.log(Math.SQRT2) / Math.log(40)
+
+  // The analytic gain of a 2-pole state-variable filter made with the
+  // bilinear transform: the cutoff is prewarped, so the gain at the cutoff
+  // frequency is exact at every sample rate.
+  function svfGain(mode, fc, q, f, sampleRate) {
+    const x = Math.tan((Math.PI * f) / sampleRate) / Math.tan((Math.PI * fc) / sampleRate)
+    const den = Math.hypot(1 - x * x, x / q)
+    if (mode === LP) return 1 / den
+    if (mode === HP) return (x * x) / den
+    return x / den
+  }
+
+  // The wasm on the bench. run() returns the span it ran: the CV and IN2
+  // inputs, the output and the LED after each block.
+  async function filter({
+    freq = 0.5,
+    shape = 0.5,
+    mix = 1,
+    mode = TILT,
+    presses = 0,
+    source = sine(440),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = {
+        input: new Float32Array(blocks * BLOCK),
+        gate: new Float32Array(blocks * BLOCK),
+        out: new Float32Array(blocks * BLOCK),
+        lights: [],
+      }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.gate.set(engine.inputs[IN2].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(FREQ, freq)
+    engine.setControl(SHAPE, shape)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSource(CV, ...source)
+    // The button's trigger must see the button up for one block before the
+    // first press.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core smooths the knobs at 30 Hz, and a Q of 20 at 76 Hz rings for
+    // about 0.1 s: wait for both.
+    run(0.6)
+    return { engine, run }
+  }
+
+  // The gain at one frequency: output over input, from a 1 s run.
+  async function gainAt(opts, f) {
+    const { run } = await filter({ ...opts, source: sine(f, opts.level ?? 0.25), sampleRate: opts.sampleRate ?? SR })
+    const r = run(1)
+    const sr = opts.sampleRate ?? SR
+    const input = Math.sqrt(powerAt(r.input, f, sr))
+    expect(input, `input at ${f} Hz`).toBeGreaterThan(0.1 * (opts.level ?? 0.25))
+    return Math.sqrt(powerAt(r.out, f, sr)) / input
+  }
+  const db = (g) => 20 * Math.log10(g)
+  const peak = (xs) => Math.max(...xs.map(Math.abs))
+
+  it('starts with the audio source on the CV jack, in Tilt EQ', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([TILT])
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    for (const [name, mode] of [
+      ['low-pass', LP],
+      ['high-pass', HP],
+    ]) {
+      it(`puts the ${name} -3 dB point on 20 * 800 ** knob Hz at Q 0.707, at ${sampleRate} Hz`, async () => {
+        for (const knob of [0.3, 0.6, 0.9]) {
+          const g = await gainAt({ mode, freq: knob, shape: BUTTERWORTH, sampleRate }, cutoffHz(knob))
+          expect(Math.abs(db(g) + 3.01), `knob ${knob}`).toBeLessThan(0.05)
+        }
+      })
+    }
+  }
+
+  // Each filter mode against the analytic gain, over the cutoff and the
+  // resonance knobs, an octave either side of the cutoff and on it. A Q of
+  // 20 gives +26 dB at the cutoff, so the input is quiet enough to keep the
+  // output under the soft saturation's bend.
+  for (const [name, mode] of [
+    ['low-pass', LP],
+    ['high-pass', HP],
+    ['band-pass', BP],
+  ]) {
+    it(`gives the ${name} gain of a 2-pole state-variable filter at each cutoff and resonance`, async () => {
+      for (const freq of [0.35, 0.65]) {
+        for (const shape of [0, 0.5, 1]) {
+          const fc = cutoffHz(freq)
+          const q = resonanceQ(shape)
+          for (const f of [fc / 2, fc, fc * 2]) {
+            const g = await gainAt({ mode, freq, shape, level: 0.02 }, f)
+            const want = svfGain(mode, fc, q, f, SR)
+            expect(Math.abs(db(g) - db(want)), `freq ${freq} shape ${shape} at ${f.toFixed(0)} Hz`).toBeLessThan(0.1)
+          }
+        }
+      }
+    })
+  }
+
+  it('gives the resonance as the gain at the cutoff: Q 0.5, 3.16 and 20', async () => {
+    for (const shape of [0, 0.5, 1]) {
+      const g = await gainAt({ mode: LP, freq: 0.5, shape, level: 0.02 }, cutoffHz(0.5))
+      expect(Math.abs(g / resonanceQ(shape) - 1), `shape ${shape}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('tilts by -6 to +6 dB around the pivot, flat at the pivot and at noon', async () => {
+    // The pivot is 670 Hz, the geometric middle of 30 Hz and 15 kHz, so the
+    // two shelves are on their plateaus at the ends.
+    const freq = Math.log(Math.sqrt(30 * 15000) / 20) / Math.log(800)
+    for (const shape of [0, 0.25, 0.5, 0.75, 1]) {
+      const low = db(await gainAt({ freq, shape }, 30))
+      const pivot = db(await gainAt({ freq, shape }, cutoffHz(freq)))
+      const high = db(await gainAt({ freq, shape }, 15000))
+      expect(Math.abs(low + tiltDb(shape)), `low, shape ${shape}`).toBeLessThan(0.1)
+      expect(Math.abs(pivot), `pivot, shape ${shape}`).toBeLessThan(0.05)
+      expect(Math.abs(high - tiltDb(shape)), `high, shape ${shape}`).toBeLessThan(0.1)
+    }
+  })
+
+  it('moves the tilt pivot with the frequency knob', async () => {
+    // Full bright tilt: the pivot is at 0 dB, an octave above is boosted
+    // and an octave below is cut, for each pivot.
+    for (const freq of [0.3, 0.7]) {
+      const fc = cutoffHz(freq)
+      expect(Math.abs(db(await gainAt({ freq, shape: 1 }, fc)))).toBeLessThan(0.05)
+      expect(db(await gainAt({ freq, shape: 1 }, fc * 2))).toBeGreaterThan(1)
+      expect(db(await gainAt({ freq, shape: 1 }, fc / 2))).toBeLessThan(-1)
+    }
+  })
+
+  it('passes a 0.5 V sine at unity gain in Tilt EQ at noon', async () => {
+    // The soft saturation takes 0.02 dB off a 0.5 V sine; it takes 1.7 dB
+    // off a 5 V one.
+    const { run } = await filter({ source: sine(440, 0.5) })
+    const r = run(1)
+    expect(peak(r.input)).toBeGreaterThan(0.49)
+    const g = Math.sqrt(powerAt(r.out, 440, SR) / powerAt(r.input, 440, SR))
+    expect(Math.abs(db(g))).toBeLessThan(0.03)
+  })
+
+  it('stays inside +/-5 V with no NaN at full resonance, with a 5 V input on the cutoff, up to 16 kHz', async () => {
+    for (const mode of [LP, HP, BP]) {
+      for (const freq of [0, 0.5, 1]) {
+        const { run } = await filter({ mode, freq, shape: 1, source: sine(Math.min(cutoffHz(freq), 16000), 5) })
+        const r = run(0.5)
+        // A 16 kHz sine sampled at 48 kHz peaks at 5 * sin(60°) = 4.33 V.
+        expect(peak(r.input)).toBeGreaterThan(4.3)
+        expect(r.out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5)).toBe(true)
+        expect(peak(r.out), `mode ${mode} freq ${freq}`).toBeGreaterThan(4)
+        // The output clamp turns a NaN into a steady +5 V, which would pass
+        // the two lines above. A filter that still works swings both ways.
+        expect(span(r.out), `mode ${mode} freq ${freq}`).toBeGreaterThan(8)
+      }
+    }
+  })
+
+  it('blocks a steady 2 V input in High-pass and passes it in Low-pass', async () => {
+    const steady = ['voltage', { volts: 2 }]
+    const hp = (await filter({ mode: HP, freq: 0.3, source: steady })).run(0.5)
+    const lp = (await filter({ mode: LP, freq: 0.3, source: steady })).run(0.5)
+    expect(mean(hp.input)).toBeCloseTo(2, 5)
+    expect(Math.abs(mean(hp.out))).toBeLessThan(1e-3)
+    // The soft saturation bends 0.4 to 0.382: 1.91 V.
+    expect(Math.abs(mean(lp.out) - 1.91)).toBeLessThan(0.01)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await filter({ mode: LP, freq: 0.2, mix: 0, source: sine(2000, 5) })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the filtered output at mix 0.5', async () => {
+    const opts = { mode: LP, freq: 0.4, shape: 0.8, source: sine(330, 2) }
+    const half = (await filter({ ...opts, mix: 0.5 })).run(0.5)
+    const full = (await filter({ ...opts, mix: 1 })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(0.5)
+    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and filters it at 1 V', async () => {
+    const { engine, run } = await filter({ mode: LP, freq: 0.2, source: sine(2000, 5) })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    // Volts to the core's units and back rounds by a few float steps.
+    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.2)
+    // A 2 kHz sine through a 76 Hz low-pass: about -57 dB.
+    expect(peak(run(0.2).out)).toBeLessThan(0.05)
+  })
+
+  it('bypasses the filter for half of each beat with the bench clock on IN2 at 120 BPM', async () => {
+    const { engine, run } = await filter({ mode: LP, freq: 0.2, source: sine(2000, 5) })
+    engine.setSource(IN2, 'clock')
+    run(0.5)
+    const r = run(2)
+    let high = 0
+    let low = 0
+    for (let i = 0; i < r.out.length; i++) {
+      if (r.gate[i] > 1) {
+        high++
+        expect(Math.abs(r.out[i] - r.input[i])).toBeLessThan(1e-6)
+      } else if (i > 0 && r.gate[i - 1] <= 1) {
+        // Skip the first sample after a fall: the filter carries on from
+        // its own state, which the bypass did not touch.
+        low++
+        expect(Math.abs(r.out[i])).toBeLessThan(0.1)
+      }
+    }
+    expect(high / r.out.length).toBeCloseTo(0.5, 2)
+    expect(low / r.out.length).toBeGreaterThan(0.49)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Tilt, LP, HP, BP, Tilt', async () => {
+    const { engine, run } = await filter({ freq: 0.5, shape: 0.5, source: sine(100, 0.1) })
+    run(BLOCK / SR)
+    for (const want of [LP, HP, BP, TILT]) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / SR)
+      engine.setControl(MODE, 0)
+      run(BLOCK / SR)
+      expect(engine.settings()).toEqual([want])
+    }
+  })
+
+  it('sounds the mode that the button picked', async () => {
+    // A 100 Hz sine and a 566 Hz cutoff at Q 3.16: the low-pass passes it,
+    // the high-pass cuts it by 30 dB, the band-pass by 15 dB.
+    const fc = cutoffHz(0.5)
+    const q = resonanceQ(0.5)
+    for (const [presses, mode] of [
+      [1, LP],
+      [2, HP],
+      [3, BP],
+    ]) {
+      const g = await gainAt({ presses, level: 0.1 }, 100)
+      expect(Math.abs(db(g) - db(svfGain(mode, fc, q, 100, SR))), `presses ${presses}`).toBeLessThan(0.1)
+    }
+  })
+
+  it('moves the button on from the mode that the setting picked', async () => {
+    const { engine, run } = await filter({ mode: HP })
+    expect(engine.settings()).toEqual([HP])
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()).toEqual([BP])
+  })
+
+  it('ignores a mode setting outside 0 to 3', async () => {
+    const { engine } = await filter({ mode: BP })
+    for (const v of [-1, 4]) {
+      engine.setSetting(MODE_SETTING, v)
+      expect(engine.settings()).toEqual([BP])
+    }
+  })
+
+  it('goes back to Tilt EQ on reset', async () => {
+    const { engine, run } = await filter({ mode: HP, source: sine(100, 0.25) })
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([TILT])
+    run(0.2)
+    const r = run(1)
+    // Tilt EQ at noon is flat; the high-pass cut 100 Hz by 30 dB.
+    const g = Math.sqrt(powerAt(r.out, 100, SR) / powerAt(r.input, 100, SR))
+    expect(Math.abs(db(g))).toBeLessThan(0.05)
+  })
+
+  it('lights the LED with the output level and puts it out to exactly 0 in silence', async () => {
+    const { engine, run } = await filter({ source: sine(440, 5) })
+    const loud = run(0.5)
+    expect(Math.min(...loud.lights.slice(-20))).toBeGreaterThan(0.5)
+    engine.setSource(CV, 'off')
+    const quiet = run(3)
+    // The release must reach 0, not stop on a subnormal number.
+    expect(quiet.lights.at(-1)).toBe(0)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Low-pass with cutoff 0.9 (8.2 kHz) and resonance 1 (Q 20). The
+    // defaults are 0.5 for both: 566 Hz and Q 3.16, so a 566 Hz sine gains
+    // 3.16. A NaN clamped to 0 would give a 20 Hz cutoff and cut it.
+    const fc = cutoffHz(0.5)
+    const { engine, run } = await filter({ mode: LP, freq: 0.9, shape: 1, source: sine(fc, 0.02) })
+    engine.wm.wm_set_control(FREQ, NaN)
+    engine.wm.wm_set_control(SHAPE, NaN)
+    run(0.6)
+    const r = run(1)
+    const g = Math.sqrt(powerAt(r.out, fc, SR) / powerAt(r.input, fc, SR))
+    expect(Math.abs(g / resonanceQ(0.5) - 1)).toBeLessThan(0.01)
+  })
+})
+
+// Every effect: one bad sample on the audio jack must not stop it for good. A
+// filter state that holds a NaN stays NaN, and the output clamp then turns it
+// into a steady +5 V.
+describe('effects recover from a NaN on the audio input', () => {
+  const effects = modules.filter((m) => m.inputs.some((j) => j.kind === 'audio' && j.defaultSource === 'audio'))
+
+  for (const desc of effects) {
+    it(`${desc.slug} plays on after a NaN and after a huge voltage`, async () => {
+      const jack = desc.inputs.find((j) => j.kind === 'audio').index
+      for (const volts of [NaN, Infinity, 1e30]) {
+        const { engine } = await load(desc)
+        engine.setSource(jack, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+        render(engine, 0.2)
+        engine.setSource(jack, 'voltage', { volts })
+        const bad = render(engine, 0.1)
+        expect(bad.every(Number.isFinite), `${volts} V`).toBe(true)
+        engine.setSource(jack, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+        render(engine, 0.5)
+        const out = render(engine, 0.5)
+        expect(out.every(Number.isFinite), `${volts} V`).toBe(true)
+        expect(span(out), `${volts} V`).toBeGreaterThan(1)
+        expect(Math.abs(mean(out)), `${volts} V`).toBeLessThan(0.5)
+        expect(engine.lights().every(Number.isFinite), `${volts} V`).toBe(true)
+      }
+    })
+  }
+})

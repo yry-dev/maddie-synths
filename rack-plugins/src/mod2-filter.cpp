@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <FilterCore.h>  // Shared filter DSP (also used by mod2-filter firmware)
 
 /*
 	Filter — tilt EQ + resonant cleanup filters.
 
-	Port of firmwares/mod2-filter/mod2-filter.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-filter/mod2-filter.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Filter firmware:
@@ -27,10 +24,18 @@
 	firmware's second shift layer (BUTTON + POT2 = output trim) has no free knob
 	in Rack, so trim is fixed at unity here (use a downstream VCA). The mode
 	persists in the patch (firmware: flash).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press, and it makes POT1 and
+	POT2 pick up their old values after a shift turn. The LED only follows
+	the output level; the firmware also blinks the new mode's number on it.
+	IN2 uses a voltage threshold (high above 1 V); the firmware reads it as
+	a digital pin. The firmware DC-blocks its audio input to remove the
+	ADC's bias; a Rack input is already bipolar, so here the input goes to
+	the core as it is.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-filter/mod2-filter.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-filter/mod2-filter.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

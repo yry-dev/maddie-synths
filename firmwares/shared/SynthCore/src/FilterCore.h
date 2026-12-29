@@ -19,8 +19,10 @@
 // only). The expensive coefficient maths (tanf / powf / sqrtf) is *not* run per
 // sample — it is refreshed at control rate every kCoefRefresh samples from the
 // one-pole-smoothed parameters, so there is no zipper and no per-sample
-// transcendental in the audio path. The resonant output is soft-saturated
-// (sc::softSat) so max-resonance self-oscillation is usable, not a crash.
+// transcendental in the audio path. The wet output is soft-saturated
+// (sc::softSat), which bounds a resonant peak (up to Q = 20, +26 dB) and a
+// tilt boost. The SVF itself is linear and its damping never reaches zero,
+// so it rings at high resonance but does not self-oscillate.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -176,14 +178,24 @@ struct FilterCore {
     }
   }
 
+  // One step of a one-pole smoother. Near its target the step snaps to it:
+  // toward a target of 0 (mix, cutoff or resonance fully down) the value
+  // would decay into the subnormal range and stay there, as ledEnv did.
+  static inline void smoothTo(float& x, float target, float coef) {
+    x += (target - x) * coef;
+    if (fabsf(target - x) < 1e-6f) x = target;
+  }
+
   // Advance one sample of `dt` seconds; returns the wet/dry + trimmed output.
   float process(float in, float dt) {
+    in = audioIn(in);  // a NaN would stay in the filter states (sc_math.h)
+
     // One-pole smooth every user parameter (no zipper on knob moves).
     const float ps = onePoleCoef(kParamSmoothHz, dt);
-    cutoffSm += (cutoffPot - cutoffSm) * ps;
-    shapeSm += (shapePot - shapeSm) * ps;
-    wetSm += (wet - wetSm) * ps;
-    trimSm += (trim - trimSm) * ps;
+    smoothTo(cutoffSm, cutoffPot, ps);
+    smoothTo(shapeSm, shapePot, ps);
+    smoothTo(wetSm, wet, ps);
+    smoothTo(trimSm, trim, ps);
 
     // Control-rate coefficient refresh — keeps tanf/powf out of the audio path.
     if (--coefCtr <= 0) {
@@ -208,8 +220,9 @@ struct FilterCore {
     }
 
     // Soft-saturate the wet path only (dry stays a clean bypass at wet=0):
-    // bounds a +6 dB tilt boost and keeps max-resonance self-oscillation
-    // usable rather than a blow-up.
+    // bounds a +6 dB tilt boost and a resonant peak. The curve starts to
+    // bend well below full scale: a +/-1 sine at a flat setting comes out
+    // 1.7 dB down with 6% THD.
     wetSig = softSat(wetSig);
 
     // Wet/dry mix, then output trim.
@@ -218,6 +231,11 @@ struct FilterCore {
     // LED envelope follows the output level (fast attack, slow release).
     const float mag = fabsf(out);
     ledEnv += (mag - ledEnv) * onePoleCoef(mag > ledEnv ? 200.0f : 8.0f, dt);
+    // In silence the release decays into the subnormal range after about
+    // 1.7 s and stays there, because the decrement rounds to zero. A
+    // subnormal is slow on a desktop or browser FPU that does not flush it,
+    // and an LED at 1e-6 is dark, so flush it like the SVF states.
+    if (ledEnv < 1e-6f) ledEnv = 0.0f;
 
     return out;
   }

@@ -436,6 +436,17 @@
         "Effect",
         "Ring modulator"
       ]
+    },
+    {
+      "slug": "mod2-filter",
+      "name": "Filter",
+      "description": "Tilt EQ and resonant low-pass / high-pass / band-pass cleanup filter. Port of the mod2-filter firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Filter",
+        "Equalizer",
+        "Effect"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -500,17 +511,6 @@
       "tags": [
         "Effect",
         "Phaser"
-      ]
-    },
-    {
-      "slug": "mod2-filter",
-      "name": "Filter",
-      "description": "Tilt EQ and resonant low-pass / high-pass / band-pass cleanup filter. Port of the mod2-filter firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Filter",
-        "Equalizer",
-        "Effect"
       ]
     },
     {

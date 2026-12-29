@@ -57,6 +57,7 @@ void init(Plugin* p) {
 	p->addModel(modelDistortion);
 	p->addModel(modelBitcrusher);
 	p->addModel(modelRingMod);
+	p->addModel(modelFilter);
 	// WIP: the modules below are Claude-generated maddie synths originals (no
 	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
@@ -69,7 +70,6 @@ void init(Plugin* p) {
 	// p->addModel(modelFlanger);
 	// p->addModel(modelPhaser);
 	// mod2 FX batch (WIP: all Claude-generated originals, see note above)
-	// p->addModel(modelFilter);
 	// p->addModel(modelDynamics);
 	// p->addModel(modelComb);
 	// p->addModel(modelKarplus);
