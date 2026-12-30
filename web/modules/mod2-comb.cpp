@@ -38,7 +38,12 @@
 		                               feedback is off and the ring stops
 		input 1    AUDIO_INPUT      -> audio in, +/-5 V (the CV jack)
 		output 0   AUDIO_OUTPUT     -> audio, +/-5 V
-		light 0    ENERGY_LIGHT     -> Follows the comb's resonant energy
+		light 0    ENERGY_LIGHT     -> The ring alone: dark with Feedback at
+		                               the center, brighter toward either
+		                               end, fades as the ring dies, dark
+		                               while IN2 is high. A press of the
+		                               Mode button blinks the new mode's
+		                               number (mode + 1 flashes).
 
 	controls[] holds each control in the Rack param's own range, so the copy
 	of process() reads controls[X_CONTROL] where the Rack module reads
@@ -54,12 +59,13 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; the
-	LED does not blink the mode's number). The web module adds these:
+	Quantize setting does not blink). The web module adds these:
 
 	- The mode is also a setting. In the Rack module the mode is button
 	  state only, and the panel does not show it. Here the button and the
 	  setting change the same core.mode, so the page shows the active mode
-	  and the reader can pick one directly.
+	  and the reader can pick one directly. A mode picked from the setting
+	  does not blink the LED: the page already shows it.
 	- Damping is a setting with eleven steps. In the Rack module it is a
 	  continuous slider in the context menu (on the hardware, BUTTON + POT2).
 	  A web module setting is an integer choice, so the damping moves in
@@ -68,12 +74,13 @@
 	  has no saved state, so every page load starts at Feedback, Quantize on
 	  and 30 %. The Rack module keeps the mode and the quantize in the patch.
 	- The web module shows the labeled panel only.
-	- wm_reset() also clears the button and the LED, and sets the damping
-	  back to 30 %.
+	- wm_reset() also clears the button, the blink code and the LED, and
+	  sets the damping back to 30 %.
 	- Controls change once per block (128 samples, about 3 ms at 48 kHz), not
 	  once per sample, and the LED changes once per block too. The jacks are
 	  still read sample by sample. The Mode button acts on the first sample
-	  of a block. The core smooths the tune, the feedback, the mix and the
+	  of a block, and the blink code counts its 120 ms phases in whole
+	  blocks. The core smooths the tune, the feedback, the mix and the
 	  damping, so a block step does not click.
 	- Rack never holds a NaN param. Here a NaN control goes back to its
 	  default, so it cannot reach the core.
@@ -112,6 +119,7 @@ uint32_t arenaLen = (uint32_t)(48000.f / sc::kCombMinFreq) + 16;
 sc::CombCore core;
 sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::BooleanTrigger modeButton;
+sc::BlinkCode blink;  // the firmware's mode-number blink code
 bool quantize = true;  // semitone-quantized tune (firmware: long-press toggle)
 int dampStep = DAMP_DEFAULT_STEP;
 
@@ -148,6 +156,7 @@ void wm_reset() {
 	dampStep = DAMP_DEFAULT_STEP;
 
 	modeButton.reset();
+	blink.reset();
 	lights[ENERGY_LIGHT] = 0.f;
 }
 
@@ -192,8 +201,10 @@ void wm_process(int n) {
 
 	// Mode button: controls are constant across a block, so the edge test
 	// runs once per block.
-	if (modeButton.process(controls[MODE_CONTROL] > 0.5f))
+	if (modeButton.process(controls[MODE_CONTROL] > 0.5f)) {
 		core.mode = (core.mode + 1) % sc::COMB_MODE_COUNT;
+		blink.start(core.mode + 1);
+	}
 
 	// Same pot mappings as the firmware.
 	core.freqHz = sc::combFreqHz(controls[TUNE_CONTROL], quantize);
@@ -212,6 +223,8 @@ void wm_process(int n) {
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}
 
-	// The LED follows the comb's resonant energy, as on the hardware.
-	lights[ENERGY_LIGHT] = core.ledLevel();
+	// The LED shows the ring, or the blink code while it runs, as on the
+	// hardware.
+	blink.process(n * dt);
+	lights[ENERGY_LIGHT] = blink.level(core.ledLevel());
 }

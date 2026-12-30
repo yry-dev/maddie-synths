@@ -1,7 +1,7 @@
 {
   "slug": "mod2-comb",
   "name": "Comb",
-  "description": "Comb: a tuned comb filter for the audio on the CV jack. The first knob sets the pitch (20 Hz to 2 kHz, in semitones while Quantize is on), the second the feedback (to the right, all harmonics ring; to the left, odd harmonics ring an octave lower), the third the mix. The button or the Mode setting picks feedback, feedforward (notches) or a nested all-pass, and the Damping setting darkens the ring. A gate on IN2 stops the feedback.",
+  "description": "Comb: a tuned comb filter for the audio on the CV jack. The first knob sets the pitch (20 Hz to 2 kHz, in semitones while Quantize is on), the second the feedback (to the right, all harmonics ring; to the left, odd harmonics ring an octave lower), the third the mix. The button or the Mode setting picks feedback, feedforward (notches) or a nested all-pass, and the Damping setting darkens the ring. A gate on IN2 stops the feedback. The LED shows only the ring that the feedback adds, so it is dark with the feedback knob at the center and gets brighter toward either end; a press of the button blinks the new mode's number.",
   "panel": { "svg": "mod2-comb.svg", "width": 19.8, "height": 128.5 },
   "controls": [
     {
@@ -48,7 +48,7 @@
       "choices": ["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"]
     }
   ],
-  "lights": [{ "index": 0, "name": "Resonant energy", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "lights": [{ "index": 0, "name": "Ring (blinks the mode on a press)", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
   "inputs": [
     {
       "index": 0,

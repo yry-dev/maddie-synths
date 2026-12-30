@@ -12,7 +12,9 @@
 		POT2 (A1) -> Feedback (bipolar: CCW negative comb, CW positive)
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> mode: Feedback / Feedforward / Both (nested all-pass)
-		LED       -> follows the comb's resonant energy
+		LED       -> the ring alone: dark with Feedback at the center, brighter
+		             toward either end, fades as the ring dies, dark while
+		             IN2 is high; blinks the mode's number on a press
 		IN1       -> (spare on hardware; no port here)
 		IN2       -> feedback kill gate (>1 V = choke the ring)
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
@@ -28,13 +30,16 @@
 	With no shift layer, the button changes the mode when it goes down; the
 	firmware waits for the release of a short press (under 600 ms), toggles
 	the quantize on a long press, and makes POT1 and POT2 pick up their old
-	values after a shift turn. The LED only follows the resonant energy; the
-	firmware also blinks the new mode's number on it, and two flashes for a
-	quantize toggle. IN2 uses a voltage threshold (high above 1 V); the
-	firmware reads it as a digital pin. As on the firmware, the audio input
-	goes through a DC blocker with an 11.67 Hz corner (sc::InputDcBlocker
-	keeps that corner at every rate), so an offset on the input does not
-	build up in the loop.
+	values after a shift turn. As on the firmware, a press blinks the new
+	mode's number on the LED (mode + 1 flashes, 120 ms on and off, from
+	sc::BlinkCode); here the blink starts on the press. The firmware blinks
+	twice for a quantize toggle. Here the Quantize menu item shows its own
+	state, so it does not blink, and a patch load does not blink either.
+	IN2 uses a voltage threshold (high above 1 V); the firmware reads it
+	as a digital pin. As on the firmware, the audio input goes through a
+	DC blocker with an 11.67 Hz corner (sc::InputDcBlocker keeps that
+	corner at every rate), so an offset on the input does not build up in
+	the loop.
 	The delay arena is sized for Rack's engine rate; the firmware runs at
 	36,621 Hz. The core keeps the tuning at any rate, and gives the damping
 	low-pass the hardware's response in hertz, so the ring sounds as it does
@@ -80,6 +85,7 @@ struct Comb : Mod2Module {
 	bool quantize = true;  // semitone-quantized tune (firmware: long-press toggle)
 
 	dsp::BooleanTrigger modeButton;
+	sc::BlinkCode blink;  // the firmware's mode-number blink code
 
 	Comb() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -114,6 +120,7 @@ struct Comb : Mod2Module {
 	void onReset() override {
 		core.reset();
 		inputDc.reset();
+		blink.reset();
 		core.mode = sc::COMB_FEEDBACK;
 		quantize = true;
 	}
@@ -140,8 +147,10 @@ struct Comb : Mod2Module {
 	}
 
 	void process(const ProcessArgs& args) override {
-		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f))
+		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f)) {
 			core.mode = (core.mode + 1) % sc::COMB_MODE_COUNT;
+			blink.start(core.mode + 1);
+		}
 
 		// Same pot mappings as the firmware.
 		core.freqHz = sc::combFreqHz(params[TUNE_PARAM].getValue(), quantize);
@@ -157,8 +166,10 @@ struct Comb : Mod2Module {
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 
-		// LED follows the comb's resonant energy, as on hardware.
-		lights[ENERGY_LIGHT].setBrightness(core.ledLevel());
+		// The LED shows the ring, or the blink code while it runs, as on the
+		// hardware.
+		blink.process(args.sampleTime);
+		lights[ENERGY_LIGHT].setBrightness(blink.level(core.ledLevel()));
 	}
 };
 

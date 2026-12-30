@@ -17778,9 +17778,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     // The LED level must reach 0, not stop on a subnormal number. The
     // feedback, mix and damping smoothers snap the same way, but they do not
     // reach the output when they are near 0, so no test here can see them.
+    // The LED shows the ring alone, on a square-root scale. This 1 V sine
+    // at full feedback lights it to 0.88 (measured); the first LED, which
+    // followed the whole wet signal, was above 0.9.
     const engine = await comb({ tune: knobFor(220) })
     const loud = play(engine, sineWave(220, 0.5, SR, 1))
-    expect(loud.lights.at(-1)).toBeGreaterThan(0.9)
+    expect(loud.lights.at(-1)).toBeGreaterThan(0.7)
     play(engine, new Float32Array(BLOCK))
     runSilent(engine, 10)
     expect(engine.lights()[0]).toBe(0)
@@ -17863,6 +17866,150 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     expect(span(a.ins[CV])).toBeGreaterThan(9)
     expect(worstDiff(a.outs[0], a.ins[CV])).toBeGreaterThan(0.5)
     expect(worstDiff(a.outs[0], b.outs[0])).toBe(0)
+  })
+  // The LED shows the ring alone: |feedback * loop low-pass output|, the
+  // part of the signal that the comb adds to the input, smoothed by two
+  // 8 Hz one-poles; the light is the square root of 1.2 times that. A
+  // sawtooth of our own, so that no test here depends on Math.random.
+  const sawWave = (hz, seconds, sampleRate = SR, volts = 5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * (2 * ((hz * i) / sampleRate - Math.floor((hz * i) / sampleRate)) - 1),
+    )
+  const meanLight = (out, fromBlock) => mean(out.lights.slice(fromBlock))
+
+  it('keeps the LED dark with the Feedback knob at its center, with a full-scale saw, in each mode', async () => {
+    // At zero feedback the comb adds no ring, so the LED is exactly 0
+    // however loud the input is. The first LED followed the whole wet
+    // signal: this saw held it at full brightness in every mode.
+    for (const mode of [FB, FF, BOTH]) {
+      const engine = await comb({ tune: knobFor(220), feedback: 0.5, mode })
+      const xs = sawWave(220, 1)
+      const out = play(engine, xs)
+      expect(span(xs)).toBeGreaterThan(9.9)
+      expect(span(out), `mode ${mode}`).toBeGreaterThan(5)
+      expect(Math.max(...out.lights), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`brightens the LED as the Feedback knob moves to either side, in each mode, at ${sampleRate} Hz`, async () => {
+      // A half-scale 220 Hz saw into a comb tuned to 220 Hz. The ring grows
+      // with |feedback| in every mode, so the LED rises from the center out
+      // to each end of the knob. Measured to the right, at knobs 0.7 and 1:
+      // 0.42 and 0.94 in Feedback and Both (one loop, one LED), 0.35 and
+      // 0.55 in Feedforward. To the left, a 220 Hz saw has no partial on the
+      // odd harmonics of 110 Hz, so the Feedback ring is weaker there: 0.39
+      // at the end.
+      for (const mode of [FB, FF, BOTH]) {
+        const level = async (pot) => {
+          const engine = await comb({ tune: knobFor(220), feedback: pot, mode, sampleRate })
+          const out = play(engine, sawWave(220, 1.5, sampleRate, 2.5))
+          return meanLight(out, Math.round((1 * sampleRate) / BLOCK))
+        }
+        const right = []
+        const left = []
+        for (const step of [0, 1, 2, 3, 4, 5]) {
+          right.push(await level(0.5 + step / 10))
+          left.push(await level(0.5 - step / 10))
+        }
+        for (const side of [left, right]) {
+          expect(side[0], `mode ${mode}`).toBe(0)
+          for (let i = 1; i < side.length; i++)
+            expect(side[i], `mode ${mode} step ${i}: ${side.map((v) => v.toFixed(2))}`).toBeGreaterThan(
+              side[i - 1] + 0.02,
+            )
+        }
+        // Clearly lit but not pinned at a knob of 0.7, and near full at the
+        // end where the comb rings most.
+        expect(right[2], `mode ${mode}`).toBeGreaterThan(0.25)
+        expect(right[2], `mode ${mode}`).toBeLessThan(0.6)
+        expect(right[5], `mode ${mode}`).toBeGreaterThan(mode === FF ? 0.4 : 0.8)
+      }
+    })
+  }
+
+  it('fades the LED with the ring after the input stops, and goes dark when the ring has died', async () => {
+    // The two 8 Hz one-poles alone take the LED from 1 to below 1e-9 in
+    // 1 s (time constant 20 ms). At full feedback the ring itself lasts for
+    // seconds, so a LED still lit 1 s and 3 s after the input stops shows
+    // the ring (measured: 0.28 and 0.14). The int16 line ends the ring at
+    // exactly 0, and the LED with it (measured: 0 from 6 s on). At a knob of
+    // 0.75 (feedback 0.5) the ring dies in a few periods: 0 at 0.5 s.
+    const after = async (pot) => {
+      const engine = await comb({ tune: knobFor(220), feedback: pot })
+      expect(play(engine, sawWave(220, 1)).lights.at(-1), `pot ${pot}`).toBeGreaterThan(0.5)
+      const out = play(engine, new Float32Array(8 * SR))
+      return (t) => out.lights[Math.round((t * SR) / BLOCK) - 1]
+    }
+    const full = await after(1)
+    expect(full(1)).toBeGreaterThan(0.15)
+    expect(full(3)).toBeGreaterThan(0.05)
+    expect(full(8)).toBe(0)
+    const mid = await after(0.75)
+    expect(mid(0.5)).toBe(0)
+  })
+
+  it('takes the LED dark within one block of a gate on IN2', async () => {
+    // The gate chokes the ring at once, and the core puts the LED at 0 on
+    // the first sample of the gate. The page reads the LED once per block.
+    const engine = await comb({ tune: knobFor(220), feedback: 1 })
+    const before = play(engine, sawWave(220, 1))
+    expect(before.lights.at(-1)).toBeGreaterThan(0.9)
+    const gate = new Float32Array(BLOCK).fill(5)
+    const after = play(engine, sawWave(220, BLOCK / SR), gate)
+    expect(after.lights[0]).toBe(0)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`blinks the new mode's number on a press, 120 ms on and off, then shows the ring again, at ${sampleRate} Hz`, async () => {
+      // A press steps the mode and starts the blink: mode + 1 flashes at
+      // full brightness, 120 ms each with 120 ms dark between them, and no
+      // dark phase after the last. The page reads the LED once per block,
+      // so each phase is 120 ms to within one block. A ring under it lights
+      // the LED at a level between 0 and 1, so the blink shows as runs of
+      // exactly 1 and exactly 0 in the trace, and the ring comes back after.
+      const block = BLOCK / sampleRate
+      const engine = await comb({ tune: knobFor(220), feedback: 0.8, sampleRate })
+      play(engine, sawWave(220, 1, sampleRate, 2.5))
+      for (const flashes of [2, 3, 1]) {
+        // Straight to the glue: the bench would hold the press until its
+        // own next block.
+        engine.wm.wm_set_control(MODE, 1)
+        const pressed = play(engine, sawWave(220, block, sampleRate, 2.5))
+        engine.wm.wm_set_control(MODE, 0)
+        const rest = play(engine, sawWave(220, 1, sampleRate, 2.5))
+        const trace = [...pressed.lights, ...rest.lights]
+        // Runs of equal values from the press on, while the LED is exactly
+        // 0 or 1.
+        const runs = []
+        let i = 0
+        while (i < trace.length && (trace[i] === 0 || trace[i] === 1)) {
+          let j = i
+          while (j < trace.length && trace[j] === trace[i]) j++
+          runs.push({ v: trace[i], n: j - i })
+          i = j
+        }
+        expect(
+          runs.map((r) => r.v),
+          `${flashes} flashes`,
+        ).toEqual(Array.from({ length: 2 * flashes - 1 }, (_, k) => (k % 2 ? 0 : 1)))
+        for (const r of runs)
+          expect(Math.abs(r.n * block - 0.12), `${flashes} flashes: ${runs.map((x) => x.n)}`).toBeLessThanOrEqual(block)
+        expect(trace[i]).toBeGreaterThan(0.2)
+        expect(trace[i]).toBeLessThan(0.9)
+        expect(engine.settings()[0]).toBe(flashes - 1)
+      }
+    })
+  }
+
+  it('does not blink when the Mode setting changes', async () => {
+    // The page shows the setting, so only the button blinks the LED.
+    const engine = await comb({ tune: knobFor(220), feedback: 0.5 })
+    play(engine, new Float32Array(BLOCK))
+    engine.setSetting(MODE_SETTING, BOTH)
+    const out = play(engine, new Float32Array(SR / 2))
+    expect(Math.max(...out.lights)).toBe(0)
   })
 })
 

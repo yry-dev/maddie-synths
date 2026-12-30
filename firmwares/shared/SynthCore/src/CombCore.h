@@ -26,6 +26,23 @@
 // end so high feedback settles into a rounded, sine-ish tone instead of a buzz.
 // Pitch is expected pre-quantized when the caller wants it — see combFreqHz().
 //
+// The LED (ledLevel()) shows the ring alone: fb times the loop low-pass
+// output, the part of the signal that the comb adds to the input. It is the
+// same term in every mode. In Feedback and Both it is what recirculates
+// (the two modes run the same loop, so their LED is the same); in
+// Feedforward it is the delayed copy, so the LED shows how deep the notches
+// are. With the feedback knob at the centre the term is exactly 0, so the
+// LED is dark however loud the input is. The first version followed the
+// whole wet signal, which is the input at zero feedback: a steady input held
+// the LED at full brightness at every knob setting. The term is smoothed by
+// two 8 Hz one-poles, so the LED fades as the ring decays. At full feedback
+// after a full-scale 220 Hz saw stops, it falls below 0.1 after 3.6 s
+// (36,621 Hz) to 3.7 s (48 kHz) and reaches 0 after 5.2 to 5.4 s, when the
+// int16 line ends the ring; at a knob of 0.9, below 0.1 after 0.16 s. With
+// the comb tuned to 20 Hz and a 20 Hz saw in, the LED moves by at most 0.09
+// at the note's rate (one 6 Hz one-pole: 0.18). While IN2 is high the LED
+// is 0 at once.
+//
 // The delay memory is a caller-provided int16 arena over sc::DelayLine — static
 // SRAM in firmware, a std::vector sized per engine rate in Rack. Size it for the
 // lowest tuned frequency (combArenaSamples()). The fractional (interpolated)
@@ -97,6 +114,16 @@ constexpr float kCombHwFs = 150000000.0f / 4096.0f;
 // 36,621 Hz to 96 kHz); the worst case is a high note at full damping.
 constexpr float kCombDampStep = 2.5e-5f;
 
+// LED gain. ledLevel() is the square root of the smoothed |ring| times this,
+// so that a quiet ring still shows and a loud one is not pinned at once.
+// Measured with a 220 Hz saw into a comb tuned to 220 Hz, 30 % damping, at
+// 36,621 Hz and 48 kHz (feedback knob at 0.6, 0.7, 0.8, 0.9, 1.0):
+//   Feedback, full-scale saw:  0.35 0.53 0.69 0.85 1.00
+//   Feedback, half-scale saw:  0.26 0.42 0.57 0.75 0.94
+//   Feedforward, full scale:   0.34 0.49 0.60 0.69 0.77
+// 0 at the centre in every mode.
+constexpr float kCombLedGain = 1.2f;
+
 // POT1 -> tuned frequency (Hz). `quantize` snaps to the nearest equal-tempered
 // semitone (the default on hardware); free-tune otherwise. Shared so firmware
 // and Rack tune identically.
@@ -138,7 +165,8 @@ struct CombCore {
   float dampSmooth = 0.3f;           // smoothed damping amount
   float wetSmooth = 0.5f;            // smoothed wet/dry
   float loopLp = 0.0f;               // one-pole LP state in the feedback path
-  float energy = 0.0f;               // smoothed |wet| for the LED
+  float energyIn = 0.0f;             // smoothed |ring| for the LED, stage 1
+  float energy = 0.0f;               // smoothed |ring| for the LED, stage 2
   float dampCoef = 0.99f;            // loop low-pass coefficient (cached)
   float dampCoefFor = -1.0f;         // dampSmooth that dampCoef was made for
                                      // (-1: make it on the next sample)
@@ -158,13 +186,17 @@ struct CombCore {
     dampSmooth = damping;
     wetSmooth = wet;
     loopLp = 0.0f;
+    energyIn = 0.0f;
     energy = 0.0f;
     dampCoefFor = -1.0f;
     primed = false;
   }
 
-  // 0..1 brightness for the panel LED — follows the comb's resonant energy.
-  float ledLevel() const { return clampf(energy * 3.0f, 0.0f, 1.0f); }
+  // 0..1 brightness for the panel LED: the ring alone, not the input (see
+  // the top of this file). The square root runs here, not in process().
+  // The sketch's ISR reads it once per sample: sqrtf is no transcendental,
+  // and the RP2350's FPU has a square-root instruction.
+  float ledLevel() const { return clampf(sqrtf(energy * kCombLedGain), 0.0f, 1.0f); }
 
   // Flush denormals in the recirculating state (cheap, keeps the loop fast
   // during long silences at high feedback).
@@ -308,11 +340,18 @@ struct CombCore {
       }
     }
 
-    const float mag = fabsf(wetSig);
-    energy += (mag - energy) * onePoleCoef(6.0f, dt);
+    // The LED follows the ring: fb * loopLp is what the comb adds to the
+    // input, in every mode, and exactly 0 at zero feedback.
+    const float mag = fabsf(fb * loopLp);
+    const float ledCoef = onePoleCoef(8.0f, dt);
+    energyIn += (mag - energyIn) * ledCoef;
+    energy += (energyIn - energy) * ledCoef;
     // In silence the LED level would decay into the subnormal range and stay
-    // there. Near its input it snaps to it; the error is below 1e-6.
-    if (fabsf(mag - energy) < 1e-6f) energy = mag;
+    // there. Near its input each stage snaps to it; the error is below 1e-6.
+    if (fabsf(mag - energyIn) < 1e-6f) energyIn = mag;
+    if (fabsf(energyIn - energy) < 1e-6f) energy = energyIn;
+    // The gate chokes the ring at once, so the LED goes dark at once too.
+    if (fbKill) energyIn = energy = 0.0f;
 
     return in + (wetSig - in) * wetSmooth;
   }

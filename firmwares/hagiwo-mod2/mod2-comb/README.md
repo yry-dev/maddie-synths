@@ -22,7 +22,7 @@ this is the single, precise, performable one.)
 | IN1 | (spare — possible tune S&H trigger) |
 | IN2 | Feedback kill gate |
 | BUTTON short | Mode: FB comb / FF comb / Both (nested) |
-| LED | Follows resonant energy |
+| LED | The ring only: dark at centre feedback, brighter toward either end, fades with the ring, dark while IN2 is high; blinks the mode number on a press |
 
 ## Implementation plan
 
