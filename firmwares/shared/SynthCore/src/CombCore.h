@@ -26,22 +26,25 @@
 // end so high feedback settles into a rounded, sine-ish tone instead of a buzz.
 // Pitch is expected pre-quantized when the caller wants it — see combFreqHz().
 //
-// The LED (ledLevel()) shows the ring alone: fb times the loop low-pass
-// output, the part of the signal that the comb adds to the input. It is the
-// same term in every mode. In Feedback and Both it is what recirculates
-// (the two modes run the same loop, so their LED is the same); in
-// Feedforward it is the delayed copy, so the LED shows how deep the notches
-// are. With the feedback knob at the centre the term is exactly 0, so the
-// LED is dark however loud the input is. The first version followed the
-// whole wet signal, which is the input at zero feedback: a steady input held
-// the LED at full brightness at every knob setting. The term is smoothed by
-// two 8 Hz one-poles, so the LED fades as the ring decays. At full feedback
-// after a full-scale 220 Hz saw stops, it falls below 0.1 after 3.6 s
-// (36,621 Hz) to 3.7 s (48 kHz) and reaches 0 after 5.2 to 5.4 s, when the
-// int16 line ends the ring; at a knob of 0.9, below 0.1 after 0.16 s. With
-// the comb tuned to 20 Hz and a 20 Hz saw in, the LED moves by at most 0.09
-// at the note's rate (one 6 Hz one-pole: 0.18). While IN2 is high the LED
-// is 0 at once.
+// The LED (ledLevel()) shows the ring: fb times the loop low-pass output,
+// the part that recirculates. It is the same term in every mode. Feedback
+// and Both run the same loop, so their LED is the same; in Feedforward the
+// term is the delayed copy times its gain, so the LED shows how deep the
+// notches are. With the feedback knob at the center the term is 0, so the
+// LED is dark however loud the input is. In Both a center knob still
+// passes a delayed copy of the input (the mix turns it into notches), but
+// that copy does not recirculate, and the LED stays dark. The first version
+// followed the whole wet signal, which is the input at zero feedback: a
+// steady input held the LED at full brightness at every knob setting.
+// The term is smoothed by two 8 Hz one-poles, so the LED fades as the ring
+// decays. At full feedback after a full-scale 220 Hz saw stops, it falls
+// below 0.1 after 2.8 s (36,621 Hz) to 2.9 s (48 kHz) and reaches 0 after
+// 3.6 to 3.8 s, when the ring drops under the LED floor; at a knob of 0.9,
+// 0 after 0.16 s. With the comb tuned to 20 Hz and a 20 Hz saw in, the LED
+// moves by at most 0.09 at the note's rate (one 6 Hz one-pole: 0.18). With
+// a 10 Hz saw in, it moves by up to 0.17 in Feedback and Both and 0.25 in
+// Feedforward, where it follows the input's own 10 Hz shape. While IN2 is
+// high the LED is 0 at once.
 //
 // The delay memory is a caller-provided int16 arena over sc::DelayLine — static
 // SRAM in firmware, a std::vector sized per engine rate in Rack. Size it for the
@@ -114,15 +117,30 @@ constexpr float kCombHwFs = 150000000.0f / 4096.0f;
 // 36,621 Hz to 96 kHz); the worst case is a high note at full damping.
 constexpr float kCombDampStep = 2.5e-5f;
 
-// LED gain. ledLevel() is the square root of the smoothed |ring| times this,
-// so that a quiet ring still shows and a loud one is not pinned at once.
-// Measured with a 220 Hz saw into a comb tuned to 220 Hz, 30 % damping, at
-// 36,621 Hz and 48 kHz (feedback knob at 0.6, 0.7, 0.8, 0.9, 1.0):
-//   Feedback, full-scale saw:  0.35 0.53 0.69 0.85 1.00
-//   Feedback, half-scale saw:  0.26 0.42 0.57 0.75 0.94
-//   Feedforward, full scale:   0.34 0.49 0.60 0.69 0.77
-// 0 at the centre in every mode.
+// LED gain. ledLevel() is the square root of (the smoothed |ring| less
+// kCombLedFloor) times this, so that a quiet ring still shows and a loud
+// one is not pinned at once. Measured with a 220 Hz saw into a comb tuned
+// to 220 Hz, 30 % damping, at 36,621 Hz and 48 kHz (feedback knob at 0.6,
+// 0.7, 0.8, 0.9, 1.0):
+//   Feedback, full-scale saw:  0.33 0.52 0.68 0.84 1.00
+//   Feedback, half-scale saw:  0.24 0.40 0.57 0.74 0.93
+//   Feedback, saw at 0.05:     0    0.10 0.18 0.32 0.67
+//   Feedforward, full scale:   0.33 0.48 0.59 0.68 0.76
+// 0 at the center in every mode.
 constexpr float kCombLedGain = 1.2f;
+
+// LED floor, subtracted from the smoothed |ring| before the square root.
+// The feedback knob has no dead zone, and one ADC count off the center is
+// a feedback of 0.002; the square root would lift that ring to a glow
+// (0.03 for a full-scale saw at 0.001 off the center, 0.065 at 0.004).
+// With the floor, the LED is exactly 0 within 0.004 of the center (about
+// four ADC counts) for a full-scale saw or full-scale noise, in every mode,
+// at 36,621 Hz and 48 kHz: the largest smoothed |ring| there is 0.0054. At
+// 0.006 off it is 0 or 0.013, and at 0.02 off it reads 0.10 to 0.15. The
+// floor also blanks rings that are both quiet and short: with a 0.05 input,
+// the feedback knob from 0.3 to 0.6 in Feedback and Both and from 0.4 to
+// 0.6 in Feedforward gives a dark LED.
+constexpr float kCombLedFloor = 0.008f;
 
 // POT1 -> tuned frequency (Hz). `quantize` snaps to the nearest equal-tempered
 // semitone (the default on hardware); free-tune otherwise. Shared so firmware
@@ -192,11 +210,14 @@ struct CombCore {
     primed = false;
   }
 
-  // 0..1 brightness for the panel LED: the ring alone, not the input (see
+  // 0..1 brightness for the panel LED: the ring, not the input (see
   // the top of this file). The square root runs here, not in process().
   // The sketch's ISR reads it once per sample: sqrtf is no transcendental,
   // and the RP2350's FPU has a square-root instruction.
-  float ledLevel() const { return clampf(sqrtf(energy * kCombLedGain), 0.0f, 1.0f); }
+  float ledLevel() const {
+    const float e = energy - kCombLedFloor;
+    return e > 0.0f ? clampf(sqrtf(e * kCombLedGain), 0.0f, 1.0f) : 0.0f;
+  }
 
   // Flush denormals in the recirculating state (cheap, keeps the loop fast
   // during long silences at high feedback).
@@ -340,8 +361,8 @@ struct CombCore {
       }
     }
 
-    // The LED follows the ring: fb * loopLp is what the comb adds to the
-    // input, in every mode, and exactly 0 at zero feedback.
+    // The LED follows the ring: fb * loopLp, the part that recirculates,
+    // in every mode, and exactly 0 at zero feedback.
     const float mag = fabsf(fb * loopLp);
     const float ledCoef = onePoleCoef(8.0f, dt);
     energyIn += (mag - energyIn) * ledCoef;

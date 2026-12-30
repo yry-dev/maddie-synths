@@ -14,13 +14,14 @@ presses cycle the mode: Feedback (resonant) / Feedforward (non-resonant notches)
 free-tune. Hold BUTTON + turn POT1 for wet/dry mix, hold BUTTON + turn POT2 for
 damping (a low-pass in the feedback path that rounds the ring) — both persisted
 to flash with the mode and the quantize flag. IN2 kills the feedback while high
-(chokes the ring). The LED shows the ring: only the part that the feedback
-adds to the input, not the input itself. It is dark with the feedback knob at
-the centre, gets brighter toward either end, fades as the ring dies, and goes
-dark at once while IN2 is high. In Feedforward it shows how deep the notches
-are. A short press blinks the new mode's number (mode + 1 flashes, 120 ms on
-and off); a long press blinks twice. DSP lives in the shared sc::CombCore
-(also used by the VCV Rack port).
+(chokes the ring). The LED shows the ring, the part of the signal that
+recirculates, not the input. It is dark with the feedback knob at the center
+(in Both, a center knob still passes a delayed copy of the input, which does
+not recirculate), gets brighter toward either end, fades as the ring dies,
+and goes dark at once while IN2 is high. In Feedforward it shows how deep the
+notches are. A short press blinks the new mode's number (mode + 1 flashes,
+120 ms on and off, then 120 ms dark); a long press blinks twice. DSP lives in
+the shared sc::CombCore (also used by the VCV Rack port).
 
 Key Variables:
   A0 -> Tune (20 Hz - 2 kHz, semitone-quantized; BTN held: wet/dry mix)
@@ -58,7 +59,8 @@ Version History:
   - 1.1 The LED shows the ring alone. It used to follow the whole wet
         signal, so any steady input held it at full brightness at every
         feedback setting. The blink code now runs on sc::BlinkCode, which
-        the Rack and web modules share; the timing is the same.
+        the Rack and web modules share. It adds 120 ms of dark after the
+        last flash, so over a lit ring the count reads as n dark gaps.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication

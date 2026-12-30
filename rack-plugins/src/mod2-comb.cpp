@@ -12,9 +12,12 @@
 		POT2 (A1) -> Feedback (bipolar: CCW negative comb, CW positive)
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> mode: Feedback / Feedforward / Both (nested all-pass)
-		LED       -> the ring alone: dark with Feedback at the center, brighter
-		             toward either end, fades as the ring dies, dark while
-		             IN2 is high; blinks the mode's number on a press
+		LED       -> the ring (the part that recirculates), not the input:
+		             dark with Feedback at the center, brighter toward
+		             either end, fades as the ring dies, dark while IN2 is
+		             high; blinks the mode's number on a press. In Both a
+		             center knob still passes a delayed copy of the input,
+		             which does not recirculate, so the LED is dark.
 		IN1       -> (spare on hardware; no port here)
 		IN2       -> feedback kill gate (>1 V = choke the ring)
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
@@ -31,8 +34,9 @@
 	firmware waits for the release of a short press (under 600 ms), toggles
 	the quantize on a long press, and makes POT1 and POT2 pick up their old
 	values after a shift turn. As on the firmware, a press blinks the new
-	mode's number on the LED (mode + 1 flashes, 120 ms on and off, from
-	sc::BlinkCode); here the blink starts on the press. The firmware blinks
+	mode's number on the LED (mode + 1 flashes, 120 ms on and off, and
+	120 ms dark after the last, from sc::BlinkCode); here the blink starts
+	on the press. The firmware blinks
 	twice for a quantize toggle. Here the Quantize menu item shows its own
 	state, so it does not blink, and a patch load does not blink either.
 	IN2 uses a voltage threshold (high above 1 V); the firmware reads it

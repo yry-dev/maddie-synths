@@ -38,12 +38,17 @@
 		                               feedback is off and the ring stops
 		input 1    AUDIO_INPUT      -> audio in, +/-5 V (the CV jack)
 		output 0   AUDIO_OUTPUT     -> audio, +/-5 V
-		light 0    ENERGY_LIGHT     -> The ring alone: dark with Feedback at
-		                               the center, brighter toward either
+		light 0    ENERGY_LIGHT     -> The ring, the part that
+		                               recirculates, not the input: dark
+		                               with Feedback at the center (in
+		                               Both a center knob still passes a
+		                               delayed copy, which does not
+		                               recirculate), brighter toward either
 		                               end, fades as the ring dies, dark
 		                               while IN2 is high. A press of the
 		                               Mode button blinks the new mode's
-		                               number (mode + 1 flashes).
+		                               number (mode + 1 flashes, then
+		                               120 ms dark).
 
 	controls[] holds each control in the Rack param's own range, so the copy
 	of process() reads controls[X_CONTROL] where the Rack module reads

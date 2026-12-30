@@ -17867,16 +17867,48 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     expect(worstDiff(a.outs[0], a.ins[CV])).toBeGreaterThan(0.5)
     expect(worstDiff(a.outs[0], b.outs[0])).toBe(0)
   })
-  // The LED shows the ring alone: |feedback * loop low-pass output|, the
-  // part of the signal that the comb adds to the input, smoothed by two
-  // 8 Hz one-poles; the light is the square root of 1.2 times that. A
-  // sawtooth of our own, so that no test here depends on Math.random.
+
+  // The LED shows the ring: |feedback * loop low-pass output|, the part
+  // that recirculates, smoothed by two 8 Hz one-poles; the light is the
+  // square root of 1.2 times (that less a floor of 0.008). A sawtooth and a
+  // seeded noise of our own, so that no test here depends on Math.random.
   const sawWave = (hz, seconds, sampleRate = SR, volts = 5) =>
     Float32Array.from(
       { length: Math.round(seconds * sampleRate) },
       (_, i) => volts * (2 * ((hz * i) / sampleRate - Math.floor((hz * i) / sampleRate)) - 1),
     )
   const meanLight = (out, fromBlock) => mean(out.lights.slice(fromBlock))
+  function seededNoise(seconds, sampleRate = SR, volts = 5) {
+    let state = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      return volts * ((state / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  it('keeps the LED dark within 0.004 of the Feedback knob center, and lights it at 0.02 off, in each mode', async () => {
+    // The knob has no dead zone: one ADC count is 0.001 of it. Without the
+    // floor, a full-scale saw lit the LED to 0.046 at 0.002 off the center
+    // and 0.065 at 0.004 off. The largest smoothed |ring| at 0.004 off is
+    // 0.0054, under the floor of 0.008. At 0.02 off the LED reads 0.10 to
+    // 0.15 (measured).
+    for (const mode of [FB, FF, BOTH]) {
+      for (const [name, xs] of [
+        ['saw', sawWave(220, 1)],
+        ['noise', seededNoise(1)],
+      ]) {
+        expect(span(xs)).toBeGreaterThan(9.9)
+        for (const off of [-0.004, -0.002, 0.002, 0.004]) {
+          const out = play(await comb({ tune: knobFor(220), feedback: 0.5 + off, mode }), xs)
+          expect(Math.max(...out.lights), `mode ${mode} ${name} ${off}`).toBe(0)
+        }
+        for (const off of [-0.02, 0.02]) {
+          const out = play(await comb({ tune: knobFor(220), feedback: 0.5 + off, mode }), xs)
+          expect(out.lights.at(-1), `mode ${mode} ${name} ${off}`).toBeGreaterThan(0.05)
+        }
+      }
+    }
+  })
 
   it('keeps the LED dark with the Feedback knob at its center, with a full-scale saw, in each mode', async () => {
     // At zero feedback the comb adds no ring, so the LED is exactly 0
@@ -17897,10 +17929,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
       // A half-scale 220 Hz saw into a comb tuned to 220 Hz. The ring grows
       // with |feedback| in every mode, so the LED rises from the center out
       // to each end of the knob. Measured to the right, at knobs 0.7 and 1:
-      // 0.42 and 0.94 in Feedback and Both (one loop, one LED), 0.35 and
-      // 0.55 in Feedforward. To the left, a 220 Hz saw has no partial on the
-      // odd harmonics of 110 Hz, so the Feedback ring is weaker there: 0.39
-      // at the end.
+      // 0.41 and 0.94 in Feedback and Both (one loop, one LED), 0.33 and
+      // 0.54 in Feedforward. To the left, a 220 Hz saw has no partial on the
+      // odd harmonics of 110 Hz, so the Feedback ring is weaker there: 0.37
+      // at the end. The smallest step is 0.02, from knob 0.1 to 0.
       for (const mode of [FB, FF, BOTH]) {
         const level = async (pot) => {
           const engine = await comb({ tune: knobFor(220), feedback: pot, mode, sampleRate })
@@ -17917,7 +17949,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
           expect(side[0], `mode ${mode}`).toBe(0)
           for (let i = 1; i < side.length; i++)
             expect(side[i], `mode ${mode} step ${i}: ${side.map((v) => v.toFixed(2))}`).toBeGreaterThan(
-              side[i - 1] + 0.02,
+              side[i - 1] + 0.01,
             )
         }
         // Clearly lit but not pinned at a knob of 0.7, and near full at the
@@ -17932,10 +17964,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
   it('fades the LED with the ring after the input stops, and goes dark when the ring has died', async () => {
     // The two 8 Hz one-poles alone take the LED from 1 to below 1e-9 in
     // 1 s (time constant 20 ms). At full feedback the ring itself lasts for
-    // seconds, so a LED still lit 1 s and 3 s after the input stops shows
-    // the ring (measured: 0.28 and 0.14). The int16 line ends the ring at
-    // exactly 0, and the LED with it (measured: 0 from 6 s on). At a knob of
-    // 0.75 (feedback 0.5) the ring dies in a few periods: 0 at 0.5 s.
+    // seconds, so a LED still lit 1 s and 2 s after the input stops shows
+    // the ring (measured: 0.26 and 0.17). When the ring falls under the
+    // LED floor, the LED is 0 (measured: from 3.8 s on). At a knob of 0.75
+    // (feedback 0.5) the ring dies in a few periods: 0 at 0.5 s.
     const after = async (pot) => {
       const engine = await comb({ tune: knobFor(220), feedback: pot })
       expect(play(engine, sawWave(220, 1)).lights.at(-1), `pot ${pot}`).toBeGreaterThan(0.5)
@@ -17944,7 +17976,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     }
     const full = await after(1)
     expect(full(1)).toBeGreaterThan(0.15)
-    expect(full(3)).toBeGreaterThan(0.05)
+    expect(full(2)).toBeGreaterThan(0.05)
     expect(full(8)).toBe(0)
     const mid = await after(0.75)
     expect(mid(0.5)).toBe(0)
@@ -17964,8 +17996,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
   for (const sampleRate of [SR, 44100]) {
     it(`blinks the new mode's number on a press, 120 ms on and off, then shows the ring again, at ${sampleRate} Hz`, async () => {
       // A press steps the mode and starts the blink: mode + 1 flashes at
-      // full brightness, 120 ms each with 120 ms dark between them, and no
-      // dark phase after the last. The page reads the LED once per block,
+      // full brightness, 120 ms each, each followed by 120 ms dark (the last
+      // too). The page reads the LED once per block,
       // so each phase is 120 ms to within one block. A ring under it lights
       // the LED at a level between 0 and 1, so the blink shows as runs of
       // exactly 1 and exactly 0 in the trace, and the ring comes back after.
@@ -17993,7 +18025,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
         expect(
           runs.map((r) => r.v),
           `${flashes} flashes`,
-        ).toEqual(Array.from({ length: 2 * flashes - 1 }, (_, k) => (k % 2 ? 0 : 1)))
+        ).toEqual(Array.from({ length: 2 * flashes }, (_, k) => (k % 2 ? 0 : 1)))
         for (const r of runs)
           expect(Math.abs(r.n * block - 0.12), `${flashes} flashes: ${runs.map((x) => x.n)}`).toBeLessThanOrEqual(block)
         expect(trace[i]).toBeGreaterThan(0.2)
@@ -18002,6 +18034,25 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
       }
     })
   }
+
+  it('counts the flashes as dark gaps over a ring that is already lit', async () => {
+    // At full feedback a full-scale saw lights the LED to 0.76 or more in
+    // every mode, so a flash at 1 barely shows. The dark phase after each
+    // flash, the last one too, makes the count read as n dark gaps. Without
+    // the dark phase after the last flash, one flash showed no gap at all.
+    const engine = await comb({ tune: knobFor(220), feedback: 1 })
+    play(engine, sawWave(220, 1))
+    for (const flashes of [2, 3, 1]) {
+      engine.wm.wm_set_control(MODE, 1)
+      const pressed = play(engine, sawWave(220, BLOCK / SR))
+      engine.wm.wm_set_control(MODE, 0)
+      const rest = play(engine, sawWave(220, 1.5))
+      const trace = [...pressed.lights, ...rest.lights]
+      expect(trace.at(-1), `${flashes} flashes`).toBeGreaterThan(0.7)
+      const gaps = trace.filter((v, k) => v === 0 && trace[k - 1] !== 0).length
+      expect(gaps, `${flashes} flashes`).toBe(flashes)
+    }
+  })
 
   it('does not blink when the Mode setting changes', async () => {
     // The page shows the setting, so only the button blinks the LED.

@@ -192,26 +192,34 @@ struct ClockFollower {
 // --------------------------------------------------
 // The MOD2 LED blink code: after a button press, the LED flashes a count
 // (for example the new mode's number, mode + 1), 120 ms on and 120 ms off.
-// The count ends on the last flash, as on the hardware: the LED then goes
-// back to its normal display, with no dark phase after the last flash.
-// Time is in seconds, so the sketch's loop() can pass the milliseconds that
-// passed, and a Rack module or the web glue its dt per sample or per block.
+// A dark phase follows the last flash too, so the count reads as n dark
+// gaps when the LED was lit before the press. Then the LED goes back to its
+// normal display. Time is in seconds, so the sketch's loop() can pass the
+// milliseconds that passed, and a Rack module or the web glue its dt per
+// sample or per block.
 // --------------------------------------------------
 struct BlinkCode {
   static constexpr float kPhaseSec = 0.12f;
-  uint8_t phasesLeft = 0;  // phases still to show; odd = on, 0 = no blink
+  static constexpr uint8_t kMaxFlashes = 127;  // 2 * 127 phases fit a uint8_t
+  uint8_t phasesLeft = 0;  // phases still to show; even = on, 0 = no blink
   float phaseSec = 0.0f;   // seconds left in this phase
 
   void start(uint8_t flashes) {
-    phasesLeft = flashes > 0 ? (uint8_t)(2 * flashes - 1) : 0;
+    if (flashes > kMaxFlashes) flashes = kMaxFlashes;
+    phasesLeft = (uint8_t)(2 * flashes);
     phaseSec = kPhaseSec;
   }
   void reset() { phasesLeft = 0; }
   bool active() const { return phasesLeft > 0; }
 
-  // Advance `dt` seconds.
+  // Advance `dt` seconds. A NaN dt ends the blink: every comparison with a
+  // NaN is false, so without this check the blink would hold for good.
   void process(float dt) {
     if (phasesLeft == 0) return;
+    if (dt != dt) {
+      phasesLeft = 0;
+      return;
+    }
     phaseSec -= dt;
     while (phaseSec <= 0.0f && phasesLeft > 0) {
       phasesLeft--;
@@ -222,7 +230,7 @@ struct BlinkCode {
   // The LED level: the blink while it runs, else `normal`.
   float level(float normal) const {
     if (phasesLeft == 0) return normal;
-    return (phasesLeft & 1) ? 1.0f : 0.0f;
+    return (phasesLeft & 1) ? 0.0f : 1.0f;
   }
 };
 
