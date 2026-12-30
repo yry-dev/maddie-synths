@@ -73,7 +73,9 @@ constexpr float POT_MOVE_THRESHOLD = 0.04f;   // pot travel that counts as "move
 constexpr uint32_t SHORT_PRESS_MS  = 600;     // below = mode toggle, above = tap
 constexpr uint32_t SAVE_DELAY_MS   = 1500;    // settle time before a flash save
 constexpr uint32_t TAP_MAX_MS      = 4000;    // longest usable tap interval (chunk <= 2 s => interval <= ~4 s)
-// A clock is "present" while the last IN1 tick is under 4 chunk-lengths old.
+// Two IN1 ticks count as a clock period when they are less than 2 s apart.
+// The clock stays "present" while the last tick is younger than 4 periods
+// and younger than 2 s; then POT1 sets the time again.
 constexpr uint32_t CLOCK_MAX_PERIOD =
     (uint32_t)(sc::kReverseMaxChunkSec * mod2::AUDIO_FS);
 

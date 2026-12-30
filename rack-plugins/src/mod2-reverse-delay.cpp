@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <ReverseDelayCore.h>  // Shared reverse-delay DSP (also used by mod2-reverse-delay firmware)
 
 /*
 	Reverse Delay — classic ambient reverse echo.
 
-	Port of firmwares/mod2-reverse-delay/mod2-reverse-delay.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-reverse-delay/mod2-reverse-delay.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Reverse Delay firmware:
@@ -27,15 +24,29 @@
 	firmware's other shift layer (BUTTON + POT2 = grain "swell"/fade-in amount)
 	has no free knob, so it is exposed on the right-click context menu (default
 	0.35, as on the firmware); the button's long-press tap-tempo is dropped
-	(patch a clock into IN1 instead). The reverse buffer is sized for Rack's
-	engine rate, so the full 2 s chunk is available at any sample rate. The mode
-	persists in the patch (firmware: flash).
+	(patch a clock into IN1 instead). The mode and the swell persist in the
+	patch (firmware: flash, with the mix).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a press shorter than 600 ms, and it
+	makes POT1 and POT2 pick up their old values after a shift turn. The LED
+	only ramps with the sweep; the firmware also blinks the new mode's number
+	(1 to 3 flashes) on it.
+	IN1 and IN2 are digital pins on the hardware. Here IN1 is a Schmitt
+	trigger (high above 1 V, low below 0.1 V) and IN2 is high above 1 V.
+	The chunk follows the IN1 clock while a cable is in the jack: two edges
+	up to 8 s apart give a period, and the last period stays after the clock
+	stops. The firmware takes only periods shorter than 2 s, and it goes back
+	to POT1 when the last edge is older than 4 periods or older than 2 s.
+	The firmware DC-blocks its audio input to remove the ADC's bias; a Rack
+	input is already bipolar, so here the input goes to the core as it is.
+	The reverse buffer holds 4 s at Rack's engine rate (the firmware's holds
+	4 s at 36,621 Hz), so the full 2 s chunk is available at any sample rate.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-reverse-delay/mod2-reverse-delay.ino, a maddie synths
-	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
-	no conditions on derivative works.
+	Port of firmwares/hagiwo-mod2/mod2-reverse-delay/mod2-reverse-delay.ino, a
+	maddie synths original for the HAGIWO Mod2 platform released under CC0 1.0;
+	CC0 places no conditions on derivative works.
 */
 
 struct ReverseDelay : Mod2Module {

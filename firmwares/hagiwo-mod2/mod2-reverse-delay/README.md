@@ -22,7 +22,7 @@ and deserves its own character controls.
 | CV (A2) | Audio input |
 | IN1 | Clock / tap |
 | IN2 | Direction flip gate (momentary forward = "normal delay" pockets) |
-| BUTTON short | Mode: Reverse / Alternating (fwd, rev, fwd…) / Octave-up reverse (2× read) |
+| BUTTON short | Mode: Reverse / Alternating (rev, fwd, rev…) / Octave-up reverse (2× read) |
 | BUTTON long | Tap tempo |
 | LED | Ramps up during each reverse sweep (visualizes the swell) |
 

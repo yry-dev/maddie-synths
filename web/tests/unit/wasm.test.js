@@ -21826,6 +21826,544 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behav
   // no output sample, so no test here can see it.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-reverse-delay'))('mod2-reverse-delay behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-reverse-delay')
+  const [TIME, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, SWELL_SETTING] = [0, 1]
+  const [REVERSE, ALTERNATING, OCTAVE] = [0, 1, 2]
+
+  // The control laws, as the core's comments state them. The chunk is
+  // 0.1 * 20 ** knob seconds and the feedback is 0.95 * knob. With a clock
+  // on IN1, the knob picks one of eight ratios of the clock period, and the
+  // chunk stays inside 0.1 to 2 s. A new grain starts every half chunk
+  // (every quarter chunk in Octave-up, where a grain lives half as long).
+  const chunkSec = (knob) => 0.1 * 20 ** knob
+  const RATIOS = [1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4, 1, 3 / 2, 2]
+  const ratioOf = (knob) => RATIOS[Math.floor(knob * 7.999)]
+  const feedbackOf = (knob) => 0.95 * knob
+
+  // swell is the Swell setting's step: 0 to 20, each 5 %.
+  async function revDelay({ time = 0.5, feedback = 0, mix = 1, mode = REVERSE, swell = 7, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(SWELL_SETTING, swell)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // A jack with no signal gets 0 V. Returns the output and the LED after
+  // each block.
+  function play(engine, cv, { clock = null, flip = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, clock],
+        [IN2, flip],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the Mode button. The bench holds a press for one
+  // block of its own process(), so the press goes through it.
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / engine.transport.sampleRate)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / engine.transport.sampleRate)
+  }
+
+  // Silence with a click of `volts` at each sample index in `at`.
+  function clicks(sampleRate, seconds, at, volts = 2.5) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (const [i, v] of at) xs[i] = v ?? volts
+    return xs
+  }
+
+  const steady = (volts, seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate)).fill(volts)
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  // Noise from a fixed seed, so a test gives the same result on each run.
+  function seededNoise(n, volts, seed = 1) {
+    let s = seed
+    return Float32Array.from({ length: n }, () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return volts * ((s / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  // A clock of our own: a 10 V pulse 1 ms long at each time in `times`.
+  function pulses(sampleRate, seconds, times) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (const t of times)
+      xs.fill(10, Math.round(t * sampleRate), Math.round(t * sampleRate) + Math.round(sampleRate / 1000))
+    return xs
+  }
+
+  // The echoes of clicks: each run of samples above `thr` volts, closer
+  // than 1 ms together, counts as one echo at its largest sample.
+  function echoes(out, thr = 0.2) {
+    const found = []
+    for (let i = 0; i < out.length; i++) {
+      if (Math.abs(out[i]) < thr) continue
+      const last = found.at(-1)
+      if (last && i - last.end < 48) {
+        last.end = i
+        if (Math.abs(out[i]) > Math.abs(last.v)) Object.assign(last, { i, v: out[i] })
+      } else found.push({ i, v: out[i], end: i })
+    }
+    return found
+  }
+
+  // The time between grain starts, from the LED. The LED follows the newest
+  // grain from 0 up to 0.5, so it falls at each new grain.
+  function grainHopSeconds(lights, sampleRate, fromSecond) {
+    const from = Math.ceil((fromSecond * sampleRate) / BLOCK)
+    const drops = []
+    for (let b = from + 1; b < lights.length; b++) if (lights[b] < lights[b - 1] - 0.2) drops.push(b)
+    expect(drops.length).toBeGreaterThan(3)
+    return (((drops.at(-1) - drops[0]) / (drops.length - 1)) * BLOCK) / sampleRate
+  }
+
+  // The pitch inside the grains: the median time between rising zero
+  // crossings, each found to a fraction of a sample. Each grain starts
+  // the tone at a new phase, which splits its spectrum into lines one
+  // grain rate apart, so the strongest line is not the pitch. The median
+  // skips the few periods that a phase jump between grains disturbs.
+  function grainPitchHz(xs, sampleRate) {
+    const at = []
+    for (let i = 1; i < xs.length; i++)
+      if (xs[i - 1] < 0 && xs[i] >= 0) at.push(i - 1 + -xs[i - 1] / (xs[i] - xs[i - 1]))
+    const periods = at.slice(1).map((t, k) => t - at[k])
+    periods.sort((a, b) => a - b)
+    return sampleRate / periods[Math.floor(periods.length / 2)]
+  }
+
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+  const rmsOf = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // Where a reversed grain plays a click back. A grain that starts at
+  // sample t0 plays the input from t0 - a + 1 at t0 + a, so a click at
+  // sample c comes back at 2 * t0 + 1 - c. Grains start at sample 0 and
+  // then every half chunk, rounded up to a whole sample.
+  const grainStart = (k, chunkSamples) => k * Math.ceil(chunkSamples / 2)
+
+  it('starts with the audio source on the CV jack, nothing on IN1 or IN2, at Reverse and 35 % swell', async () => {
+    const jack = (i) => desc.inputs.find((j) => j.index === i)
+    expect(initialSourceKind(jack(CV))).toBe('audio')
+    expect(initialSourceKind(jack(IN1))).toBe('off')
+    expect(initialSourceKind(jack(IN2))).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([REVERSE, 7])
+  })
+
+  // A click a quarter chunk in is inside two reversed grains: the ones that
+  // start a half chunk and a whole chunk in. So it comes back twice, one
+  // chunk apart, and then never again with no feedback.
+  for (const sampleRate of [SR, 44100]) {
+    it(`plays a click back reversed at the chunk 0.1 * 20 ** knob s, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.25, 0.5, 0.75]) {
+        const L = chunkSec(knob) * sampleRate
+        const c = Math.round(L / 4)
+        const engine = await revDelay({ time: knob, sampleRate })
+        const out = play(engine, clicks(sampleRate, (2.5 * L) / sampleRate, [[c]]))
+        const found = echoes(out.subarray(c + 1))
+        expect(found.length, `knob ${knob}`).toBe(2)
+        for (const [n, k] of [
+          [0, 1],
+          [1, 2],
+        ]) {
+          const want = 2 * grainStart(k, L) + 1 - c
+          expect(Math.abs(found[n].i + c + 1 - want), `knob ${knob} echo ${n}`).toBeLessThanOrEqual(1)
+          expect(found[n].v, `knob ${knob} echo ${n}`).toBeGreaterThan(0.3)
+        }
+      }
+    })
+  }
+
+  // A reversed grain reads up to two chunks behind the write head, so a
+  // 2 s chunk needs a 4 s buffer: 1.5 MB at 192 kHz.
+  it('fits the full 2 s chunk at 192 kHz', async () => {
+    const sampleRate = 192000
+    const L = chunkSec(1) * sampleRate
+    const c = Math.round(L / 4)
+    const engine = await revDelay({ time: 1, sampleRate })
+    const out = play(engine, clicks(sampleRate, 4.2, [[c]]))
+    const found = echoes(out.subarray(c + 1))
+    expect(found.length).toBe(2)
+    expect(Math.abs(found[0].i + c + 1 - (2 * grainStart(1, L) + 1 - c))).toBeLessThanOrEqual(1)
+    expect(Math.abs(found[1].i + c + 1 - (2 * grainStart(2, L) + 1 - c))).toBeLessThanOrEqual(1)
+  })
+
+  // A pair of clicks, + then - 5 ms later. A reversed echo plays - first;
+  // a forward echo (Alternating, or with IN2 high) keeps + first. The pair
+  // starts a quarter chunk in. In Alternating the first grain is reversed
+  // and the second forward, so the pair comes back forward after 5/4 chunk
+  // (one chunk of plain delay, in the grain that starts at 1/2 chunk) and
+  // reversed after 7/4 chunk (in the grain that starts at 1 chunk). With IN2
+  // high every grain is forward, and both grains that hold the pair play it
+  // at 5/4 chunk.
+  it('reverses the order of a click pair in Reverse, alternates in Alternating, and keeps it with IN2 high', async () => {
+    const knob = 0.5
+    const L = chunkSec(knob) * SR
+    const c = Math.round(L / 4)
+    const gap = Math.round(0.005 * SR)
+    const input = clicks(SR, (2.2 * L) / SR, [
+      [c, 2.5],
+      [c + gap, -2.5],
+    ])
+    const pairs = (out) => {
+      const found = echoes(out.subarray(c + gap + 1))
+      expect(found.length % 2).toBe(0)
+      const result = []
+      for (let n = 0; n < found.length; n += 2) {
+        expect(found[n + 1].i - found[n].i).toBe(gap)
+        // The middle of the pair, in chunks from the start.
+        const middle = (found[n].i + found[n + 1].i) / 2 + c + gap + 1
+        result.push({ at: middle / L, firstSign: Math.sign(found[n].v) })
+      }
+      return result
+    }
+
+    const rev = pairs(play(await revDelay({ time: knob }), input))
+    expect(rev.length).toBe(2)
+    expect(rev.map((p) => p.firstSign)).toEqual([-1, -1])
+    expect(rev[0].at).toBeCloseTo(0.75, 1)
+    expect(rev[1].at).toBeCloseTo(1.75, 1)
+
+    const alt = pairs(play(await revDelay({ time: knob, mode: ALTERNATING }), input))
+    expect(alt.length).toBe(2)
+    expect(alt.map((p) => p.firstSign)).toEqual([1, -1])
+    expect(alt[0].at).toBeCloseTo(1.25, 1)
+    expect(alt[1].at).toBeCloseTo(1.75, 1)
+
+    const high = new Float32Array(input.length).fill(5)
+    const flip = pairs(play(await revDelay({ time: knob }), input, { flip: high }))
+    expect(flip.length).toBe(1)
+    expect(flip[0].firstSign).toBe(1)
+    expect(flip[0].at).toBeCloseTo(1.25, 1)
+  })
+
+  // The first grain after a reset must start alone. The core used to start
+  // two identical grains on the first sample in Reverse, and the pair
+  // outweighed the next grain: the first echo of a click came back at 0.64
+  // of the level of the same echo two chunks later. (In Alternating the
+  // pair was a forward and a reversed grain that both read the silence
+  // before the start, so it changed nothing that a test can hear.)
+  it('plays the first echo after a reset as loud as the same echo two chunks later', async () => {
+    for (const mode of [REVERSE]) {
+      const L = chunkSec(0.5) * SR
+      const c = Math.round(L / 4)
+      const c2 = c + 2 * Math.ceil(L / 2) * 2
+      const engine = await revDelay({ mode })
+      const found = echoes(play(engine, clicks(SR, (c2 + 2 * L) / SR, [[c], [c2]])))
+      // Skip the dry clicks (mix 1 has none) and pair each click with the
+      // echo that comes 3/4 chunk later.
+      const near = (t) => found.find((e) => Math.abs(e.i - t) < 8)
+      const first = near(2 * grainStart(1, L) + 1 - c)
+      const later = near(2 * grainStart(5, L) + 1 - c2)
+      expect(first, `mode ${mode}`).toBeDefined()
+      expect(later, `mode ${mode}`).toBeDefined()
+      expect(first.v / later.v, `mode ${mode}`).toBeGreaterThan(0.95)
+      expect(first.v / later.v, `mode ${mode}`).toBeLessThan(1.05)
+    }
+  })
+
+  // Octave-up reads each grain at twice the speed: one octave up, 1200
+  // cents. Reverse keeps the pitch.
+  for (const sampleRate of [SR, 44100]) {
+    it(`plays a 440 Hz sine at 880 Hz in Octave-up and at 440 Hz in Reverse, at ${sampleRate} Hz`, async () => {
+      for (const [mode, want] of [
+        [OCTAVE, 880],
+        [REVERSE, 440],
+      ]) {
+        const engine = await revDelay({ mode, swell: 0, sampleRate })
+        const out = play(engine, sineWave(440, 2, sampleRate))
+        const tail = out.subarray(Math.round(0.5 * sampleRate))
+        expect(span(tail)).toBeGreaterThan(1)
+        const c = cents(grainPitchHz(tail, sampleRate), want)
+        expect(Math.abs(c), `mode ${mode}: ${c.toFixed(2)} cents`).toBeLessThan(3)
+      }
+    })
+  }
+
+  // A steady voltage in, mix 1: each grain reads the same value, so the
+  // loop holds w = in + fb * w, and the output settles at in / (1 - fb)
+  // with fb = 0.95 * knob. The input is small, so the soft limiter in the
+  // write path stays linear.
+  for (const sampleRate of [SR, 44100]) {
+    it(`settles a steady input at in / (1 - 0.95 * knob) with feedback, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.5, 0.75]) {
+        const engine = await revDelay({ time: 0, feedback: knob, sampleRate })
+        const out = play(engine, steady(0.1, 4, sampleRate))
+        const got = mean(out.subarray(Math.round(3.5 * sampleRate)))
+        const want = 0.1 / (1 - feedbackOf(knob))
+        expect(Math.abs(got / want - 1), `knob ${knob}: ${got}`).toBeLessThan(0.03)
+      }
+    })
+  }
+
+  // out = in + (wet - in) * mix, with the wet signal settled at
+  // in / (1 - fb) as above.
+  it('mixes the dry input with the wet signal linearly', async () => {
+    const wet = 0.1 / (1 - feedbackOf(0.5))
+    for (const mix of [0, 0.5, 1]) {
+      const engine = await revDelay({ time: 0, feedback: 0.5, mix })
+      const out = play(engine, steady(0.1, 4))
+      const got = mean(out.subarray(Math.round(3.5 * SR)))
+      const want = 0.1 + (wet - 0.1) * mix
+      expect(Math.abs(got / want - 1), `mix ${mix}: ${got}`).toBeLessThan(0.03)
+    }
+    // At mix 0 the output is the input, sample for sample.
+    const engine = await revDelay({ mix: 0, feedback: 1 })
+    const xs = seededNoise(SR, 2)
+    expect(worstDiff(play(engine, xs), xs)).toBeLessThan(1e-6)
+  })
+
+  // At the top of the feedback knob (0.95) the loop stays below the
+  // output clamp: the write path's soft limiter and the int16 buffer hold
+  // it. A burst of loud noise and then 10 s of silence: the tail is still
+  // moving, inside +/-5 V and off the clamp.
+  it('stays bounded and moving for 10 s at full feedback, in each mode', async () => {
+    for (const mode of [REVERSE, ALTERNATING, OCTAVE]) {
+      const engine = await revDelay({ feedback: 1, mode })
+      const xs = new Float32Array(10 * SR)
+      xs.set(seededNoise(2 * SR, 5))
+      const out = play(engine, xs)
+      expect(out.every(Number.isFinite), `mode ${mode}`).toBe(true)
+      expect(shareAbove(out, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+      expect(span(out.subarray(2 * SR, 3 * SR)), `mode ${mode}`).toBeGreaterThan(1)
+      expect(rmsOf(out.subarray(9 * SR)), `mode ${mode}`).toBeGreaterThan(0)
+    }
+    // A loud steady input does not run away either.
+    const engine = await revDelay({ feedback: 1 })
+    const out = play(engine, seededNoise(10 * SR, 5))
+    expect(shareAbove(out, 4.9)).toBeLessThan(0.01)
+    expect(span(out.subarray(9 * SR))).toBeGreaterThan(1)
+  })
+
+  // With no feedback, a grain only holds what came in during the last two
+  // chunks, so the output is exactly 0 V two chunks after the input stops.
+  // With full feedback, the int16 buffer ends the tail: a click with a
+  // 0.2 s chunk is silent after 15 s at the hardware rate (the core's
+  // comment).
+  it('ends in exactly 0 V after the input stops', async () => {
+    const L = chunkSec(0.5)
+    const none = await revDelay({ feedback: 0 })
+    const xs = new Float32Array(Math.round((1 + 2 * L + 0.5) * SR))
+    xs.set(seededNoise(SR, 3))
+    const out = play(none, xs)
+    expect(span(out.subarray(0, SR))).toBeGreaterThan(1)
+    expect(out.subarray(Math.round((1 + 2 * L + 0.05) * SR)).every((v) => v === 0)).toBe(true)
+
+    const knob = Math.log(2) / Math.log(20) // a 0.2 s chunk
+    const full = await revDelay({ time: knob, feedback: 1 })
+    const tail = play(full, clicks(SR, 30, [[100]]))
+    expect(rmsOf(tail.subarray(4 * SR, 5 * SR))).toBeGreaterThan(1e-4)
+    expect(tail.subarray(25 * SR).every((v) => v === 0)).toBe(true)
+  })
+
+  // The feedback low-pass has the hardware's cutoff at every rate. It was
+  // a coefficient of 2 pi 4000 / fs, which put the cutoff at 6.8 kHz on the
+  // hardware and at 4 kHz at 96 kHz: a 5 kHz tail at 96 kHz fell 8.9 dB
+  // further in 3 s than on the hardware.
+  it('gives a 5 kHz feedback tail the same fall at 48 kHz and 96 kHz as at the hardware rate', async () => {
+    const fall = async (sampleRate) => {
+      const engine = await revDelay({ feedback: 1, sampleRate })
+      const xs = new Float32Array(4 * sampleRate)
+      xs.set(sineWave(5000, 0.2, sampleRate, 2.5))
+      const out = play(engine, xs)
+      const window = (a, b) => rmsOf(out.subarray(Math.round(a * sampleRate), Math.round(b * sampleRate)))
+      expect(window(0.5, 1)).toBeGreaterThan(0.1)
+      return 20 * Math.log10(window(3.5, 4) / window(0.5, 1))
+    }
+    const hardware = await fall(36621)
+    for (const sampleRate of [SR, 96000]) {
+      const got = await fall(sampleRate)
+      expect(
+        Math.abs(got - hardware),
+        `${sampleRate} Hz: ${got.toFixed(2)} dB, hardware ${hardware.toFixed(2)} dB`,
+      ).toBeLessThan(3)
+    }
+  })
+
+  // The swell is the fade-in of each grain. A longer fade-in makes the two
+  // grains that overlap share the output more evenly over a hop, so two
+  // grains of noise, which do not add in phase, lose less level.
+  it('raises the level of steady noise with the swell setting', async () => {
+    const level = async (swell) => {
+      const engine = await revDelay({ swell })
+      const xs = seededNoise(6 * SR, 1.5)
+      const out = play(engine, xs)
+      return 20 * Math.log10(rmsOf(out.subarray(SR)) / rmsOf(xs.subarray(SR)))
+    }
+    const low = await level(0)
+    const high = await level(20)
+    expect(low).toBeLessThan(-1)
+    expect(high - low).toBeGreaterThan(0.6)
+  })
+
+  it('steps the mode with the button, and the Mode setting picks it directly', async () => {
+    const { engine } = await load(desc)
+    // One block with the button up first: the button's trigger has no state
+    // before its first block.
+    renderJacks(engine, BLOCK / SR)
+    const seen = [engine.settings()[MODE_SETTING]]
+    for (let n = 0; n < 3; n++) {
+      press(engine)
+      seen.push(engine.settings()[MODE_SETTING])
+    }
+    expect(seen).toEqual([REVERSE, ALTERNATING, OCTAVE, REVERSE])
+    engine.setSetting(MODE_SETTING, OCTAVE)
+    press(engine)
+    expect(engine.settings()[MODE_SETTING]).toBe(REVERSE)
+  })
+
+  it('ramps the LED from 0 to 0.5 across each half chunk, the time between grains', async () => {
+    for (const knob of [0, 0.5]) {
+      const engine = await revDelay({ time: knob })
+      const out = play(engine, seededNoise(3 * SR, 1))
+      const tail = out.lights.slice(Math.round(SR / BLOCK))
+      expect(Math.max(...tail)).toBeGreaterThan(0.45)
+      expect(Math.max(...tail)).toBeLessThan(0.55)
+      expect(Math.min(...tail)).toBeLessThan(0.05)
+      const hop = grainHopSeconds(out.lights, SR, 0.5)
+      expect(Math.abs(hop / (chunkSec(knob) / 2) - 1), `knob ${knob}`).toBeLessThan(0.02)
+    }
+  })
+
+  // The bench clock at 120 BPM is 2 Hz. Its first edge is at sample 0,
+  // where the trigger has no low state yet, so the edges at 0.5 s and 1 s
+  // measure the first period. The middle of the knob is the ratio 2/3, so
+  // the chunk is 1/3 s.
+  it('locks the chunk to 2/3 of the bench clock period at 120 BPM', async () => {
+    const engine = await revDelay({ time: 0.5 })
+    engine.setSource(IN1, 'clock')
+    engine.setSource(CV, 'audio', { wave: 3, pitch: 110, level: 2, mode: 0 })
+    const lights = []
+    for (let b = 0; b < Math.ceil((4 * SR) / BLOCK); b++) {
+      engine.process()
+      lights.push(engine.lights()[0])
+    }
+    const hop = grainHopSeconds(lights, SR, 1.5)
+    expect(Math.abs(hop / (0.5 * ratioOf(0.5) * 0.5) - 1)).toBeLessThan(0.02)
+  })
+
+  it('sets the chunk to the knob ratio of the clock period, inside 0.1 to 2 s', async () => {
+    for (const [period, knob] of [
+      [0.6, 0],
+      [0.6, 0.3],
+      [0.6, 1],
+      [1.5, 1],
+      [0.2, 0],
+    ]) {
+      const engine = await revDelay({ time: knob })
+      const times = Array.from({ length: Math.floor(9 / period) }, (_, k) => 0.01 + k * period)
+      const out = play(engine, seededNoise(9 * SR, 1), { clock: pulses(SR, 9, times) })
+      const want = Math.min(2, Math.max(0.1, period * ratioOf(knob)))
+      const hop = grainHopSeconds(out.lights, SR, 2)
+      expect(Math.abs(hop / (want / 2) - 1), `period ${period} knob ${knob}`).toBeLessThan(0.02)
+    }
+  })
+
+  // The firmware's rule: the clock leads while its last edge is younger
+  // than 4 periods and younger than 2 s. Two edges further apart than 2 s
+  // are not a clock.
+  it('goes back to the knob when the clock stops, and ignores edges more than 2 s apart', async () => {
+    const knobChunk = chunkSec(0.5)
+    const stops = await revDelay({ time: 0.5 })
+    const times = Array.from({ length: 10 }, (_, k) => 0.01 + k * 0.3)
+    const out = play(stops, seededNoise(9 * SR, 1), { clock: pulses(SR, 9, times) })
+    // The last edge is at 2.71 s, so the knob leads from 3.91 s.
+    const lights = out.lights
+    const clocked = grainHopSeconds(lights.slice(0, Math.round((2.7 * SR) / BLOCK)), SR, 1)
+    expect(Math.abs(clocked / ((0.3 * ratioOf(0.5)) / 2) - 1)).toBeLessThan(0.02)
+    const after = grainHopSeconds(lights, SR, 4.6)
+    expect(Math.abs(after / (knobChunk / 2) - 1)).toBeLessThan(0.02)
+
+    const slow = await revDelay({ time: 0.5 })
+    const slowTimes = [0.01, 2.51, 5.01, 7.51]
+    const slowOut = play(slow, seededNoise(9 * SR, 1), { clock: pulses(SR, 9, slowTimes) })
+    const hop = grainHopSeconds(slowOut.lights, SR, 1)
+    expect(Math.abs(hop / (knobChunk / 2) - 1)).toBeLessThan(0.02)
+  })
+
+  // IN1 and IN2 are read as edges and levels. A NaN is neither high nor
+  // low, so the output is the same as with 0 V on the jack.
+  it('treats a NaN on IN1 or IN2 as 0 V, in each mode', async () => {
+    const xs = seededNoise(2 * SR, 2)
+    for (const mode of [REVERSE, ALTERNATING, OCTAVE]) {
+      const clean = play(await revDelay({ mode, feedback: 0.5 }), xs)
+      expect(span(clean)).toBeGreaterThan(1)
+      const nans = new Float32Array(xs.length).fill(NaN)
+      for (const jacks of [{ clock: nans }, { flip: nans }]) {
+        const got = play(await revDelay({ mode, feedback: 0.5 }), xs, jacks)
+        expect(worstDiff(got, clean), `mode ${mode} ${Object.keys(jacks)[0]}`).toBe(0)
+      }
+    }
+  })
+
+  // One bad sample counts as silence. Noise at 2 V stays far below the
+  // output clamp here, so a bad sample that reached the output (the clamp
+  // turns it into 5 V) shows as one sample above 4.5 V.
+  it('plays on after a NaN, an infinity or a huge sample on the audio input, in each mode', async () => {
+    for (const mode of [REVERSE, ALTERNATING, OCTAVE]) {
+      for (const bad of [NaN, Infinity, 1e30]) {
+        const engine = await revDelay({ mode, feedback: 1, mix: 0.5, time: 0 })
+        const xs = seededNoise(3 * SR, 2)
+        xs[SR] = bad
+        const out = play(engine, xs)
+        expect(out.every(Number.isFinite), `mode ${mode} ${bad}`).toBe(true)
+        expect(shareAbove(out, 4.5), `mode ${mode} ${bad}`).toBe(0)
+        expect(span(out.subarray(2 * SR)), `mode ${mode} ${bad}`).toBeGreaterThan(1)
+      }
+    }
+  })
+
+  // A NaN control goes back to its default: the chunk knob to 0.5 (0.447 s),
+  // the feedback to 0.4 (a steady input settles at 1 / (1 - 0.38)), the
+  // mix to 0.5.
+  it('puts a NaN control back to its default', async () => {
+    const chunk = await revDelay({ time: 0.9 })
+    chunk.setControl(TIME, NaN)
+    const out = play(chunk, seededNoise(3 * SR, 1))
+    expect(Math.abs(grainHopSeconds(out.lights, SR, 1) / (chunkSec(0.5) / 2) - 1)).toBeLessThan(0.02)
+
+    const fb = await revDelay({ time: 0, feedback: 0 })
+    fb.setControl(FEEDBACK, NaN)
+    fb.setControl(MIX, NaN)
+    const dc = play(fb, steady(0.1, 4))
+    const wet = 0.1 / (1 - feedbackOf(0.4))
+    const want = 0.1 + (wet - 0.1) * 0.5
+    expect(Math.abs(mean(dc.subarray(Math.round(3.5 * SR))) / want - 1)).toBeLessThan(0.03)
+  })
+
+  // Fixes in the core that the output cannot show, so no test here guards
+  // them: the core snaps its smoothers and its feedback low-pass to 0 in
+  // silence (they stopped at subnormal values; the output was 0 either
+  // way), and it clamps a NaN control (the glue already puts a NaN control
+  // back to its default).
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

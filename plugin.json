@@ -596,6 +596,17 @@
         "Granular",
         "Sampler"
       ]
+    },
+    {
+      "slug": "mod2-reverse-delay",
+      "name": "Reverse Delay",
+      "description": "Classic ambient reverse echo \u2014 chunked reverse playback with swelling pre-echo trails, re-reversing feedback, and Reverse/Alternating/Octave-up modes. Port of the mod2-reverse-delay firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Delay",
+        "Effect",
+        "Granular"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -609,17 +620,6 @@
         "Effect",
         "Physical modeling",
         "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-reverse-delay",
-      "name": "Reverse Delay",
-      "description": "Classic ambient reverse echo \u2014 chunked reverse playback with swelling pre-echo trails, re-reversing feedback, and Reverse/Alternating/Octave-up modes. Port of the mod2-reverse-delay firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Delay",
-        "Effect",
-        "Granular"
       ]
     },
     {
