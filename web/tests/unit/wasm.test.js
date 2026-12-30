@@ -23341,6 +23341,27 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator
     expect(Math.abs(c), `${c.toFixed(2)} cents`).toBeLessThan(3)
   })
 
+  // The core rebuilds its filters at most once in 32 samples. A control that
+  // moves during that wait sets a pending flag, so its last value still gets
+  // its rebuild. Here the structure ramps from 0.55 to 0.70 in blocks of 8
+  // samples for a second; the core rebuilds on every fourth block, at a
+  // multiple of 32 samples from the start. The last block, 8 samples after a
+  // rebuild, jumps to 0.704. Without the flag that last move was lost, and
+  // partial 12 stayed 27 cents off.
+  it('ends a moving structure on the last value, after the rebuild wait', async () => {
+    const engine = await resonator({ pitch: 0.5, struct: 0.55, damp: 10 })
+    for (const jack of [CV, IN1, IN2]) engine.inputs[jack].buf.fill(0)
+    const blocks = 6001
+    for (let k = 0; k <= blocks; k++) {
+      engine.setControl(STRUCT, k < blocks ? 0.55 + (0.15 * k) / (blocks - 1) : 0.704)
+      engine.wm.wm_process(8)
+    }
+    const want = 220 * modalRatio(12, Math.fround(0.704))
+    const out = strike(engine, 1.1).subarray(Math.round(0.1 * SR))
+    const c = cents(peakHz(out, want, SR), want)
+    expect(Math.abs(c), `${c.toFixed(2)} cents`).toBeLessThan(3)
+  })
+
   // A 55 Hz partial at Q 2000 has a time constant of 2000 / (55 pi) =
   // 11.575 s. Its pole sits a few millionths inside the unit circle, where
   // float rounding used to cut the decay short: by 3.5 % at 96 kHz and 10 %

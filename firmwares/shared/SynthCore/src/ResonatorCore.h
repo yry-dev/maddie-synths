@@ -97,6 +97,14 @@ inline float resonatorKnobStep(uint8_t mode) {
   return 0.00002f;
 }
 
+// A rebuild of the modal filters costs 12 tanf(), a powf() and 36 float
+// divisions. By estimate that is 4,500 to 8,000 cycles on the RP2350, one
+// to two whole samples of the audio interrupt (about 4,096 cycles each).
+// Pot noise or a turning knob asks for a rebuild on almost every sample,
+// so the core rebuilds at most once in this many samples: 0.87 ms on the
+// hardware, and at most 6 % of the interrupt's time on average.
+constexpr uint8_t kResonatorRebuildInterval = 32;
+
 // The zone of the modal morph (harmonic, piano, marimba, bell) that a
 // structure value falls in. The ratios jump at a zone edge.
 inline int resonatorZone(float s) {
@@ -162,6 +170,9 @@ struct ResonatorCore {
   float lastPitch = -1.0f, lastStructure = -1.0f, lastDamping = -1.0f;
   float lastDt = -1.0f;
   uint8_t lastMode = 0xFF;
+  float seenPitch = -1.0f, seenStructure = -1.0f, seenDamping = -1.0f;
+  bool rebuildPending = false;         // a control moved since the last check
+  uint8_t rebuildWait = 0;             // samples until a rebuild may run
   float exciteCoef = 0.99f;            // per-sample burst decay
   float chokeCoef = 0.995f;            // per-sample state decay while damped
   float noiseStep = 1.0f;              // hw noise samples per host sample
@@ -185,6 +196,7 @@ struct ResonatorCore {
     energy = 0.0f;
     lastPitch = -1.0f;  // force a coefficient rebuild
     lastDt = -1.0f;
+    rebuildWait = 0;
   }
 
   void clearLoops() {
@@ -277,7 +289,9 @@ struct ResonatorCore {
       // Below the hardware rate a new value comes every host sample, and
       // the same power in a narrower band is louder: +6.2 dB at 8 kHz.
       // Scale the noise so that its power per hertz is the hardware's.
-      burstGain = (hwRate || fs > kResonatorHwFs) ? 1.0f : sqrtf(fs / kResonatorHwFs);
+      // powf(x, 0.5f), not sqrtf(): on the RP2350 sqrtf() links newlib's
+      // soft-float square root and 4.4 KB of soft-float helpers into RAM.
+      burstGain = (hwRate || fs > kResonatorHwFs) ? 1.0f : powf(fs / kResonatorHwFs, 0.5f);
       combLpCoef = loopLpCoef(3500.0f, dt, hwRate);
       stringLpCoef = loopLpCoef(3000.0f, dt, hwRate);
     }
@@ -358,12 +372,33 @@ struct ResonatorCore {
     const float s = clampNanHi(structure, 0.0f, 1.0f);
     const float d = clampNanHi(damping, 0.0f, 1.0f);
     const float w = clampNanHi(wet, 0.0f, 1.0f);
-    const float step = resonatorKnobStep(mode);
-    if (p != lastPitch || fabsf(s - lastStructure) > step ||
-        resonatorZone(s) != resonatorZone(lastStructure) ||
-        fabsf(d - lastDamping) > step || mode != lastMode ||
-        dt != lastDt)
+    // A control that moved sets rebuildPending, which holds until the next
+    // allowed rebuild. A knob that stops during the wait still gets its
+    // check at the next slot, so a ratio is never more stale than the knob
+    // step (under 1 cent) once the knob stops. A mode change, a
+    // new rate or a reset rebuilds at once: they are rare, and the mode
+    // change also clears stale state.
+    if (p != seenPitch || s != seenStructure || d != seenDamping) {
+      seenPitch = p;
+      seenStructure = s;
+      seenDamping = d;
+      rebuildPending = true;
+    }
+    if (rebuildWait > 0) rebuildWait--;
+    if (mode != lastMode || dt != lastDt || lastPitch < 0.0f) {
       updateCoefficients(p, s, d, dt);
+      rebuildPending = false;
+      rebuildWait = kResonatorRebuildInterval;
+    } else if (rebuildPending && rebuildWait == 0) {
+      rebuildPending = false;
+      const float step = resonatorKnobStep(mode);
+      if (p != lastPitch || fabsf(s - lastStructure) > step ||
+          resonatorZone(s) != resonatorZone(lastStructure) ||
+          fabsf(d - lastDamping) > step) {
+        updateCoefficients(p, s, d, dt);
+        rebuildWait = kResonatorRebuildInterval;
+      }
+    }
 
     // Internal exciter: a short noise burst rings the bank with nothing
     // patched into the audio input.
