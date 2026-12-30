@@ -74,6 +74,7 @@ void init(Plugin* p) {
 	p->addModel(modelFreeze);
 	p->addModel(modelReverseDelay);
 	p->addModel(modelPitchShifter);
+	p->addModel(modelResonator);
 	// WIP: the modules below are Claude-generated maddie synths originals (no
 	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its

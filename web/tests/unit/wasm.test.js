@@ -22810,6 +22810,487 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-pitch-shifter'))('mod2-pitch
   // after 60 s of silence before the fix, and none after.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-resonator')
+  const [PITCH, STRUCT, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, DAMP_SETTING] = [0, 1]
+  const [MODAL, COMB, SYMP] = [0, 1, 2]
+
+  // The laws, as the core's comments state them. The pitch knob picks a
+  // semitone from A1 to A5. The modal Q is 40 * 50 ** damping, and a
+  // band-pass with that Q decays with a time constant of Q / (pi f). The
+  // comb ratios are 1 + (chord - 1) * (0.1 + 1.4 * structure), with the
+  // chord 1, 1.5, 2, 3, so structure 0.9 / 1.4 tunes the root/fifth/octave/
+  // twelfth chord. Sympathetic string 1 is a fifth up, detuned by
+  // -0.5 * structure semitones. Bell partials 2 and 3 sit at 1.88 and 2.83.
+  const pitchHz = (knob) => 55 * 2 ** (Math.round(knob * 48) / 12)
+  const knobFor = (semis) => semis / 48
+  const modalQ = (damp01) => 40 * 50 ** damp01
+  const CHORD = 0.9 / 1.4
+
+  // damp is the Damping setting's step: 0 to 10, each 10 %.
+  async function resonator({ pitch = 0.5, struct = 0.5, mix = 1, mode = MODAL, damp = 10, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(PITCH, pitch)
+    engine.setControl(STRUCT, struct)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(DAMP_SETTING, damp)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // `cv` is the audio input; `in1` and `in2` are optional. Returns the
+  // output, with the LED after each block.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  const zeros = (seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate))
+
+  // A 10 V pulse, 1 ms long, at each of the `at` times (seconds).
+  function pulses(seconds, at, sampleRate = SR) {
+    const xs = zeros(seconds, sampleRate)
+    for (const t of at) xs.fill(10, Math.round(t * sampleRate), Math.round((t + 0.001) * sampleRate))
+    return xs
+  }
+
+  // Strike once at 1 ms, then listen for `seconds`.
+  const strike = (engine, seconds, sampleRate = SR) =>
+    play(engine, zeros(seconds, sampleRate), { in1: pulses(seconds, [0.001], sampleRate) })
+
+  // One click of `volts` at sample 0 on the audio input, then silence.
+  function click(seconds, sampleRate = SR, volts = 2.5) {
+    const xs = zeros(seconds, sampleRate)
+    xs[0] = volts
+    return xs
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+
+  // Time constant (s) of the partial at `hz`: its Hann-windowed level in two
+  // windows `gap` seconds apart.
+  function tauAt(xs, hz, sampleRate, start, length, gap) {
+    const win = (from) => hann(xs.subarray(Math.round(from * sampleRate), Math.round((from + length) * sampleRate)))
+    const a = Math.sqrt(powerAt(win(start), hz, sampleRate))
+    const b = Math.sqrt(powerAt(win(start + gap), hz, sampleRate))
+    return gap / Math.log(a / b)
+  }
+
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // A seeded generator: the bench noise uses Math.random.
+  function seededNoise(seconds, volts, sampleRate = SR) {
+    let s = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      s = (s * 1664525 + 1013904223) >>> 0
+      return volts * ((s / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  it('starts with the clock on IN1, the audio source on the CV jack, at Modal and 50 % damping', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('clock')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([MODAL, 5])
+  })
+
+  // The bench clock runs at 120 BPM: a strike every 0.5 s. With the audio
+  // source off, each clock edge must ring the bank. The first gate starts
+  // high at sample 0, so, as in Rack, it gives no edge.
+  it('rings on each clock edge at the bench default of 120 BPM, with no audio patched', async () => {
+    const { engine } = await load(desc)
+    engine.setSource(IN1, 'clock')
+    const { outs, ins } = renderJacks(engine, 2.2)
+    const out = outs[0]
+    const edges = risingEdges(ins[IN1])
+    expect(edges.length).toBeGreaterThanOrEqual(4)
+    for (const e of edges.slice(0, 4)) {
+      const before = out.subarray(Math.max(0, e - 480), e)
+      const after = out.subarray(e + 480, e + 2880)
+      expect(rms(after)).toBeGreaterThan(0.1)
+      expect(rms(after)).toBeGreaterThan(2 * rms(before))
+    }
+    expect(shareAbove(out, 4.9)).toBeLessThan(0.01)
+  })
+
+  // A strike rings the modal bank at the pitch knob's semitone. The modal
+  // filters are state-variable band-passes; the direct-form biquads they
+  // replace put A1 6 cents sharp at 96 kHz (float coefficients).
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`rings Modal partial 1 at 55 * 2 ** (semitone / 12) Hz at ${sampleRate} Hz`, async () => {
+      for (const semis of [0, 1, 12, 24, 36, 48]) {
+        const want = pitchHz(knobFor(semis))
+        const engine = await resonator({ pitch: knobFor(semis), struct: 0, sampleRate })
+        const out = strike(engine, 1.6, sampleRate).subarray(Math.round(0.1 * sampleRate))
+        expect(span(out), `semis ${semis}`).toBeGreaterThan(0.05)
+        const c = cents(peakHz(out, want, sampleRate), want)
+        expect(Math.abs(c), `semis ${semis}: ${c.toFixed(2)} cents`).toBeLessThan(2)
+      }
+    })
+  }
+
+  it('puts the bell partials 2 and 3 at 1.88 and 2.83 times the pitch', async () => {
+    for (const sampleRate of [SR, 44100]) {
+      const engine = await resonator({ pitch: 0.5, struct: 0.9, sampleRate })
+      const out = strike(engine, 1.1, sampleRate).subarray(Math.round(0.1 * sampleRate))
+      for (const ratio of [1.88, 2.83]) {
+        const c = cents(peakHz(out, 220 * ratio, sampleRate), 220 * ratio)
+        expect(Math.abs(c), `ratio ${ratio}: ${c.toFixed(2)} cents`).toBeLessThan(2)
+      }
+    }
+  })
+
+  // The modal Q is 40 * 50 ** damping; the partial's time constant is
+  // Q / (pi f). A click on the audio input rings the bank: the core scales
+  // that input by 4 / Q, so the ring stays below the soft saturator's knee.
+  // A strike at full damping rings into the knee, which slows the decay.
+  it('decays Modal partial 1 with a time constant of Q / (pi f) for each damping', async () => {
+    for (const sampleRate of [SR, 44100]) {
+      for (const damp of [0, 5, 10]) {
+        const tauWant = modalQ(damp / 10) / (Math.PI * 220)
+        const engine = await resonator({ pitch: 0.5, struct: 0, damp, sampleRate })
+        const len = Math.min(0.5, 2 * tauWant)
+        const out = play(engine, click(0.1 + len * 2 + 0.05, sampleRate, 5))
+        expect(span(out), `damp ${damp}`).toBeGreaterThan(1e-3)
+        const tau = tauAt(out, 220, sampleRate, 0.1, len / 2, len)
+        expect(tau / tauWant, `damp ${damp} at ${sampleRate}`).toBeGreaterThan(0.9)
+        expect(tau / tauWant, `damp ${damp} at ${sampleRate}`).toBeLessThan(1.1)
+      }
+    }
+  })
+
+  // Near its Nyquist frequency the hardware's band-pass decays slower than
+  // Q / (pi f): its time constant is 2 Q / (fs sin(2 pi f / fs)) at
+  // fs = 36,621 Hz. The core keeps that time at every rate. Without that,
+  // the 10.56 kHz partial decayed 26 % faster at 96 kHz than at 48 kHz.
+  it('keeps the hardware decay of a 10.56 kHz partial at 48 kHz and 96 kHz', async () => {
+    const hw = 150e6 / 4096
+    const f = 880 * 12
+    const tauHw = (2 * modalQ(0.5)) / (hw * Math.sin((2 * Math.PI * f) / hw))
+    for (const sampleRate of [SR, 96000]) {
+      const engine = await resonator({ pitch: 1, struct: 0, damp: 5, sampleRate })
+      const out = strike(engine, 0.2, sampleRate)
+      const tau = tauAt(out, f, sampleRate, 0.04, 0.01, 0.02)
+      expect(tau / tauHw, `${sampleRate}`).toBeGreaterThan(0.9)
+      expect(tau / tauHw, `${sampleRate}`).toBeLessThan(1.1)
+    }
+  })
+
+  // The hardware drops a partial at or above 0.45 * 36,621 = 16.48 kHz. At
+  // structure 0.7 and A5, partial 7 lands at 18.7 kHz and partial 6 at
+  // 14.2 kHz. A host at 48 kHz must not add partial 7.
+  it('plays no partial that the hardware drops above 16.48 kHz', async () => {
+    const engine = await resonator({ pitch: 1, struct: 0.7, damp: 10 })
+    const out = strike(engine, 0.6).subarray(Math.round(0.1 * SR))
+    const r7 = 7 * 0.2 + 24.82 * 0.8
+    const r6 = 6 * 0.2 + 18.64 * 0.8
+    const p7 = powerAt(hann(out), 880 * r7, SR)
+    const p6 = powerAt(hann(out), 880 * r6, SR)
+    expect(p6).toBeGreaterThan(0)
+    expect(p7 / p6).toBeLessThan(1e-4)
+  })
+
+  // The strike noise holds each value for one hardware sample period, so its
+  // power per hertz, and the level of a strike, do not fall at a higher host
+  // rate. White noise at 192 kHz rang the modal bank 6 dB quieter.
+  it('strikes the modal bank at the same level at 48 kHz and 192 kHz', async () => {
+    const level = []
+    for (const sampleRate of [SR, 192000]) {
+      const engine = await resonator({ pitch: 0.5, struct: 0.5, damp: 5, sampleRate })
+      const at = [0, 1, 2, 3, 4, 5].map((k) => 0.001 + k)
+      const out = play(engine, zeros(6, sampleRate), { in1: pulses(6, at, sampleRate) })
+      level.push(20 * Math.log10(rms(out)))
+    }
+    expect(Math.abs(level[0] - level[1]), `${level[0].toFixed(2)} vs ${level[1].toFixed(2)} dB`).toBeLessThan(1.5)
+  })
+
+  // Each comb or string loop holds a low-pass, which delays the loop; the
+  // core shortens the line by that delay. Without that, the 1.32 kHz comb
+  // rang about 30 cents flat at 48 kHz.
+  for (const sampleRate of [SR, 44100]) {
+    it(`tunes the comb chord root and fifth at ${sampleRate} Hz`, async () => {
+      for (const semis of [0, 24, 48]) {
+        const f = pitchHz(knobFor(semis))
+        const engine = await resonator({ pitch: knobFor(semis), struct: CHORD, mode: COMB, sampleRate })
+        const out = play(engine, click(0.06 + 40 / f, sampleRate)).subarray(Math.round(0.02 * sampleRate))
+        expect(span(out), `semis ${semis}`).toBeGreaterThan(0.01)
+        for (const ratio of [1, 1.5]) {
+          const c = cents(peakHz(out, f * ratio, sampleRate), f * ratio)
+          expect(Math.abs(c), `semis ${semis} ratio ${ratio}: ${c.toFixed(2)} cents`).toBeLessThan(3)
+        }
+      }
+    })
+
+    it(`tunes the driven string and the detuned fifth string at ${sampleRate} Hz`, async () => {
+      for (const semis of [0, 24, 48]) {
+        for (const struct of [0, 1]) {
+          const f = pitchHz(knobFor(semis))
+          const engine = await resonator({ pitch: knobFor(semis), struct, mode: SYMP, sampleRate })
+          const out = play(engine, click(0.06 + 40 / f, sampleRate)).subarray(Math.round(0.02 * sampleRate))
+          expect(span(out), `semis ${semis}`).toBeGreaterThan(0.01)
+          for (const ratio of [1, 1.5 * 2 ** ((-0.5 * struct) / 12)]) {
+            const c = cents(peakHz(out, f * ratio, sampleRate), f * ratio)
+            expect(Math.abs(c), `semis ${semis} struct ${struct} ratio ${ratio}: ${c.toFixed(2)} cents`).toBeLessThan(3)
+          }
+        }
+      }
+    })
+  }
+
+  // The loop low-pass keeps the hardware's cutoff in hertz at every rate.
+  // onePoleCoef() alone made the loop darker at a higher rate, so the
+  // 1.32 kHz fifth of the comb chord rang about half as long at 192 kHz as
+  // at 48 kHz.
+  it('rings the comb fifth for the same time at 48 kHz and 192 kHz', async () => {
+    const taus = []
+    for (const sampleRate of [SR, 192000]) {
+      const engine = await resonator({ pitch: 1, struct: CHORD, mode: COMB, sampleRate })
+      const out = play(engine, click(0.3, sampleRate))
+      taus.push(tauAt(out, 1320, sampleRate, 0.01, 0.02, 0.05))
+    }
+    expect(taus[1] / taus[0], taus.map((t) => t.toFixed(4)).join(' vs ')).toBeGreaterThan(0.85)
+    expect(taus[1] / taus[0], taus.map((t) => t.toFixed(4)).join(' vs ')).toBeLessThan(1.15)
+  })
+
+  // Steady audio at the pitch: the modal input is scaled by 4 / Q, the
+  // band-pass peaks at Q, and the bank sum by 0.7, so partial 1 has a gain
+  // of 2.8 (+8.9 dB) while the soft saturator is still linear.
+  // At full damping the partial needs 14 s (five time constants) to settle.
+  it('gives a steady tone at the pitch a Modal gain of 2.8', async () => {
+    for (const damp of [0, 5, 10]) {
+      const settle = 5 * (modalQ(damp / 10) / (Math.PI * 220))
+      const engine = await resonator({ pitch: 0.5, struct: 0, damp })
+      const xs = sineWave(220, settle + 1, SR, 0.2)
+      const out = play(engine, xs)
+      const from = Math.round(settle * SR)
+      const db = 10 * Math.log10(powerAt(out.subarray(from), 220, SR) / powerAt(xs.subarray(from), 220, SR))
+      expect(db, `damp ${damp}`).toBeGreaterThan(8.9 - 1)
+      expect(db, `damp ${damp}`).toBeLessThan(8.9 + 1)
+    }
+  })
+
+  // The mix law: out = in + (wet - in) * mix, so mix 0 is the dry input.
+  it('passes the input dry at mix 0, in every mode', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ mix: 0, mode })
+      const xs = sineWave(330, 0.3, SR, 2)
+      const out = play(engine, xs, { in1: pulses(0.3, [0.05]) })
+      expect(worstDiff(out, xs), `mode ${mode}`).toBeLessThan(1e-5)
+    }
+  })
+
+  // The damp gate chokes the bank. At full damping, 200 ms after the gate
+  // rises the ring is 60 dB below its level just before, and the gate edge
+  // makes no step larger than the ring's own.
+  it('chokes each mode on the IN2 gate, with no click at the edge', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0.25, mode, damp: 10 })
+      const in2 = zeros(0.8)
+      in2.fill(5, Math.round(0.4 * SR))
+      const out = play(engine, zeros(0.8), { in1: pulses(0.8, [0.001]), in2 })
+      const before = out.subarray(Math.round(0.35 * SR), Math.round(0.4 * SR))
+      const after = out.subarray(Math.round(0.6 * SR), Math.round(0.65 * SR))
+      expect(rms(before), `mode ${mode}`).toBeGreaterThan(0.005)
+      expect(rms(after) / rms(before), `mode ${mode}`).toBeLessThan(1e-3)
+      let own = 0
+      for (let i = 1; i < before.length; i++) own = Math.max(own, Math.abs(before[i] - before[i - 1]))
+      const edge = Math.round(0.4 * SR)
+      let step = 0
+      for (let i = edge; i < edge + 200; i++) step = Math.max(step, Math.abs(out[i] - out[i - 1]))
+      expect(step, `mode ${mode}`).toBeLessThan(1.5 * own)
+    }
+  })
+
+  it('keeps ringing without the damp gate', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0.25, mode, damp: 10 })
+      const out = strike(engine, 0.8)
+      const before = out.subarray(Math.round(0.35 * SR), Math.round(0.4 * SR))
+      const after = out.subarray(Math.round(0.6 * SR), Math.round(0.65 * SR))
+      expect(rms(after) / rms(before), `mode ${mode}`).toBeGreaterThan(0.1)
+    }
+  })
+
+  // The button's trigger starts uninitialized, as Rack's does: run one
+  // block first, so the first press counts.
+  it('cycles the mode on the button, and the setting reads it back', async () => {
+    const engine = await resonator({ mode: MODAL })
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [COMB, SYMP, MODAL]) {
+      press(engine)
+      expect(engine.settings()[MODE_SETTING]).toBe(want)
+    }
+    engine.setSetting(MODE_SETTING, SYMP)
+    press(engine)
+    expect(engine.settings()[MODE_SETTING]).toBe(MODAL)
+  })
+
+  // Each mode has its own sound: at the same strike, Modal (structure 0)
+  // rings partial 1 far above its neighbors, the comb cluster at
+  // structure 1 puts its combs at 1, 1.75, 2.5 and 4 times the pitch, and
+  // the strings at 1, 1.5, 2, 3 and 4 times.
+  it('makes a different spectrum in each mode', async () => {
+    const at = async (mode) => {
+      const engine = await resonator({ pitch: 0.25, struct: mode === COMB ? 1 : 0, mode })
+      return hann(strike(engine, 0.6).subarray(Math.round(0.1 * SR)))
+    }
+    const f = pitchHz(0.25)
+    const comb = await at(COMB)
+    const symp = await at(SYMP)
+    // 1.75 f: a comb in Comb, nothing in Sympathetic.
+    expect(powerAt(comb, 1.75 * f, SR) / powerAt(symp, 1.75 * f, SR)).toBeGreaterThan(100)
+    // 1.5 f: a string in Sympathetic, nothing in Comb at structure 1.
+    expect(powerAt(symp, 1.5 * f, SR) / powerAt(comb, 1.5 * f, SR)).toBeGreaterThan(100)
+  })
+
+  // Coming back to a mode, its old state must not ring on. A modal ring cut
+  // off by a change to Comb used to resume when the mode came back.
+  it('does not resume a stale ring when a mode comes back', async () => {
+    const engine = await resonator({ pitch: 0.5, mode: MODAL, damp: 10 })
+    const rung = strike(engine, 0.2)
+    expect(rms(rung.subarray(Math.round(0.15 * SR)))).toBeGreaterThan(0.05)
+    engine.setSetting(MODE_SETTING, COMB)
+    play(engine, zeros(0.1))
+    engine.setSetting(MODE_SETTING, MODAL)
+    const back = play(engine, zeros(0.1))
+    expect(span(back)).toBe(0)
+    // Comb, then Modal, then Comb: the comb lines start empty too.
+    engine.setSetting(MODE_SETTING, COMB)
+    strike(engine, 0.2)
+    engine.setSetting(MODE_SETTING, MODAL)
+    play(engine, zeros(0.1))
+    engine.setSetting(MODE_SETTING, COMB)
+    expect(span(play(engine, zeros(0.1)))).toBe(0)
+  })
+
+  // The longest feedback: full damping in Comb and Sympathetic, with loud
+  // noise for 10 s. The soft saturator in each loop keeps it bounded.
+  it('stays bounded and moving at full damping with loud noise for 10 s', async () => {
+    for (const mode of [COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0, mode, damp: 10 })
+      const out = play(engine, seededNoise(10, 5))
+      const last = out.subarray(out.length - SR)
+      expect(last.every(Number.isFinite), `mode ${mode}`).toBe(true)
+      expect(span(last), `mode ${mode}`).toBeGreaterThan(1)
+      expect(shareAbove(last, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('stays bounded when strikes land while the bank still rings', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0, mode, damp: 10 })
+      const at = Array.from({ length: 40 }, (_, k) => 0.001 + k * 0.05)
+      const out = play(engine, zeros(2.1), { in1: pulses(2.1, at) })
+      expect(span(out), `mode ${mode}`).toBeGreaterThan(1)
+      expect(shareAbove(out, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+    }
+  })
+
+  // In silence each filter state snaps to 0 below 1e-15 rather than decay
+  // into the subnormal range, so a ring ends at exactly 0 V.
+  it('ends a ring at exactly 0 V in silence, in every mode', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0, mode, damp: 0, mix: 0.5 })
+      strike(engine, 0.1)
+      runSilent(engine, 20)
+      const out = play(engine, zeros(0.1))
+      expect(
+        out.every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+      expect(engine.lights()[0], `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('plays on after a NaN on the audio input in Comb and Sympathetic', async () => {
+    for (const mode of [COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0.5, mode, damp: 5 })
+      const xs = sineWave(220, 1, SR, 1)
+      xs[1000] = NaN
+      const out = play(engine, xs)
+      const tail = out.subarray(Math.round(0.5 * SR))
+      expect(tail.every(Number.isFinite), `mode ${mode}`).toBe(true)
+      expect(span(tail), `mode ${mode}`).toBeGreaterThan(0.5)
+      expect(shareAbove(tail, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+    }
+  })
+
+  // A NaN control goes back to its default: the pitch to 0.5 (A3, 220 Hz),
+  // not to 0 (A1).
+  it('puts a NaN pitch back to A3', async () => {
+    const engine = await resonator({ pitch: 0.2, struct: 0 })
+    engine.wm.wm_set_control(PITCH, NaN)
+    const out = strike(engine, 0.6).subarray(Math.round(0.1 * SR))
+    const c = cents(peakHz(out, 220, SR), 220)
+    expect(Math.abs(c)).toBeLessThan(2)
+    expect(powerAt(hann(out), 220, SR)).toBeGreaterThan(100 * powerAt(hann(out), 55, SR))
+  })
+
+  // The core also snaps the loop low-pass states and the LED level, keeps a
+  // NaN control away from its read index (the glue already puts a NaN
+  // control back to its default), works out the string ratios only when a
+  // control moves (they cost five powf() calls per sample before), and
+  // rebuilds the twelve modal filters only when the structure or the
+  // damping moves by more than 0.001. None of these changes an output
+  // sample, so no test here can see them; the host measurements show them.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

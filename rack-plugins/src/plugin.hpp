@@ -153,6 +153,7 @@ extern Model* modelStutter;
 extern Model* modelFreeze;
 extern Model* modelReverseDelay;
 extern Model* modelPitchShifter;
+extern Model* modelResonator;
 // WIP: Claude-generated maddie synths originals, excluded from the build.
 // See the matching WIP block in plugin.cpp for how to re-enable one.
 // extern Model* modelTapeEcho;

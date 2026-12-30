@@ -48,7 +48,7 @@ first. Do the items in order, one at a time.
 ## 3. Resonators
 
 - [ ] mod2-karplus (all steps done but step 8: listen in Rack and on the page)
-- [ ] mod2-resonator
+- [ ] mod2-resonator (all steps done but step 8: listen in Rack and on the page)
 
 ## 4. Delays and reverb
 

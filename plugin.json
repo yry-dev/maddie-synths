@@ -617,21 +617,21 @@
         "Effect",
         "Granular"
       ]
-    }
-  ],
-  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
-  "wipModules": [
+    },
     {
       "slug": "mod2-resonator",
       "name": "Resonator",
-      "description": "Rings-like tuned resonator bank: modal band-pass partials, chord-tuned comb clusters or sympathetic Karplus strings, excited by external audio or a strike-triggered noise burst, with a damp gate. Port of the mod2-resonator firmware.",
+      "description": "Rings-like tuned resonator bank: modal band-pass partials, a cluster of four tuned combs that the structure knob spreads from near unison to wide intervals, or sympathetic Karplus strings, excited by external audio or a strike-triggered noise burst, with a damp gate. Port of the mod2-resonator firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",
         "Physical modeling",
         "Filter"
       ]
-    },
+    }
+  ],
+  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
+  "wipModules": [
     {
       "slug": "mod2-spectral-freeze",
       "name": "Spectral Freeze",
