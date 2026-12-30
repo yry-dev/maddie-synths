@@ -628,10 +628,7 @@
         "Physical modeling",
         "Filter"
       ]
-    }
-  ],
-  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
-  "wipModules": [
+    },
     {
       "slug": "mod2-spectral-freeze",
       "name": "Spectral Freeze",
@@ -641,7 +638,10 @@
         "Effect",
         "Granular"
       ]
-    },
+    }
+  ],
+  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
+  "wipModules": [
     {
       "slug": "mod2-fx",
       "name": "FX",

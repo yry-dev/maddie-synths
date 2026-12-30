@@ -23387,6 +23387,465 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator
   // measurements show them.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spectral-freeze behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-spectral-freeze')
+  const [SHIMMER, TILT, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, ATTACK] = [0, 1]
+  const [SINGLE, AVERAGED, DRIFTING] = [0, 1, 2]
+  const sine = (pitch = 440, level = 2) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const saw = (pitch = 110, level = 2) => ['audio', { wave: 0, pitch, level, mode: 0 }]
+  // The frame is 1024 samples at every rate; the unfrozen output is the input
+  // delayed by exactly that much.
+  const N = 1024
+
+  // The wasm on the bench, with nothing on IN1 and IN2 unless a test patches
+  // them. run() returns the span it ran: the CV input, the output and the
+  // LED after each block.
+  async function freezer({
+    shimmer = 0,
+    tilt = 0.5,
+    mix = 1,
+    mode = SINGLE,
+    attack = 3,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(SHIMMER, shimmer)
+    engine.setControl(TILT, tilt)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(ATTACK, attack)
+    engine.setSource(IN1, 'off')
+    engine.setSource(IN2, 'off')
+    engine.setSource(CV, ...source)
+    run(0.3)
+    const freeze = (on = true) => engine.setSource(IN2, 'voltage', { volts: on ? 5 : 0 })
+    // One manual trigger on IN1. The trigger must see the jack low for one
+    // block first.
+    function capture() {
+      engine.setSource(IN1, 'trigger')
+      run(BLOCK / sampleRate)
+      engine.fire(IN1)
+    }
+    return { engine, run, freeze, capture }
+  }
+
+  // The amplitude of one frequency, in volts, over the first second. A
+  // window of exactly one second puts every whole-hertz frequency on a
+  // Goertzel bin, so a strong tone does not leak into its neighbors.
+  const amplitudeAt = (xs, freq, sampleRate = SR) =>
+    2 * Math.sqrt(powerAt(xs.subarray(0, sampleRate), freq, sampleRate))
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const dB = (a, b) => 20 * Math.log10(a / b)
+
+  // The tilt law of sc::spectralTiltSlope: a gain of exp(slope * (x - 0.5))
+  // with slope = (knob - 0.5) * 2.8 nepers and x the frequency over 18,310.5
+  // Hz (half the hardware rate), held at 1 above that.
+  const tiltDb = (knob, hz) => {
+    const x = Math.min(hz / (150e6 / 4096 / 2), 1)
+    return (20 / Math.LN10) * (knob - 0.5) * 2.8 * (x - 0.5)
+  }
+
+  // The time, from the start of `xs`, at which the amplitude of `freq` in
+  // 20 ms windows first falls below (or, with rise = true, rises above)
+  // `share` of `level`. The search starts after the frame latency.
+  function crossTime(xs, freq, level, share, sampleRate, rise = false) {
+    const w = Math.round(0.02 * sampleRate)
+    for (let i = N + Math.round(0.005 * sampleRate); i + w < xs.length; i += Math.round(0.0025 * sampleRate)) {
+      const a = 2 * Math.sqrt(powerAt(xs.subarray(i, i + w), freq, sampleRate))
+      if (rise ? a > share * level : a < share * level) return (i + w / 2) / sampleRate
+    }
+    return Infinity
+  }
+
+  it('starts with the audio source on the CV jack and the clock on IN1 and IN2', () => {
+    const source = (j) => initialSourceKind(desc.inputs.find((x) => x.index === j))
+    expect(source(CV)).toBe('audio')
+    expect(source(IN1)).toBe('clock')
+    expect(source(IN2)).toBe('clock')
+  })
+
+  // A Hann window for analysis and again for synthesis, at 75% overlap, sums
+  // to 1.5 on every sample, and the core divides by that: the unfrozen path
+  // gives back the input, N samples late.
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`gives back the input ${N} samples late when not frozen, at ${sampleRate} Hz`, async () => {
+      for (const source of [saw(110, 4), sine(3000, 4)]) {
+        const { run } = await freezer({ source, sampleRate })
+        const r = run(0.5)
+        expect(span(r.input)).toBeGreaterThan(7.9)
+        let worst = 0
+        for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.input[i - N]))
+        expect(worst).toBeLessThan(1e-3)
+      }
+    })
+  }
+
+  // The frozen sound holds the pitch and the level of the sine it froze.
+  // Before the fix each bin advanced at its centre frequency, and a frozen
+  // 440 Hz sine played at 421.9 Hz at 48 kHz (-73 cents), 4 dB quieter, with
+  // the bins beating 22 dB deep.
+  for (const [sampleRate, pitches] of [
+    [SR, [220, 440, 1000, 3000]],
+    [44100, [220, 440, 1000, 3000]],
+    [96000, [440, 1000, 3000]],
+    [192000, [1000, 3000]],
+  ]) {
+    it(`holds a frozen sine at its pitch and level after the input stops, at ${sampleRate} Hz`, async () => {
+      for (const f of pitches) {
+        const { engine, run, freeze } = await freezer({ source: sine(f), sampleRate })
+        const live = run(1)
+        const level = amplitudeAt(live.input, f, sampleRate)
+        expect(level, `${f} Hz`).toBeGreaterThan(1.99)
+        freeze()
+        run(0.2)
+        engine.setSource(CV, 'off')
+        run(0.2)
+        const r = run(1)
+        expect(span(r.input), `${f} Hz`).toBe(0)
+        expect(Math.abs(amplitudeAt(r.out, f, sampleRate) / level - 1), `${f} Hz`).toBeLessThan(0.03)
+        // The level of the frozen tone, in 5 ms windows, stays within 1.5 dB.
+        const w = Math.round(0.005 * sampleRate)
+        const levels = []
+        for (let i = 0; i + w <= sampleRate; i += w) levels.push(rms(r.out.subarray(i, i + w)))
+        expect(dB(Math.max(...levels), Math.min(...levels)), `${f} Hz`).toBeLessThan(1.5)
+      }
+    })
+  }
+
+  // At 192 kHz a bin is 187.5 Hz wide, so most of a 110 Hz sine lands in
+  // the DC bin. Before the fix that bin could be the peak the others locked
+  // to, and the frozen sine became a steady -2.1 V.
+  it('freezes a 110 Hz sine at 192 kHz as a tone, not a DC offset', async () => {
+    const { engine, run, freeze } = await freezer({ source: sine(110), sampleRate: 192000 })
+    freeze()
+    run(0.2)
+    engine.setSource(CV, 'off')
+    run(0.2)
+    const r = run(1)
+    expect(Math.abs(mean(r.out))).toBeLessThan(0.05)
+    expect(rms(r.out)).toBeGreaterThan(1)
+    expect(risingZeroCrossings(r.out)).toBeGreaterThan(90)
+  })
+
+  it('holds the frozen level for 10 minutes', async () => {
+    const { engine, run, freeze } = await freezer({ source: sine(440) })
+    freeze()
+    run(0.2)
+    engine.setSource(CV, 'off')
+    run(0.2)
+    const before = run(1)
+    expect(amplitudeAt(before.out, 440)).toBeGreaterThan(1.9)
+    // runSilent() keeps the last block's inputs: IN2 high and the CV jack
+    // at 0 V.
+    runSilent(engine, 600)
+    const after = run(1)
+    expect(Math.abs(dB(amplitudeAt(after.out, 440), amplitudeAt(before.out, 440)))).toBeLessThan(0.1)
+    expect(Math.abs(dB(rms(after.out), rms(before.out)))).toBeLessThan(0.1)
+  })
+
+  it('ends at exactly 0 V when the input stops, live and frozen on silence', async () => {
+    const { engine, run, freeze } = await freezer({ source: saw(110, 4), mode: AVERAGED })
+    expect(span(run(0.2).out)).toBeGreaterThan(5)
+    engine.setSource(CV, 'off')
+    run(0.1)
+    expect(run(1).out.every((v) => v === 0)).toBe(true)
+    // The running average of Averaged has decayed to 0 by now.
+    run(1)
+    freeze()
+    run(0.1)
+    expect(run(1).out.every((v) => v === 0)).toBe(true)
+  })
+
+  // The freeze fades in over the attack: the step toward frozen is one hop
+  // over the attack time, once per hop, so the live sound falls to about 37%
+  // after one attack time. The hop is 256 samples at every rate; before the
+  // fix the step was fixed per hop, so the attack ran 2.7 times too fast at
+  // 96 kHz. The frame and the 20 ms window add about 15 ms, which the
+  // bound for 0.1 s allows.
+  for (const sampleRate of [SR, 96000]) {
+    for (const [step, seconds, bound] of [
+      [5, 0.1, 0.3],
+      [9, 1.0986, 0.15],
+    ]) {
+      it(`fades the freeze in over ${seconds} s with the attack setting at step ${step}, at ${sampleRate} Hz`, async () => {
+        const { engine, run, freeze } = await freezer({ attack: step, source: sine(440), sampleRate })
+        engine.setSource(CV, ...sine(1000))
+        freeze()
+        const r = run(seconds * 3 + 0.2)
+        const level = amplitudeAt(r.input, 1000, sampleRate)
+        expect(level).toBeGreaterThan(1.99)
+        const t = crossTime(r.out, 1000, level, 0.368, sampleRate) - N / sampleRate
+        expect(Math.abs(t / seconds - 1)).toBeLessThan(bound)
+      })
+    }
+  }
+
+  it('lets the live sound back within one frame on release, whatever the attack', async () => {
+    const { engine, run, freeze } = await freezer({ attack: 10, source: sine(440) })
+    freeze()
+    run(0.3)
+    engine.setSource(CV, ...sine(1000))
+    run(8)
+    expect(amplitudeAt(run(1).out, 1000)).toBeLessThan(0.05)
+    freeze(false)
+    const r = run(0.5)
+    expect(crossTime(r.out, 1000, 2, 0.9, SR, true)).toBeLessThan(0.06)
+  })
+
+  it('passes a gate above 1 V on IN2 as frozen, and not 1 V', async () => {
+    const { engine, run } = await freezer({ source: sine(440) })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.2)
+    engine.setSource(CV, ...sine(1000))
+    run(0.2)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(1.99)
+    expect(amplitudeAt(r.out, 440)).toBeGreaterThan(1.9)
+    expect(amplitudeAt(r.out, 1000)).toBeLessThan(0.05)
+    expect(Math.min(...r.lights)).toBeGreaterThanOrEqual(0.6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.2)
+    r = run(1)
+    expect(amplitudeAt(r.out, 1000)).toBeGreaterThan(1.95)
+    expect(amplitudeAt(r.out, 440)).toBeLessThan(0.05)
+  })
+
+  it('grabs a new spectrum on a trigger at IN1 while frozen', async () => {
+    const { engine, run, freeze, capture } = await freezer({ source: sine(440) })
+    freeze()
+    run(0.2)
+    engine.setSource(CV, ...sine(1000))
+    run(0.2)
+    capture()
+    run(0.2)
+    engine.setSource(CV, 'off')
+    run(0.2)
+    const r = run(1)
+    expect(Math.abs(amplitudeAt(r.out, 1000) / 2 - 1)).toBeLessThan(0.05)
+    expect(amplitudeAt(r.out, 440)).toBeLessThan(0.05)
+  })
+
+  // DRIFTING walks each bin around the spectrum it holds. Before the fix a
+  // capture moved the held spectrum but not the walk's centre, so in a few
+  // seconds the walk pulled the old spectrum back.
+  it('drifts around the grabbed spectrum, not back to the old one', async () => {
+    const { engine, run, freeze, capture } = await freezer({ mode: DRIFTING, source: sine(440) })
+    freeze()
+    run(0.2)
+    engine.setSource(CV, ...sine(1000))
+    run(0.2)
+    capture()
+    run(0.2)
+    engine.setSource(CV, 'off')
+    run(10)
+    const r = run(1)
+    expect(amplitudeAt(r.out, 1000)).toBeGreaterThan(1)
+    expect(amplitudeAt(r.out, 440)).toBeLessThan(0.1)
+  })
+
+  // SINGLE freezes the last frame. AVERAGED freezes a running average with a
+  // time constant of about four 7 ms hops, so 30 ms after a tone starts from
+  // silence the average has not reached the tone's level. (The average
+  // holds magnitudes only, so it cannot keep an old tone's pitch.)
+  it('freezes the last frame in Single and an average of recent frames in Averaged', async () => {
+    const held = []
+    for (const mode of [SINGLE, AVERAGED]) {
+      const { engine, run, freeze } = await freezer({ mode, source: ['off'] })
+      engine.setSource(CV, ...sine(1000))
+      run(0.03)
+      freeze()
+      run(0.2)
+      engine.setSource(CV, 'off')
+      run(0.2)
+      held.push(amplitudeAt(run(1).out, 1000) / 2)
+    }
+    expect(held[0]).toBeGreaterThan(0.95)
+    expect(held[1]).toBeGreaterThan(0.2)
+    expect(held[1]).toBeLessThan(0.8)
+  })
+
+  // DRIFTING moves each bin's level at random, inside 0 to 1.6 times the
+  // held level; SINGLE holds it still.
+  it('moves the frozen level in Drifting and holds it in Single', async () => {
+    const changes = []
+    for (const mode of [SINGLE, DRIFTING]) {
+      const { engine, run, freeze } = await freezer({ mode, source: saw(110) })
+      const live = rms(run(1).input)
+      freeze()
+      run(0.2)
+      engine.setSource(CV, 'off')
+      const parts = [0, 1, 2, 3, 4, 5].map(() => rms(run(1).out))
+      for (const p of parts) expect(p, `mode ${mode}`).toBeLessThan(1.6 * live)
+      changes.push(Math.max(...parts) / Math.min(...parts))
+    }
+    expect(changes[0]).toBeLessThan(1.005)
+    expect(changes[1]).toBeGreaterThan(1.02)
+  })
+
+  it('spreads a frozen sine into a band with the shimmer, and keeps it pure at 0', async () => {
+    const pure = []
+    for (const shimmer of [0, 0.5, 1]) {
+      const { engine, run, freeze } = await freezer({ shimmer, source: sine(440) })
+      freeze()
+      run(0.2)
+      engine.setSource(CV, 'off')
+      run(0.2)
+      const r = run(1)
+      // The share of the frozen sound that stays a steady 440 Hz tone.
+      pure.push(amplitudeAt(r.out, 440) / (Math.SQRT2 * rms(r.out)))
+      expect(rms(r.out), `shimmer ${shimmer}`).toBeGreaterThan(0.4)
+    }
+    expect(pure[0]).toBeGreaterThan(0.99)
+    expect(pure[1]).toBeLessThan(0.9)
+    expect(pure[2]).toBeLessThan(pure[1])
+  })
+
+  for (const sampleRate of [SR, 96000]) {
+    for (const knob of [0, 1]) {
+      it(`tilts the spectrum by the law with the tilt knob at ${knob}, pivot in Hz, at ${sampleRate} Hz`, async () => {
+        for (const f of [100, 1000, 4000, 16000]) {
+          const { run } = await freezer({ tilt: knob, source: sine(f, 1), sampleRate })
+          const r = run(1)
+          const level = amplitudeAt(r.input, f, sampleRate)
+          expect(level, `${f} Hz`).toBeGreaterThan(0.99)
+          expect(Math.abs(dB(amplitudeAt(r.out, f, sampleRate), level) - tiltDb(knob, f)), `${f} Hz`).toBeLessThan(0.3)
+        }
+      })
+    }
+  }
+
+  it('passes the dry input with no delay at mix 0, and half of each at mix 0.5', async () => {
+    let { run } = await freezer({ mix: 0, tilt: 0, source: saw(110, 4) })
+    let r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(7.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    const half = await freezer({ mix: 0.5, source: sine(440) })
+    half.freeze()
+    half.run(0.2)
+    half.engine.setSource(CV, ...sine(1000))
+    half.run(0.2)
+    r = half.run(1)
+    expect(Math.abs(amplitudeAt(r.out, 440) - 1)).toBeLessThan(0.05)
+    expect(Math.abs(amplitudeAt(r.out, 1000) - 1)).toBeLessThan(0.05)
+  })
+
+  it('steps the mode with the button, and the button and the setting share it', async () => {
+    const { engine, run } = await freezer({ mode: AVERAGED })
+    expect(engine.settings()).toEqual([AVERAGED, 3])
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()[MODE_SETTING]).toBe(DRIFTING)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()[MODE_SETTING]).toBe(SINGLE)
+  })
+
+  it('ignores a Mode or Attack setting outside its list, and goes back to Single and 30 ms on reset', async () => {
+    const { engine } = await freezer({ mode: DRIFTING, attack: 7 })
+    for (const v of [-1, 3]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(ATTACK, v)
+    expect(engine.settings()).toEqual([DRIFTING, 7])
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([SINGLE, 3])
+  })
+
+  it('lights the LED bright while frozen and dim while live in silence', async () => {
+    const { engine, run, freeze } = await freezer({ source: ['off'] })
+    run(0.2)
+    expect(engine.lights()[0]).toBeCloseTo(0.05, 3)
+    freeze()
+    const r = run(1)
+    expect(Math.min(...r.lights)).toBeGreaterThanOrEqual(0.6)
+    expect(Math.max(...r.lights)).toBeLessThanOrEqual(1)
+  })
+
+  // On a fresh page the clock (120 BPM, 50% width) drives both IN1 and IN2:
+  // each beat starts a freeze and grabs the new pluck, which holds steady for
+  // half a beat while the live pluck would decay, then the live tail plays.
+  it('holds each pluck for half a beat from its default sources at 120 BPM', async () => {
+    const { engine } = await load(desc)
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    const { outs, ins } = renderJacks(engine, 3)
+    const at = (xs, t0, t1) => rms(xs.subarray(Math.round(t0 * SR), Math.round(t1 * SR)))
+    for (const beat of [1, 2, 3, 4, 5]) {
+      const t = beat * 0.5
+      const input = ins[CV]
+      expect(at(input, t, t + 0.05), `beat ${beat}`).toBeGreaterThan(2)
+      // The input decays to under half its first level by the end of the
+      // frozen half beat; the output holds the pluck.
+      expect(at(outs[0], t + 0.15, t + 0.22), `beat ${beat}`).toBeGreaterThan(1.2 * at(input, t + 0.15, t + 0.22))
+      expect(at(outs[0], t + 0.15, t + 0.22) / at(outs[0], t + 0.05, t + 0.1), `beat ${beat}`).toBeGreaterThan(0.85)
+    }
+  })
+
+  // The last block in this file runs every effect at its defaults, with IN1
+  // and IN2 off. This one puts a NaN on the input in each mode, live and
+  // frozen. Before the fix, Averaged held the NaN in its running average for
+  // good, and the output stayed silent even after the input came back.
+  it('plays on after a NaN on the input in each mode, live and frozen', async () => {
+    for (const mode of [SINGLE, AVERAGED, DRIFTING]) {
+      for (const frozen of [false, true]) {
+        const label = `mode ${mode}, ${frozen ? 'frozen' : 'live'}`
+        const { engine, run, freeze } = await freezer({ mode, source: saw(110, 4) })
+        if (frozen) freeze()
+        run(0.2)
+        engine.setSource(CV, 'voltage', { volts: NaN })
+        const bad = run(0.1)
+        expect(bad.out.every(Number.isFinite), label).toBe(true)
+        engine.setSource(CV, ...sine(440))
+        freeze(false)
+        run(0.5)
+        freeze()
+        run(0.2)
+        engine.setSource(CV, 'off')
+        run(0.2)
+        const r = run(1)
+        // The sine is 1.41 V RMS; Drifting moves each bin's level at random.
+        expect(rms(r.out), label).toBeGreaterThan(0.7)
+        expect(shareAbove(r.out, 7.4), label).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Tilt fully dark and mix 0 (dry, no delay). The defaults are flat and
+    // full mix: the output is then the input N samples late. A NaN clamped
+    // to 0 would leave the mix dry, and one clamped to 1 the tilt bright.
+    const { engine, run } = await freezer({ tilt: 0, mix: 0, source: saw(110, 4) })
+    engine.wm.wm_set_control(TILT, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.1)
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(7.9)
+    let worst = 0
+    for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.input[i - N]))
+    expect(worst).toBeLessThan(1e-3)
+  })
+
+  // The core also snaps its running average, the freeze mix and the LED
+  // envelope to 0 in silence, so that none of them sits in the subnormal
+  // range. That changes no output sample, so no test here can see it; the
+  // host measurement found 1027 subnormal states after 60 s of silence in
+  // Averaged before the fix, and none after.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

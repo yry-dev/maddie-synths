@@ -93,11 +93,11 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::SpectralFreezeCore core;   // ~34 KB of tables + STFT buffers
+sc::SpectralFreezeCore core;   // ~49 KB of tables + STFT buffers
 sc::DcBlocker dcBlock;               // removes the ADC's unipolar bias
 
 /* Lock-free SPSC rings decouple the audio ISR (core 0) from the heavy FFT
-   frame work in loop() (core 1 on hardware): the ISR fills g_inRing and drains
+   frame work in loop() (also on core 0 for now): the ISR fills g_inRing and drains
    g_outRing; loop() drains g_inRing through the core and fills g_outRing. Sized
    well past one FFT frame so the periodic 1024-pt burst never underruns. */
 constexpr uint32_t RING = 4096;      // power of two, > 2 * FFT frame
