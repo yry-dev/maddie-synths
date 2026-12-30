@@ -25028,11 +25028,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
   // sine's RMS, is within 3 dB of 0 dB. The delays are measured after their
   // repeats settle, Freeze while frozen. Without the trims, Chorus sat at
   // -4.5 to -7.2 dB, Ring Mod at -4.9 to -5.5 dB and Distortion's fourth
-  // flavor at -3.9 dB. The trim above 1 stops where a peak would pass 0.95
-  // of full scale, so four levels stay outside 3 dB: Chorus (the saw peaks at
-  // 0.9), and Resonator Modal and Comb (a sine on the ring peaks at 0.91, and
-  // noise in the comb at 0.92). This table holds their host levels at
-  // 36,621 Hz in dB.
+  // flavor at -3.9 dB. Inside the band, the trim that clips less wins: the
+  // hardware clamps at full scale. A trim above 1 stops where a half-scale
+  // signal would peak over full scale. Three sub-modes miss the band; the
+  // table holds their host levels at 36,621 Hz in dB.
   const sawWave = (hz, seconds, sampleRate = SR, volts = 2.5) =>
     Float32Array.from(
       { length: Math.round(seconds * sampleRate) },
@@ -25040,10 +25039,24 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     )
   // The sub-modes of each algorithm (fxModeCount()).
   const SUBMODES = Object.fromEntries(NAMES.map((n, i) => [n, [2, 5, 3, 3, 3, 1, 3, 3, 3, 3, 2, 3, 4, 3, 3, 4][i]]))
-  const OFF_LEVEL = { 'Chorus 0': -3.0, 'Chorus 1': -4.0, 'Chorus 2': -5.7, 'Resonator 0': -5.5, 'Resonator 1': -4.1 }
-  // Phaser and Reverb peak above full scale at the center knobs with a saw
-  // or noise, before the trim and after it (their trims are 0.94 and 1).
-  const LOUD_PEAKS = ['Phaser', 'Reverb']
+  const OFF_LEVEL = {
+    // Known miss; the target is 3 dB. A louder trim would put a half-scale
+    // saw, which the input DC blocker sharpens, over full scale.
+    'Chorus 1': -3.4,
+    // Known miss; the target is 3 dB. The level depends on the pitch, not on
+    // a gain: the 220 Hz tone sits on a mode (sine +6.1 dB, saw +5.8 dB,
+    // noise -28.4 dB), and a sine off the modes reads -25 to -57 dB.
+    'Resonator 0': -5.5,
+    // Known miss; the target is 3 dB. Noise in the comb peaks at 0.92 of
+    // full scale after its 1.5 dB trim.
+    'Resonator 1': -4.1,
+  }
+  // Phaser's half-scale noise still reaches full scale here. Its trim cuts
+  // 3 dB, as far as the band allows: on the host its saw and noise peaked at
+  // 1.2 to 1.6 before, 0.9 to 1.15 after. Reverb's 0.8 dB cut keeps it under
+  // full scale here, after 2 s of tail; on the host, after 4 s, a saw peaks
+  // at 1.05 (1.15 before).
+  const LOUD_PEAKS = ['Phaser']
   const SETTLE = { Delay: 3, 'Tape Echo': 3, 'Glitch Delay': 3, Reverb: 2, Freeze: 3 }
   async function levelDb(name, sub, sampleRate) {
     const settle = SETTLE[name] ?? 1
@@ -25075,34 +25088,40 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
           const want = OFF_LEVEL[`${name} ${sub}`]
           if (want === undefined) expect(Math.abs(db), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(3)
           else expect(Math.abs(db - want), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(1)
-          // Headroom: a half-scale signal peaks under full scale (5 V).
+          // Headroom: a half-scale signal peaks under full scale (5 V), the
+          // bound of this check.
           if (!LOUD_PEAKS.includes(name)) expect(peak, `sub-mode ${sub}`).toBeLessThan(5)
         }
       })
     }
   }
 
-  // A strike, 4 a second with no input, against the half-scale sine's RMS.
-  // A strike's peaks stand about 23 dB above its RMS, so at the sine's RMS
-  // they would pass full scale: the trim raises Resonator Comb by 1.5 dB and
-  // Karplus Pluck and Drone by 2 dB, as far as the peaks allow, and lowers
-  // Karplus Bow, which plays the input, by 2.5 dB. The table holds the
-  // levels in dB that this test measured with the trims; without them, the
-  // three trimmed sub-modes measure 1.5 to 2.5 dB away.
-  const STRUCK = {
-    36621: { Resonator: [-5.0, -16.6, -17.2], Karplus: [-15.7, -20.2, -12.8] },
-    [SR]: { Resonator: [-4.8, -15.6, -16.1], Karplus: [-16.6, -21.1, -15.1] },
+  // A strike, 4 a second with no input. Its peak stands about 23 dB above
+  // its RMS, so a strike is compared with the half-scale sine by its peak,
+  // not its RMS: the struck peaks already match or pass the sine's peak
+  // (2.5 V) and stay under full scale, but for Karplus Bow, which plays the
+  // input (2.45 V at 36,621 Hz). No trim is set for a strike; the
+  // trims of Resonator Comb (+1.5 dB) and Karplus (+2, -2.5, +2 dB) come from
+  // the audio input and move the struck peaks with them. The table holds
+  // the struck peaks in volts that this test measured with the trims.
+  const STRUCK_PEAK = {
+    36621: { Resonator: [4.26, 3.89, 2.6], Karplus: [4.12, 2.45, 4.12] },
+    [SR]: { Resonator: [4.62, 4.11, 2.85], Karplus: [4.62, 2.75, 4.66] },
   }
   for (const sampleRate of [36621, SR]) {
     for (const name of ['Resonator', 'Karplus']) {
-      it(`${name}: a strike plays at its trimmed level at ${sampleRate} Hz`, async () => {
+      it(`${name}: a strike peaks at its level, under full scale, at ${sampleRate} Hz`, async () => {
         for (let sub = 0; sub < 3; sub++) {
           const engine = await fx(A[name], { sub, sampleRate })
           const at = Array.from({ length: 12 }, (_, k) => 0.01 + k / 4)
           const out = play(engine, zeros(3, sampleRate), { in1: pulses(3, at, sampleRate) }).subarray(sampleRate)
           alive(out)
-          const db = 20 * Math.log10(rms(out) / (2.5 / Math.SQRT2))
-          expect(Math.abs(db - STRUCK[sampleRate][name][sub]), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(1)
+          const peak = out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+          // Karplus Bow plays the input; its strike is the one under 2.5 V.
+          if (!(name === 'Karplus' && sub === 1)) expect(peak, `sub-mode ${sub}`).toBeGreaterThan(2.5)
+          expect(peak, `sub-mode ${sub}`).toBeLessThan(5)
+          const want = STRUCK_PEAK[sampleRate][name][sub]
+          expect(Math.abs(20 * Math.log10(peak / want)), `sub-mode ${sub}: ${peak.toFixed(3)} V`).toBeLessThan(1)
         }
       })
     }
@@ -25129,32 +25148,103 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     }
   })
 
-  // Each core returns dry + (wet - dry) * mix, and its wet signal does not
-  // depend on the mix, so the output at mix 0.5 is the mean of the outputs
-  // at mix 0 and mix 1. A trim on the whole output would break that wherever
-  // the trim is not 1. (Karplus finds its string again in the line to trim
-  // it; that the read is the core's own, sample for sample, was checked on
-  // the host and does not show here.)
-  it('the trim scales the wet signal only: mix 0.5 is the mean of mix 0 and mix 1', async () => {
-    const hiss = noise(0.6)
-    const input = sineWave(220, 0.6).map((v, i) => v + hiss[i] * 0.2)
-    for (const name of NAMES) {
-      const outs = []
-      // Freeze holds its newest audio from 0.2 s.
-      const freeze = name === 'Freeze'
-      const in2 = freeze ? zeros(0.6).fill(10, SR * 0.2) : null
-      for (const mix of [0, 0.5, 1]) {
-        const engine = await fx(A[name], { mix, char: freeze ? 0 : 0.5 })
-        outs.push(play(engine, input, { in1: pulses(0.6, [0.1]), in2 }).subarray(SR * 0.3))
+  // The trim scales the wet signal only. Each core returns dry + (wet -
+  // dry) * w, with w the mix as the core uses it, and its wet signal does
+  // not depend on the mix. So with the outputs o0 at mix 0 (the dry signal)
+  // and o1 at mix 1 (the trimmed wet signal), the output at any mix lies on
+  // the line o0 + w * (o1 - o0). A core that mixes with the knob as it is
+  // gives w = the knob on every sample. A core that smooths its mix gives a
+  // w that glides to the knob: its settled output must sit on the line at
+  // the knob, and while it glides, the output must stay on the line with a
+  // w that moves smoothly (a fit over 16-sample windows). If the platform
+  // took the wrong w for a core, dry signal would leak into the trimmed part
+  // and leave the line. Each algorithm runs in a sub-mode whose trim is not
+  // 1; the mix ramps from 0 to 1 over 0.3 s, block by block, holds, and
+  // jumps to 0.25 at 0.4 s. (Karplus finds its string again in the line to
+  // trim it; that the read is the core's own, sample for sample, was checked
+  // on the host.)
+  // On the line, the fit leaves at most 0.6 mV (Pitch Shift).
+  const OFFLINE_BOUND = 0.005
+  const TRIMMED = [
+    ['Delay', 0, false],
+    ['Distortion', 3, false],
+    ['Chorus', 0, false],
+    ['Resonator', 1, false],
+    ['Tape Echo', 0, true],
+    ['Flanger', 0, false],
+    ['Phaser', 0, false],
+    ['Ring Mod', 0, false],
+    ['Wavefolder', 0, true],
+    ['Reverb', 0, true],
+    ['Karplus', 0, true],
+    ['Comb', 0, true],
+    ['Pitch Shift', 2, true],
+  ]
+  // The worst RMS distance from the line, over 16-sample windows, with w
+  // fitted in each window as a + b * j.
+  function offLine(out, o0, o1, from, to) {
+    let worst = 0
+    for (let s = from; s + 16 <= to; s += 16) {
+      let [svv, svj, sjj, sxv, sxj] = [0, 0, 0, 0, 0]
+      for (let j = 0; j < 16; j++) {
+        const v = o1[s + j] - o0[s + j]
+        const x = out[s + j] - o0[s + j]
+        const jj = j - 7.5
+        svv += v * v
+        svj += jj * v * v
+        sjj += jj * jj * v * v
+        sxv += x * v
+        sxj += x * jj * v
       }
-      expect(worstDiff(outs[0], outs[2]), name).toBeGreaterThan(0.1)
-      expect(
-        worstDiff(
-          outs[1],
-          outs[0].map((v, i) => (v + outs[2][i]) / 2),
-        ),
-        name,
-      ).toBeLessThan(1e-3)
+      const det = svv * sjj - svj * svj
+      if (!(det > 1e-6)) continue
+      const a = (sxv * sjj - sxj * svj) / det
+      const b = (svv * sxj - svj * sxv) / det
+      let e = 0
+      for (let j = 0; j < 16; j++) {
+        const r = out[s + j] - o0[s + j] - (a + b * (j - 7.5)) * (o1[s + j] - o0[s + j])
+        e += r * r
+      }
+      worst = Math.max(worst, Math.sqrt(e / 16))
+    }
+    return worst
+  }
+  it('the trim scales the wet signal only, through a mix sweep and a mix jump', async () => {
+    const len = 0.8
+    const hiss = noise(len)
+    const input = sineWave(220, len).map((v, i) => v + hiss[i] * 0.2)
+    const in1 = pulses(len, [0.05])
+    const blocks = Math.ceil(input.length / BLOCK)
+    const sweep = (k) => {
+      const t = (k * BLOCK) / SR
+      return t < 0.3 ? t / 0.3 : t < 0.4 ? 1 : 0.25
+    }
+    for (const [name, sub, smooths] of TRIMMED) {
+      const run = async (mixOf) => {
+        const engine = await fx(A[name], { sub, mix: mixOf(0) })
+        const out = new Float32Array(input.length)
+        for (let k = 0; k < blocks; k++) {
+          engine.setControl(MIX, mixOf(k))
+          const at = [k * BLOCK, (k + 1) * BLOCK]
+          out.set(play(engine, input.subarray(...at), { in1: in1.subarray(...at) }), k * BLOCK)
+        }
+        return out
+      }
+      const o0 = await run(() => 0)
+      const o1 = await run(() => 1)
+      const out = await run(sweep)
+      expect(worstDiff(o0, o1), name).toBeGreaterThan(0.1)
+      const line = out.map((_, i) => {
+        const w = sweep(Math.floor(i / BLOCK))
+        return o0[i] + w * (o1[i] - o0[i])
+      })
+      if (!smooths) {
+        expect(worstDiff(out, line), name).toBeLessThan(1e-3)
+      } else {
+        const settled = Math.round(0.65 * SR)
+        expect(worstDiff(out.subarray(settled), line.subarray(settled)), name).toBeLessThan(1e-3)
+        expect(offLine(out, o0, o1, 0, Math.round(0.55 * SR)), name).toBeLessThan(OFFLINE_BOUND)
+      }
     }
   })
 

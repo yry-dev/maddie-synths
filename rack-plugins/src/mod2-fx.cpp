@@ -55,10 +55,11 @@
 
 	Each algorithm's wet signal goes through a fixed trim, so that at the
 	center knobs and full wet the algorithms play within 3 dB of the input
-	(the average over a sine, a saw and noise). Chorus and two Resonator
-	sub-modes stay 3 to 6 dB below, where a louder trim would clip. The
-	trims run from -3 to +4 dB; the single modules have no trim. See
-	kFxWetTrim in FxPlatformCore.h.
+	(the average over a sine, a saw and noise). Two sub-modes miss: the
+	second Chorus at -3.4 dB and Resonator Comb at -4.1 dB, where a louder
+	trim would clip. Resonator Modal's level depends on the pitch, so it
+	has no trim. The trims run from -3 to +4.3 dB; the single modules have
+	no trim. See kFxWetTrim in FxPlatformCore.h.
 
 	Only one algorithm runs at a time; all of them share a single int16 arena
 	(2.5 s at the engine rate) that the platform hands to whichever core is

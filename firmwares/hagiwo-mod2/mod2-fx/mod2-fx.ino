@@ -66,11 +66,13 @@ Version History:
         up to 2.5 s count, as before; the 30 ms floor on a period is gone
         (the delay times keep their own floors of 10 and 20 ms).
   - 1.3 Even levels: a fixed trim on each algorithm's wet signal, -3 to
-        +4 dB, brings the level at the center knobs and full wet within
-        3 dB of the input for most algorithms. Chorus and Resonator Modal
-        and Comb stay 3 to 6 dB below; a louder trim would clip. The dry
-        signal does not change. Full drive or feedback with a loud input
-        now reaches the output clamp in more places (see FxPlatformCore.h).
+        +4.3 dB, brings the level at the center knobs and full wet within
+        3 dB of the input. The second Chorus (-3.4 dB) and Resonator Comb
+        (-4.1 dB) miss, where a louder trim would clip; Resonator Modal's
+        level depends on the pitch. The dry signal does not change. Phaser
+        and Reverb are 3 and 0.8 dB quieter and clip less. Full drive or
+        feedback with a loud input reaches the output clamp in more places
+        (see FxPlatformCore.h).
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication

@@ -54,10 +54,14 @@ spectral, which need block processing and careful memory layout (see those plans
 | LED | Algorithm ID blink code; activity while running |
 
 **Levels.** Each algorithm's wet signal goes through a fixed trim (firmware 1.3),
-so that with both knobs at the center and full wet most algorithms play within
-3 dB of the input. Chorus and Resonator Modal and Comb stay 3 to 6 dB below,
-where a louder trim would clip. The table, the method and the measured numbers
-are in `kFxWetTrim` in `FxPlatformCore.h`.
+so that with both knobs at the center and full wet the algorithms play within
+3 dB of the input. Two sub-modes miss: the second Chorus at -3.4 dB and
+Resonator Comb at -4.1 dB, where a louder trim would clip. Resonator Modal's
+level depends on the pitch (a tone on one of its modes rings louder than the
+input, a tone between them nearly vanishes), so it has no trim. A strike of
+Resonator or Karplus is compared by its peak: its peaks already match or pass a
+half-scale sine's. The table, the method and the measured numbers are in
+`kFxWetTrim` in `FxPlatformCore.h`.
 
 **Clock on IN1.** Delay, Tape Echo and Glitch Delay take their time from a clock
 on IN1, by the rule of the single delay firmwares: the clock sets the time while
