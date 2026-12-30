@@ -17493,6 +17493,356 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-freq-shifter'))('mod2-freq-shifter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-freq-shifter')
+  const [SHIFT, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [RANGE, SIDEBAND] = [0, 1]
+  const [R20, R200, R1000] = [0, 1, 2]
+  const RANGE_HZ = [20, 200, 1000]
+  const sine = (pitch = 1000, level = 1) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const saw = (pitch = 200, level = 1) => ['audio', { wave: 0, pitch, level, mode: 0 }]
+
+  // sc::freqShifterShiftHz, as the core's comment states it: a dead band of
+  // 0.02 each side of the center, then a signed square law out to the range.
+  // knobFor() inverts it.
+  function shiftHz(knob, rangeHz) {
+    const v = Math.min(Math.max(knob, 0), 1) * 2 - 1
+    if (Math.abs(v) < 0.02) return 0
+    const s = (v > 0 ? v - 0.02 : v + 0.02) / 0.98
+    return s * Math.abs(s) * rangeHz
+  }
+  function knobFor(hz, rangeHz) {
+    if (hz === 0) return 0.5
+    const s = Math.sign(hz) * Math.sqrt(Math.abs(hz) / rangeHz)
+    return (s * 0.98 + Math.sign(hz) * 0.02 + 1) / 2
+  }
+  // sc::freqShifterFeedback: the knob times 0.98.
+  const loopGain = (knob) => knob * 0.98
+
+  // The wasm on the bench. run() returns the span it ran: the CV input, the
+  // output and the LED after each block.
+  async function shifter({
+    shift = 0.5,
+    feedback = 0,
+    mix = 1,
+    range = R1000,
+    sideband = 0,
+    presses = 0,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(SHIFT, shift)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(RANGE, range)
+    engine.setSetting(SIDEBAND, sideband)
+    engine.setSource(CV, ...source)
+    // Each press steps the range. The button's trigger must see the button
+    // up for one block before the first press.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core glides the shift to its target in about 0.1 s, and the
+    // allpass network settles in less.
+    run(0.3)
+    return { engine, run }
+  }
+
+  // The amplitude of one frequency, in volts. A window of exactly one second
+  // puts every whole-hertz frequency on a Goertzel bin, so a strong tone
+  // does not leak into its neighbors.
+  const second = (xs, sampleRate = SR) => xs.subarray(0, sampleRate)
+  const amplitudeAt = (xs, freq, sampleRate = SR) => 2 * Math.sqrt(powerAt(second(xs, sampleRate), freq, sampleRate))
+  const dB = (a, b) => 20 * Math.log10(a / b)
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  // The host measurements of the core put the unwanted sideband 47 dB or
+  // more below the wanted one at 44.1 and 48 kHz, from 100 Hz to 10 kHz.
+  // The bound leaves a margin. Before the Hilbert fix it was 17 dB at 1 kHz
+  // and 4 dB at 5 kHz.
+  for (const sampleRate of [SR, 44100]) {
+    for (const hz of [100, -100]) {
+      it(`moves a sine ${hz > 0 ? 'up' : 'down'} by 100 Hz and keeps the other sideband 40 dB down, at ${sampleRate} Hz`, async () => {
+        for (const f of [200, 1000, 5000, 10000]) {
+          const { run } = await shifter({ shift: knobFor(hz, 200), range: R200, source: sine(f), sampleRate })
+          const r = run(1)
+          const input = amplitudeAt(r.input, f, sampleRate)
+          expect(input, `${f} Hz`).toBeGreaterThan(0.99)
+          const wanted = amplitudeAt(r.out, f + hz, sampleRate)
+          expect(Math.abs(wanted / input - 1), `${f} Hz`).toBeLessThan(0.03)
+          expect(dB(amplitudeAt(r.out, f - hz, sampleRate), wanted), `${f} Hz`).toBeLessThan(-40)
+          expect(dB(amplitudeAt(r.out, f, sampleRate), wanted), `${f} Hz`).toBeLessThan(-40)
+        }
+      })
+    }
+  }
+
+  for (const knob of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+    const hz = shiftHz(knob, 1000)
+    it(`shifts by ${hz.toFixed(1)} Hz with the shift knob at ${knob} in the +/-1 kHz range`, async () => {
+      const { run } = await shifter({ shift: knob, source: sine(2000) })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 2000)).toBeGreaterThan(0.99)
+      // The shift is not a whole number of hertz, so the tone falls between
+      // bins: compare with the nearest bin and allow for the spread.
+      const want = Math.round(2000 + hz)
+      expect(amplitudeAt(r.out, want)).toBeGreaterThan(0.6)
+      if (hz !== 0) expect(amplitudeAt(r.out, 2000)).toBeLessThan(0.05)
+    })
+  }
+
+  // A shift under 1 Hz is too slow for a one-second window, but the LED
+  // follows the carrier: count its turns.
+  for (const knob of [0.55, 0.6]) {
+    const hz = shiftHz(knob, 20)
+    it(`turns the carrier at ${hz.toFixed(3)} Hz with the shift knob at ${knob} in the +/-20 Hz range`, async () => {
+      const { run } = await shifter({ shift: knob, range: R20 })
+      const lights = run(30).lights
+      expect(Math.max(...lights) - Math.min(...lights)).toBeGreaterThan(0.9)
+      expect(Math.abs(risingEdges(lights, 0.5).length - hz * 30)).toBeLessThanOrEqual(1)
+    })
+  }
+
+  it('passes the input through at 0 Hz: the same level and no new frequencies', async () => {
+    const at = (await shifter({ shift: 0.5, source: sine(440) })).run(1)
+    const inBand = (await shifter({ shift: 0.505, source: sine(440) })).run(1)
+    expect(amplitudeAt(at.input, 440)).toBeGreaterThan(0.99)
+    expect(Math.abs(amplitudeAt(at.out, 440) / amplitudeAt(at.input, 440) - 1)).toBeLessThan(0.02)
+    expect(Math.abs(rms(at.out) / rms(at.input) - 1)).toBeLessThan(0.02)
+    expect(worstDiff(at.out, inBand.out)).toBeLessThan(1e-6)
+  })
+
+  for (const hz of [20, -20]) {
+    it(`shifts by ${hz} Hz with the knob fully ${hz > 0 ? 'right' : 'left'} in the +/-20 Hz range`, async () => {
+      const { run } = await shifter({ shift: hz > 0 ? 1 : 0, range: R20, source: sine(500) })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 500)).toBeGreaterThan(0.99)
+      expect(Math.abs(amplitudeAt(r.out, 500 + hz) - 1)).toBeLessThan(0.03)
+      expect(amplitudeAt(r.out, 500 - hz)).toBeLessThan(0.01)
+    })
+  }
+
+  it("keeps the spacing of a saw's partials in hertz: a shifter, not a pitch shifter", async () => {
+    // A 200 Hz saw shifted up 50 Hz has partials at 250, 450 and 650 Hz,
+    // still 200 Hz apart, each at the saw's 2 / (pi n) of its level. A pitch
+    // shifter would put them at 250, 500 and 750 Hz.
+    const { run } = await shifter({ shift: knobFor(50, 200), range: R200, source: saw(200) })
+    const r = run(1)
+    expect(amplitudeAt(r.input, 200)).toBeGreaterThan(0.6)
+    for (const n of [1, 2, 3]) {
+      const a = amplitudeAt(r.out, 200 * n + 50)
+      expect(Math.abs(a / (2 / (Math.PI * n)) - 1), `partial ${n}`).toBeLessThan(0.05)
+    }
+    for (const f of [200, 400, 500, 750]) expect(amplitudeAt(r.out, f), `${f} Hz`).toBeLessThan(0.01)
+  })
+
+  it('flips the shift while IN1 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await shifter({ shift: knobFor(100, 200), range: R200 })
+    engine.setSource(IN1, 'voltage', { volts: 1.1 })
+    run(0.3)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 900)).toBeGreaterThan(0.95)
+    expect(amplitudeAt(r.out, 1100)).toBeLessThan(0.01)
+    engine.setSource(IN1, 'voltage', { volts: 1 })
+    run(0.3)
+    r = run(1)
+    expect(amplitudeAt(r.out, 1100)).toBeGreaterThan(0.95)
+    expect(amplitudeAt(r.out, 900)).toBeLessThan(0.01)
+  })
+
+  // The Sideband setting s blends the up and the down outputs: (1 - s) of
+  // the up one and s of the down one.
+  for (const [step, up, down] of [
+    [0, 1, 0],
+    [1, 0.75, 0.25],
+    [2, 0.5, 0.5],
+    [3, 0.25, 0.75],
+    [4, 0, 1],
+  ]) {
+    it(`gives ${up} of the input at +100 Hz and ${down} at -100 Hz with the Sideband setting at ${step * 25}%`, async () => {
+      const { engine, run } = await shifter({ shift: knobFor(100, 200), range: R200, sideband: step })
+      expect(engine.settings()).toEqual([R200, step])
+      const r = run(1)
+      expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.99)
+      expect(Math.abs(amplitudeAt(r.out, 1100) - up)).toBeLessThan(0.02)
+      expect(Math.abs(amplitudeAt(r.out, 900) - down)).toBeLessThan(0.02)
+    })
+  }
+
+  it('ignores a Range or Sideband setting outside its list', async () => {
+    const { engine } = await shifter({ range: R200, sideband: 3 })
+    for (const v of [-1, 3]) engine.setSetting(RANGE, v)
+    for (const v of [-1, 5]) engine.setSetting(SIDEBAND, v)
+    expect(engine.settings()).toEqual([R200, 3])
+  })
+
+  it('steps the range with the button, and the button and the setting share it', async () => {
+    // From +/-1 kHz, one press wraps to +/-20 Hz: the knob fully right then
+    // shifts by 20 Hz.
+    const { engine, run } = await shifter({ shift: 1, presses: 1, source: sine(500) })
+    expect(engine.settings()[RANGE]).toBe(R20)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 500)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 520)).toBeGreaterThan(0.95)
+    // The setting picks +/-200 Hz; the next press goes on from there.
+    engine.setSetting(RANGE, R200)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(0.3)
+    expect(engine.settings()[RANGE]).toBe(R1000)
+    r = run(1)
+    expect(amplitudeAt(r.out, 1500)).toBeGreaterThan(0.95)
+  })
+
+  it('goes back to +/-1 kHz and up on reset', async () => {
+    const { engine, run } = await shifter({ shift: 1, range: R20, sideband: 4, source: sine(500) })
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([R1000, 0])
+    run(0.3)
+    const r = run(1)
+    expect(amplitudeAt(r.out, 1500)).toBeGreaterThan(0.95)
+  })
+
+  it('gives copies at f + n * shift with feedback, each smaller by the loop gain', async () => {
+    // A quiet input keeps the soft limiter in its linear part.
+    for (const knob of [0.5, 0.75]) {
+      const { run } = await shifter({ shift: knobFor(100, 200), range: R200, feedback: knob, source: sine(1000, 0.5) })
+      run(0.5)
+      const r = run(1)
+      expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.49)
+      const copies = [1, 2, 3, 4].map((n) => amplitudeAt(r.out, 1000 + 100 * n))
+      expect(copies[0]).toBeGreaterThan(0.45)
+      for (let n = 1; n < copies.length; n++) {
+        expect(Math.abs(copies[n] / copies[n - 1] / loopGain(knob) - 1), `knob ${knob} copy ${n + 1}`).toBeLessThan(0.1)
+      }
+    }
+  })
+
+  it('stays bounded at full feedback and still moves after 10 s', async () => {
+    const { run } = await shifter({ shift: knobFor(200, 1000), feedback: 1, source: sine(440, 5) })
+    run(10)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(r.out.every(Number.isFinite)).toBe(true)
+    expect(span(r.out)).toBeGreaterThan(5)
+    // The output clamp holds a NaN or a runaway at +/-5 V.
+    expect(shareAbove(r.out, 4.99)).toBeLessThan(0.01)
+  })
+
+  // Near half the rate the Hilbert pair is not in quadrature, so a tone at
+  // fs/2 - shift came back round the loop with a gain above 1, and full
+  // feedback held it for good: 2.2 V RMS at 23.7 kHz with a 325 Hz shift at
+  // 48 kHz. A zero at half the rate in the loop stops it.
+  for (const [sampleRate, shifts] of [
+    [SR, [300, 315, 325, 335]],
+    [44100, [285, 295, 305]],
+  ]) {
+    it(`goes silent after the input stops at full feedback, with up shifts near ${shifts[0]} Hz at ${sampleRate} Hz`, async () => {
+      for (const hz of shifts) {
+        const { engine, run } = await shifter({ shift: knobFor(hz, 1000), feedback: 1, source: sine(440), sampleRate })
+        const playing = run(1)
+        expect(span(playing.input), `${hz} Hz`).toBeGreaterThan(1.9)
+        expect(span(playing.out), `${hz} Hz`).toBeGreaterThan(1)
+        engine.setSource(CV, 'off')
+        run(2)
+        expect(rms(run(1).out), `${hz} Hz`).toBeLessThan(1e-3)
+      }
+    })
+  }
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await shifter({ shift: 0.9, feedback: 0.7, mix: 0, source: saw(200, 5) })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await shifter({ shift: 0.9, feedback: 0.7, source: saw(200, 5) })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    let r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    r = run(0.5)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(1)
+  })
+
+  it('blinks the LED with a 2 Hz shift', async () => {
+    const { run } = await shifter({ shift: knobFor(2, 20), range: R20 })
+    const r = run(2)
+    expect(Math.min(...r.lights)).toBeLessThan(0.01)
+    expect(Math.max(...r.lights)).toBeGreaterThan(0.99)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Shift fully right (+1 kHz) and mix 0 (dry). The defaults are 0 Hz and
+    // full mix: the output is then the input through the allpass network,
+    // at the input's frequency but not equal to it. A NaN clamped to 0 would
+    // give a dry output, and one clamped to 1 a tone at 2 kHz.
+    const { engine, run } = await shifter({ shift: 1, mix: 0 })
+    engine.wm.wm_set_control(SHIFT, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.3)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.99)
+    expect(Math.abs(amplitudeAt(r.out, 1000) - 1)).toBeLessThan(0.02)
+    expect(amplitudeAt(r.out, 2000)).toBeLessThan(0.01)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(0.1)
+  })
+
+  // The last block in this file runs every effect at its defaults. This one
+  // puts a NaN into each range and sideband with feedback, where a NaN that
+  // got into the allpass states would circulate.
+  it('plays on after a NaN on the input in each range and sideband, with feedback', async () => {
+    for (const range of [R20, R200, R1000]) {
+      for (const sideband of [0, 2, 4]) {
+        const label = `range ${RANGE_HZ[range]} Hz, sideband ${sideband}`
+        const { engine, run } = await shifter({ shift: 0.8, feedback: 0.9, range, sideband, source: sine(440, 5) })
+        engine.setSource(CV, 'voltage', { volts: NaN })
+        const bad = run(0.1)
+        expect(bad.out.every(Number.isFinite), label).toBe(true)
+        expect(shareAbove(bad.out.subarray(bad.out.length / 2), 4.9), label).toBeLessThan(0.01)
+        engine.setSource(CV, ...sine(440, 5))
+        run(0.5)
+        const r = run(0.5)
+        expect(span(r.input), label).toBeGreaterThan(9.9)
+        expect(span(r.out), label).toBeGreaterThan(1)
+        expect(shareAbove(r.out, 4.99), label).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  // The core also snaps each allpass state, smoother and the feedback DC
+  // blocker to 0 in silence, so that none of them sits in the subnormal
+  // range. With steady controls that changes no output sample, so no test
+  // here can see it; the host measurement found all 32 allpass states
+  // subnormal after 60 s of silence before the fix, and none after.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

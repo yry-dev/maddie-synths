@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <FreqShifterCore.h>  // Shared SSB DSP (also used by mod2-freq-shifter firmware)
 
 /*
 	Freq Shifter — Bode-style single-sideband frequency shifter.
 
-	Port of firmwares/mod2-freq-shifter/mod2-freq-shifter.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-freq-shifter/mod2-freq-shifter.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Freq Shifter firmware:
@@ -15,7 +12,7 @@
 		POT2 (A1) -> Feedback (barberpole spiral)
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> range: +/-20 Hz / +/-200 Hz / +/-1 kHz
-		LED       -> rotates at the shift rate
+		LED       -> rotates at the shift rate (blinks at a slow shift)
 		IN1       -> shift direction flip gate (>1 V = flip)
 		IN2       -> bypass gate (>1 V = dry)
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
@@ -27,11 +24,30 @@
 	second shift layer (hold BUTTON + turn POT2 = up/down sideband blend) has
 	no spare knob at all, so the sideband blend lives in the context menu
 	(0 = up, 0.5 = both/ring-mod, 1 = down). The range persists in the patch
-	(firmware: flash).
+	(firmware: flash; it also stores the mix and the sideband there).
+	With no shift layer, the button changes the range when it goes down; the
+	firmware waits for the release of a short press (under 600 ms), and it
+	makes POT1 and POT2 pick up their old values after a shift turn. The LED
+	only rotates with the shift; the firmware also blinks the new range's
+	number on it. IN1 and IN2 use a voltage threshold (high above 1 V); the
+	firmware reads both as digital pins. The firmware smooths its pots, but a
+	Rack knob is not smoothed, so a jump of the Mix or Feedback knob acts at
+	once (the core glides the shift itself, so a Shift jump does not click).
+	The firmware DC-blocks its audio input to remove the ADC's bias; a Rack
+	input is already bipolar, so here the input goes to the core as it is.
+	The firmware runs at 36,621 Hz. The core sets the shift in hertz, so it
+	is the same at any rate, but its allpass network is fixed per sample: it
+	stays within 1 degree of 90 from about 0.0005 times the rate, so its low
+	edge is 16 Hz at 36,621 Hz, 21 Hz at 48 kHz, 42 Hz at 96 kHz and 85 Hz
+	at 192 kHz. The DC
+	blocker in the feedback loop has a fixed coefficient too, so its corner
+	moves with the rate: 11.7 Hz at 36,621 Hz, 15.3 Hz at 48 kHz, 30.6 Hz at
+	96 kHz. The input is not band-limited before the shift: a partial pushed
+	past half the rate folds back, on the hardware too, but there at 18.3 kHz.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-freq-shifter/mod2-freq-shifter.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-freq-shifter/mod2-freq-shifter.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -123,8 +139,9 @@ struct FreqShifter : Mod2Module {
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).
+		// audioIn: a NaN on the jack must not reach the output clamp.
 		if (inputs[BYPASS_INPUT].getVoltage() > 1.f)
-			out = in;
+			out = sc::audioIn(in);
 
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

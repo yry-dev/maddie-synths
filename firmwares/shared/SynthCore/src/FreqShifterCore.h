@@ -5,6 +5,7 @@
 // Used by:
 //   - firmwares/hagiwo-mod2/mod2-freq-shifter/mod2-freq-shifter.ino
 //   - rack-plugins/src/mod2-freq-shifter.cpp
+//   - web/modules/mod2-freq-shifter.cpp
 //
 // Very Buchla: shifts every partial by a fixed Hz amount (not a ratio), so a
 // harmonic source turns inharmonic — a barberpole shimmer at small shifts,
@@ -17,22 +18,31 @@
 //      copies I and Q (90 deg apart). It is built from a two-path IIR
 //      phase-difference network: two cascades of second-order allpasses (the
 //      z^-2 "polyphase halfband" form  A(z) = (a - z^-2)/(1 - a z^-2)), plus a
-//      one-sample delay on the second path. The 8 fixed coefficients below are
-//      Niemitalo's 8th-order halfband set; used as a phase splitter the two
-//      branches stay ~90 deg apart from ~0.003*fs up to nearly Nyquist. Because
-//      the coefficients are fixed (not recomputed per rate), the network is
-//      cheap and behaves the same relative to the sample rate on every target.
+//      one-sample delay on the first path. The 8 fixed coefficients below are
+//      Olli Niemitalo's 8th-order set; each section uses the square of its
+//      published value. Measured, the two branches stay within 1 deg of 90 deg
+//      from about 0.00044*fs up to 0.49*fs (16 Hz at 36,621 Hz, 21 Hz at
+//      48 kHz, 42 Hz at 96 kHz, 85 Hz at 192 kHz), and the unwanted sideband is 44 to 74 dB
+//      down for a sine from 100 Hz to 10 kHz. Because the coefficients are
+//      fixed (not recomputed per rate), the network is cheap and behaves the
+//      same relative to the sample rate on every target: only its low edge
+//      in Hz moves with the rate.
 //   2. A quadrature carrier e^{j*theta} is advanced by phasor rotation (a
 //      complex multiply per sample + a cheap renormalisation) instead of a
 //      sinf() per sample — one cos/sin pair is taken only when the shift
 //      frequency changes. This also gives sub-Hz precision for slow barberpole
 //      shifts without a wide phase accumulator.
-//   3. SSB combine:  USB = I*cos - Q*sin  (shift up by |f|)
-//                    LSB = I*cos + Q*sin  (shift down by |f|)
+//   3. SSB combine:  USB = I*cos + Q*sin  (shift up by |f|)
+//                    LSB = I*cos - Q*sin  (shift down by |f|)
+//      (Q leads I by 90 deg, so the signs are the reverse of the textbook's.)
 //      The `sideband` control crossfades USB<->LSB; at 0.5 the Q term cancels
 //      and only I*cos survives, i.e. plain amplitude/ring-mod (both sidebands).
 //   4. A feedback path (shifted output soft-limited + DC-blocked back into the
-//      input) spirals the barberpole — the magic of the effect.
+//      input) spirals the barberpole — the magic of the effect. A sine at f
+//      gives copies at f + n*shift, each smaller by the feedback amount.
+//      The loop has no delay line: its only delay is one sample plus the
+//      allpass network's group delay (2.6 ms at 100 Hz, 0.3 ms at 1 kHz). A
+//      two-sample average in the loop keeps it stable at full feedback.
 //
 // A gentle ~30 Hz input high-pass tames the allpass network's image leakage
 // below ~50 Hz (the README's open question — the HP is the chosen answer, and
@@ -74,7 +84,8 @@ inline float freqShifterRangeHz(uint8_t range) {
 // signed-square taper so there is fine control near zero (slow barberpole) and
 // coarse control toward the extremes. `rangeHz` from freqShifterRangeHz().
 inline float freqShifterShiftHz(float pot01, float rangeHz) {
-  float v = clampf(pot01, 0.0f, 1.0f) * 2.0f - 1.0f;  // -1 .. +1
+  // clampNanHi: a NaN pot must not reach the carrier as a NaN shift.
+  float v = clampNanHi(pot01, 0.0f, 1.0f) * 2.0f - 1.0f;  // -1 .. +1
   const float detent = 0.02f;
   if (v > -detent && v < detent) return 0.0f;         // centre detent = 0 Hz
   // Rescale past the detent so the range stays continuous, then square-taper.
@@ -84,7 +95,7 @@ inline float freqShifterShiftHz(float pot01, float rangeHz) {
 
 // POT2 -> feedback amount (0 .. 0.98; kept below 1 so the spiral stays stable).
 inline float freqShifterFeedback(float pot01) {
-  return clampf(pot01, 0.0f, 1.0f) * 0.98f;
+  return clampNanHi(pot01, 0.0f, 1.0f) * 0.98f;
 }
 
 // --------------------------------------------------
@@ -99,7 +110,10 @@ struct AllpassZ2 {
 
   inline float process(float x) {
     // y[n] = a*(x[n] + y[n-2]) - x[n-2]
-    const float y = a * (x + y2) - x2;
+    float y = a * (x + y2) - x2;
+    // In silence the state would decay into the subnormal range and stay
+    // there. Below 1e-18 it snaps to 0, as the PhaserCore.h stages do.
+    if (fabsf(y) < 1e-18f) y = 0.0f;
     x2 = x1;
     x1 = x;
     y2 = y1;
@@ -128,7 +142,7 @@ struct FreqShifterCore {
   // State — Hilbert network.
   AllpassZ2 apI[4];
   AllpassZ2 apQ[4];
-  float qDelay = 0.0f;     // one-sample delay on the Q path
+  float iDelay = 0.0f;     // one-sample delay on the I path
 
   // State — quadrature carrier (phasor rotation).
   float carCos = 1.0f, carSin = 0.0f;  // current carrier e^{j theta}
@@ -138,7 +152,9 @@ struct FreqShifterCore {
   // State — smoothing + feedback.
   float shiftSm = 0.0f;    // smoothed shift (Hz)
   float sideSm = 0.0f;     // smoothed sideband blend
+  float wetSm = 1.0f;      // smoothed mix
   float fbState = 0.0f;    // last shifted sample fed back
+  float fbPrev = 0.0f;     // the sample before it, for the Nyquist zero
   float inHpLp = 0.0f;     // input high-pass (one-pole LP subtracted)
   DcBlocker fbDc;          // DC block in the feedback loop
 
@@ -147,7 +163,7 @@ struct FreqShifterCore {
       apI[i].reset();
       apQ[i].reset();
     }
-    qDelay = 0.0f;
+    iDelay = 0.0f;
     carCos = 1.0f;
     carSin = 0.0f;
     rotCos = 1.0f;
@@ -155,12 +171,17 @@ struct FreqShifterCore {
     rotHzUsed = 1e30f;
     shiftSm = 0.0f;
     sideSm = 0.0f;
+    wetSm = wet;
     fbState = 0.0f;
+    fbPrev = 0.0f;
     inHpLp = 0.0f;
     fbDc = DcBlocker();
+    // Niemitalo's sections use the square of each published coefficient.
+    // With the plain value the phase error reached 4 deg at 1 kHz and 13 deg
+    // at 5 kHz at 48 kHz.
     for (int i = 0; i < 4; i++) {
-      apI[i].a = kHilbertA0[i];
-      apQ[i].a = kHilbertA1[i];
+      apI[i].a = kHilbertA0[i] * kHilbertA0[i];
+      apQ[i].a = kHilbertA1[i] * kHilbertA1[i];
     }
   }
 
@@ -170,25 +191,42 @@ struct FreqShifterCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN or infinite sample would stay in the allpass states for good
+    // (see audioIn in sc_math.h).
+    in = audioIn(in);
+
     // --- smooth the user params (no zipper, especially on shift) ---------
+    // Each smoother snaps to its target when it is near: one whose target is
+    // 0 would otherwise decay into the subnormal range and stay there. The
+    // shift snap also stops the sinf/cosf pair below once the glide ends.
     const float pc = onePoleCoef(30.0f, dt);
     shiftSm += (shiftHz - shiftSm) * pc;
+    if (fabsf(shiftHz - shiftSm) < 1e-4f) shiftSm = shiftHz;
     sideSm += (sideband - sideSm) * pc;
+    if (fabsf(sideband - sideSm) < 1e-6f) sideSm = sideband;
+    // The mix is smoothed too. The shifted signal is not in phase with the
+    // input, so a mix jump from 0 to 1 stepped the output by up to 8.9 V.
+    wetSm += (wet - wetSm) * pc;
+    if (fabsf(wet - wetSm) < 1e-6f) wetSm = wet;
 
     // --- gentle ~30 Hz input high-pass (hides sub-50 Hz image leakage) ---
-    inHpLp += (in - inHpLp) * onePoleCoef(30.0f, dt);
+    inHpLp += (in - inHpLp) * pc;
+    if (fabsf(inHpLp) < 1e-18f) inHpLp = 0.0f;  // no subnormals in silence
     const float hp = in - inHpLp;
 
     // --- feedback into the Hilbert input --------------------------------
     const float x = hp + feedback * fbState;
 
-    // --- Hilbert transform: two allpass cascades, Q delayed one sample --
-    float iSig = x;
-    for (int k = 0; k < 4; k++) iSig = apI[k].process(iSig);
-    float q = x;
-    for (int k = 0; k < 4; k++) q = apQ[k].process(q);
-    const float qSig = qDelay;  // z^-1 on the Q path
-    qDelay = q;
+    // --- Hilbert transform: two allpass cascades, I delayed one sample --
+    // The one-sample delay belongs on the kHilbertA0 path. On the other
+    // path the error grew with frequency: 19 deg at 1 kHz and 88 deg at
+    // 5 kHz at 48 kHz, so the unwanted sideband was only 17 dB down at 1 kHz.
+    float iNew = x;
+    for (int k = 0; k < 4; k++) iNew = apI[k].process(iNew);
+    const float iSig = iDelay;  // z^-1 on the I path
+    iDelay = iNew;
+    float qSig = x;
+    for (int k = 0; k < 4; k++) qSig = apQ[k].process(qSig);
 
     // --- carrier phasor: recompute the rotation increment only when the
     //     (smoothed) shift changed, then rotate + renormalise ------------
@@ -215,9 +253,20 @@ struct FreqShifterCore {
     const float shifted = softSat(usb + (lsb - usb) * sideSm);
 
     // --- feedback state: DC-block the (already limited) output -----------
-    fbState = fbDc.process(shifted);
+    // In silence the DC blocker's state would decay into the subnormal range
+    // and stay there. Below 1e-18 it snaps to 0, as in PhaserCore.h.
+    float fb = fbDc.process(shifted);
+    if (fabsf(fb) < 1e-18f) fb = fbDc.y1 = 0.0f;
+    // The two-sample average puts a zero at Nyquist. Near Nyquist the
+    // Hilbert pair is not in quadrature, so a tone at fs/2 - shift came back
+    // with a gain above 1. With strong feedback and some up shifts (for
+    // example 325 Hz at 48 kHz) the loop then held a tone at fs/2 - shift
+    // for good. In the loop the average costs 0.7 dB at fs/8 (6 kHz at
+    // 48 kHz) and 3 dB at fs/4.
+    fbState = 0.5f * (fb + fbPrev);
+    fbPrev = fb;
 
-    return in + (shifted - in) * wet;
+    return in + (shifted - in) * wetSm;
   }
 };
 

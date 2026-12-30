@@ -500,6 +500,16 @@
         "Filter",
         "Physical modeling"
       ]
+    },
+    {
+      "slug": "mod2-freq-shifter",
+      "name": "Freq Shifter",
+      "description": "Bode-style single-sideband frequency shifter \u2014 moves every partial by a fixed number of Hz (\u00b120 Hz, \u00b1200 Hz or \u00b11 kHz), from slow barberpole phasing to inharmonic clangor. Feedback adds more copies, each moved by the shift again. Port of the mod2-freq-shifter firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Ring modulator"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -589,16 +599,6 @@
         "Delay",
         "Effect",
         "Granular"
-      ]
-    },
-    {
-      "slug": "mod2-freq-shifter",
-      "name": "Freq Shifter",
-      "description": "Bode-style single-sideband frequency shifter \u2014 shifts every partial by a fixed Hz amount, from slow barberpole to inharmonic clangor, with feedback spirals. Port of the mod2-freq-shifter firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Ring modulator"
       ]
     },
     {

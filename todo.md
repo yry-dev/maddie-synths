@@ -43,7 +43,7 @@ first. Do the items in order, one at a time.
 - [ ] mod2-flanger (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-phaser (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-comb (all steps done but step 8: listen in Rack and on the page)
-- [ ] mod2-freq-shifter
+- [ ] mod2-freq-shifter (all steps done but step 8: listen in Rack and on the page)
 
 ## 3. Resonators
 
