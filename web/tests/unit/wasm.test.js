@@ -20538,6 +20538,66 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-stutter'))('mod2-stutter beh
     expect(worst).toBeLessThan(COPY_TOL)
   })
 
+  // A release 0.3 ms before a division ends, in the pitch flavours: the
+  // read is in mid-slice there, and only the division term of the grain
+  // window has closed it. That term must stay during the fade-out. Before
+  // the fix it went away with the gate, the window opened again, and the
+  // output stepped by 3.6 V.
+  it('does not click on a release just before a division ends, in pitch up and pitch down', async () => {
+    for (const mode of [UP, DOWN]) {
+      const engine = await stutter({ length: 0.67, behav: 1, mode })
+      const E = SR
+      const divLen = freeSec(0.67) * SR
+      const R = E + Math.ceil(3 * divLen) - Math.round(0.0003 * SR)
+      const { out } = play(engine, 2, { cv: sine(100, SR), in2: gate(E, R) })
+      expect(span(out.subarray(R - 3000, R - 300)), `mode ${mode}`).toBeGreaterThan(5)
+      // The third repeat plays up to 1.12 ** 2 faster.
+      const own = (4 * 2 * Math.PI * 100 * 1.12 ** 2) / SR
+      expect(maxStep(out, R - 300, R + 3000), `mode ${mode}`).toBeLessThan(1.5 * own)
+    }
+  })
+
+  // A flavour change with the gate held: the next repeat starts with the
+  // rate and gain of the new flavour. Before the fix, Straight after eight
+  // full Decay repeats stayed at 0.05 (-26 dB) until the gate dropped. The
+  // change comes at a division boundary, where the window is closed, so it
+  // does not click.
+  it('drops the old decay at the next repeat after a flavour change', async () => {
+    const engine = await stutter({ length: 0.67, behav: 1, mode: DECAY })
+    const E = SR
+    const L = Math.round(freeSec(0.67) * SR)
+    const M = Math.round(E + 8.5 * freeSec(0.67) * SR)
+    const first = play(engine, M / SR, { cv: sine(500, SR), in2: gate(E) })
+    engine.setSetting(MODE_SETTING, STRAIGHT)
+    const after = play(engine, 3 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+    const rms = (xs, a) => Math.sqrt(mean(xs.subarray(a + L / 4, a + (3 * L) / 4).map((v) => v * v)))
+    const r0 = rms(first.out, E)
+    const r8 = rms(first.out, E + 8 * L)
+    expect(r8 / r0).toBeCloseTo(0.05, 2)
+    // The next boundary is at 9 divisions: half a division into `after`.
+    const r9 = rms(after.out, Math.round(9 * freeSec(0.67) * SR) + E - M)
+    expect(r9 / r0).toBeCloseTo(1, 2)
+    const own = (4 * 2 * Math.PI * 500) / SR
+    expect(maxStep(after.out, 1, after.out.length)).toBeLessThan(1.5 * own)
+  })
+
+  // The same for the rate: Decay after six full Pitch up repeats plays the
+  // next repeat at the slice's own pitch (500 Hz), not 1.12 ** 6 above it.
+  it('drops the old pitch ramp at the next repeat after a flavour change', async () => {
+    const engine = await stutter({ length: 0.67, behav: 1, mode: UP })
+    const E = SR
+    const div = freeSec(0.67) * SR
+    const M = Math.round(E + 6.5 * div)
+    play(engine, M / SR, { cv: sine(500, SR), in2: gate(E) })
+    engine.setSetting(MODE_SETTING, DECAY)
+    const { out } = play(engine, 2 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+    const a = Math.round(E + 7 * div) - M + Math.round(div / 8)
+    const part = out.subarray(a, a + Math.round(div / 2))
+    expect(span(part)).toBeGreaterThan(2)
+    const hz = (risingZeroCrossings(part) * SR) / part.length
+    expect(Math.abs(hz - 500)).toBeLessThan(10)
+  })
+
   // Pitch up and down: each repeat reads faster or slower by
   // 1 +/- 0.12 * knob, so repeat n of a 500 Hz sine plays at
   // 500 * (1 +/- 0.12 * knob) ** n Hz. A ramp reaches the end of the

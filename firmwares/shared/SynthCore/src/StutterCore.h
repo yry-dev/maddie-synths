@@ -23,22 +23,32 @@
 // Anti-click: the slice is read through a short raised-cosine grain window.
 // The window fades the read in from silence at the start of each repeat and
 // out to silence at the end of the slice or of the division, whichever comes
-// first. So each seam is a gap of about 2 x kSeamSec (the level drops to
-// -30 dB for a moment with steady noise), not a crossfade. Engaging and
-// releasing also crossfade dry<->wet through a one-pole with a time constant
-// of kEngageSec. On a release in mid-slice, the slice plays on under that
-// fade-out (up to the slice's end) while the buffer records again. At a
-// division that probability skips, the window has already taken the repeat
-// to silence, and the dry input fades in from there. The next capture grabs
-// current audio (the "resume live at current time" behaviour — the
-// documented default for the README's open question, dropout-free).
+// first. So each seam is a short gap, not a crossfade. With steady noise at
+// 36,621 Hz, in 0.5 ms RMS windows, the level is below -3 dB for 3.7 ms and
+// below -20 dB for 1.2 ms of each seam; the bottom reads -30 dB in 1 ms
+// windows and -42 dB in 0.5 ms windows. Engaging and releasing also
+// crossfade dry<->wet through a one-pole with a time constant of kEngageSec.
+// On a release in mid-slice, the slice plays on under that fade-out (up to
+// the end of the slice or of the division) while the buffer records again.
+// At a division that probability skips, the window has already taken the
+// repeat to silence, and the dry input fades in from there. The next
+// capture grabs current audio (the "resume live at current time"
+// behaviour — the documented default for the README's open question,
+// dropout-free).
+//
+// Known limit, not fixed: a gate that drops and comes back within about
+// 8 ms still clicks. The new capture starts while the old slice is still
+// fading out. With a 0.8 peak sine at 100 Hz the step is 0.75 for a 0.2 ms
+// drop, 0.48 for 2 ms, 0.17 for 6 ms and 0.08 for 8 ms (the old core: 0.81
+// for a drop of any length).
 //
 // Timing: the division clock counts samples, so the repeats keep the grid
 // for good (a seconds timer in float drifted 7.4 to 7.8 ms a minute at
 // 36,621 Hz). Each repeat is the captured slice sample for sample: the slice
 // length is a whole number of samples, so a straight repeat reads no
-// interpolated samples. The grid starts at the gate's rising edge, not at a clock tick,
-// and the first repeat plays the audio that came just before that edge.
+// interpolated samples. The grid starts at the gate's rising edge, not at a
+// clock tick, and the first repeat plays the audio that came just before
+// that edge.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -194,20 +204,29 @@ struct StutterCore {
     repeatIndex = 0;
   }
 
-  // Apply the per-repeat flavour modification at a division boundary.
+  // Apply the per-repeat flavour modification at a division boundary. Each
+  // flavour also sets back the rate or the gain that it does not use. Else
+  // a flavour change with the gate held kept the old ramp until the next
+  // capture: Straight after eight full Decay repeats stayed at -26 dB. The
+  // window is closed at the boundary, so the change does not click.
   void advanceFlavour() {
     repeatIndex++;
     switch (mode) {
       case STUTTER_DECAY:
         gain = clampf(gain * stutterDecayFactor(amountS), 0.05f, 1.0f);
+        rate = 1.0f;  // a pitch ramp from an earlier flavour ends here
         break;
       case STUTTER_PITCH_UP:
         rate = clampf(rate * (1.0f + stutterPitchStep(amountS)), 0.25f, 4.0f);
+        gain = 1.0f;  // a decay from an earlier flavour ends here
         break;
       case STUTTER_PITCH_DOWN:
         rate = clampf(rate * (1.0f - stutterPitchStep(amountS)), 0.25f, 4.0f);
+        gain = 1.0f;
         break;
       default:  // STUTTER_STRAIGHT: clean repeats (amount unused here)
+        rate = 1.0f;
+        gain = 1.0f;
         break;
     }
   }
@@ -252,7 +271,9 @@ struct StutterCore {
     }
     if (!engaged) {
       repeatActive = false;
-      divCount = 0.0f;
+      // After a release the division clock runs on until the fade-out
+      // ends, so the window still closes at the division end (below).
+      if (engEnv <= 0.0f) divCount = 0.0f;
     }
     wasEngaged = engaged;
 
@@ -293,13 +314,13 @@ struct StutterCore {
       // the slice start and out to silence at the slice end or at the end
       // of the division, whichever is nearer. A pitch ramp reaches the
       // division end in mid-slice; without the division term the restart
-      // there stepped the output by 0.8 (a 0.8 peak sine).
+      // there stepped the output by 0.8 (a 0.8 peak sine). The division
+      // term stays during the fade-out after a release: a release in the
+      // last 3 ms of a division otherwise opened the window again in
+      // mid-slice, a step of 0.71 to 0.72 in the pitch flavours.
       const float edge = clampf(kSeamSec / dt, 1.0f, sliceLen * 0.5f);
-      float mu = fminf(phase, sliceLen - phase) / edge;
-      if (engaged) {
-        const float divEdge = clampf(kSeamSec / dt, 1.0f, divLen * 0.5f);
-        mu = fminf(mu, (divLen - divCount) / divEdge);
-      }
+      const float divEdge = clampf(kSeamSec / dt, 1.0f, divLen * 0.5f);
+      const float mu = fminf(fminf(phase, sliceLen - phase) / edge, (divLen - divCount) / divEdge);
       const float win = mu < 1.0f ? raisedCosine(fmaxf(mu, 0.0f)) : 1.0f;
 
       const float s = sliceDone ? 0.0f : readSlice(phase) * gain * win;
@@ -313,7 +334,7 @@ struct StutterCore {
       line.write(in);
       if (engEnv > 0.0f) written += 1.0f;  // the fade-out still reads the slice
     }
-    if (engaged) divCount += 1.0f;
+    if (engaged || engEnv > 0.0f) divCount += 1.0f;
 
     // --- dry<->wet engage crossfade. It snaps to its target within 1e-4
     // (-80 dB), so the fade-out after a release ends after about 37 ms and a
