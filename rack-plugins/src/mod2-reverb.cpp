@@ -32,12 +32,10 @@
 	values after a shift turn. The LED only follows the tail level; the
 	firmware also pulses it (slow in Hall, fast in Plate) and blinks the new
 	mode's number on it. IN2 uses a voltage threshold (high above 1 V); the
-	firmware reads it as a digital pin. The firmware DC-blocks its audio
-	input to remove the ADC's bias; a Rack input is already bipolar, so here
-	the input goes to the core as it is. The tank passes DC and feeds it
-	back: with full wet, a 0.5 V offset on the input gives 1.7 V of offset at
-	the default Decay, and drives the output to the clamp at the top of
-	Decay.
+	firmware reads it as a digital pin. As on the firmware, the audio input
+	goes through a DC blocker with an 11.67 Hz corner (sc::InputDcBlocker
+	keeps that corner at every rate), so an offset on the input does not
+	reach the tank, which passes DC and feeds it back.
 	The tank arena is sized for Rack's engine rate; the firmware runs at
 	36,621 Hz. The core sets every delay in seconds and the damping cutoff in
 	hertz, so they are the same at any rate.
@@ -74,6 +72,7 @@ struct Reverb : Mod2Module {
 
 	// Reverb state lives in the shared core (same DSP as the firmware).
 	sc::ReverbCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::BooleanTrigger modeButton;
@@ -110,6 +109,7 @@ struct Reverb : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		core.mode = sc::REVERB_HALL;
 	}
 
@@ -143,7 +143,9 @@ struct Reverb : Mod2Module {
 		core.freeze = inputs[FREEZE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		// The firmware clamps to the PWM's full scale, -1..1.
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);

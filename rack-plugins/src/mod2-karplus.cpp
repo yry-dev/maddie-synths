@@ -31,11 +31,10 @@
 	IN1 instead. The LED only follows the string's energy; the firmware also
 	blinks the new mode's number on it. IN1 and IN2 use voltage thresholds
 	(IN1 a Schmitt trigger at 0.1 V and 1 V, IN2 high above 1 V); the
-	firmware reads them as digital pins. The firmware DC-blocks its audio
-	input to remove the ADC's bias; a Rack input is already bipolar, so here
-	the input goes to the core as it is. The DC blocker in the loop stops an
-	offset from building up, but one pass of it reaches the output: 50 mV in
-	gives 7.5 mV out (25 mV in Bow).
+	firmware reads them as digital pins. As on the firmware, the audio input
+	goes through a DC blocker with an 11.67 Hz corner (sc::InputDcBlocker
+	keeps that corner at every rate), so an offset on the input does not
+	reach the string.
 	The delay arena is sized for Rack's engine rate; the firmware runs at
 	36,621 Hz. The core keeps the tuning at any rate, and gives the damping
 	low-pass, the color low-pass and the DC blocker the hardware's response
@@ -82,6 +81,7 @@ struct Karplus : Mod2Module {
 
 	// Karplus state lives in the shared core (same DSP as the firmware).
 	sc::KarplusCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger pluckTrigger;
@@ -120,6 +120,7 @@ struct Karplus : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		core.mode = sc::KARPLUS_PLUCK;
 	}
 
@@ -155,7 +156,9 @@ struct Karplus : Mod2Module {
 		core.dampGate = inputs[DAMP_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

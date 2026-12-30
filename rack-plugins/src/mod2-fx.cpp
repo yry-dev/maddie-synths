@@ -67,8 +67,6 @@
 	  menu item here.
 	- The LED shows only the output activity. The firmware first blinks the
 	  new algorithm's number (index + 1 flashes) after a switch.
-	- The audio input has no DC blocker. The firmware's input needs one to
-	  remove the ADC's bias.
 	- IN1 is a Schmitt trigger (0.1 V / 1 V) and IN2 a 1 V threshold; the
 	  firmware reads both as digital pins.
 	- The arena is 2.5 s at the engine rate, so every delay and capture time
@@ -107,6 +105,7 @@ struct Fx : Mod2Module {
 
 	// The whole FX platform (all 16 cores + the shared arena) lives here.
 	sc::FxPlatformCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
@@ -144,6 +143,7 @@ struct Fx : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 	}
 
 	// The algorithm and every per-algorithm sub-mode persist with the patch
@@ -203,7 +203,9 @@ struct Fx : Mod2Module {
 		core.analyze(args.sampleRate);
 
 		// +/-5 V -> -1..1 through the shared platform and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

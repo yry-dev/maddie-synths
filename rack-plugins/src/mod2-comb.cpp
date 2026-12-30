@@ -31,11 +31,10 @@
 	values after a shift turn. The LED only follows the resonant energy; the
 	firmware also blinks the new mode's number on it, and two flashes for a
 	quantize toggle. IN2 uses a voltage threshold (high above 1 V); the
-	firmware reads it as a digital pin. The firmware DC-blocks its audio
-	input to remove the ADC's bias; a Rack input is already bipolar, so here
-	the input goes to the core as it is. That matters with positive feedback:
-	at full feedback, a 50 mV offset on the input gives about 1.5 V of offset
-	at the output.
+	firmware reads it as a digital pin. As on the firmware, the audio input
+	goes through a DC blocker with an 11.67 Hz corner (sc::InputDcBlocker
+	keeps that corner at every rate), so an offset on the input does not
+	build up in the loop.
 	The delay arena is sized for Rack's engine rate; the firmware runs at
 	36,621 Hz. The core keeps the tuning at any rate, and gives the damping
 	low-pass the hardware's response in hertz, so the ring sounds as it does
@@ -76,6 +75,7 @@ struct Comb : Mod2Module {
 
 	// Comb state lives in the shared core (same DSP as the firmware).
 	sc::CombCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 	bool quantize = true;  // semitone-quantized tune (firmware: long-press toggle)
 
@@ -113,6 +113,7 @@ struct Comb : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		core.mode = sc::COMB_FEEDBACK;
 		quantize = true;
 	}
@@ -150,7 +151,9 @@ struct Comb : Mod2Module {
 		core.fbKill = inputs[FBKILL_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

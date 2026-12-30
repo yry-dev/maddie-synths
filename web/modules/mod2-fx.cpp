@@ -49,8 +49,7 @@
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; the
 	sub-mode is not on a long press; the LED does not blink the algorithm's
-	number; IN1 and IN2 use voltage thresholds; the input has no DC blocker).
-	The web module adds these:
+	number; IN1 and IN2 use voltage thresholds). The web module adds these:
 
 	- The algorithm and the sub-mode are also settings. In the Rack module
 	  the algorithm is a menu item and button state, and the sub-mode a menu
@@ -98,6 +97,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = (uint32_t)(sc::kFxArenaSec * 48000.f) + 64;
 
 sc::FxPlatformCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger algoButton;
 
@@ -127,6 +127,7 @@ void wm_init(float rate) {
 void wm_reset() {
 	// The Rack module's onReset(). init() binds the arena first, so the core
 	// is ready even if the page resets it before wm_init().
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	core.reset();
 
@@ -201,7 +202,9 @@ void wm_process(int n) {
 		core.analyze(sampleRate);
 
 		// +/-5 V -> -1..1 through the shared platform and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

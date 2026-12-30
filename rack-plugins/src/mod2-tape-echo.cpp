@@ -39,9 +39,8 @@
 	The tape arena is sized for Rack's engine rate (3 s); the firmware has
 	3 s at 36,621 Hz. The core sets its times in seconds and gives its
 	feedback low-pass the hardware's cutoff, so the sound is the same at any
-	rate. The firmware DC-blocks its audio input to remove the ADC's bias; a
-	Rack input is already bipolar, so here the input goes to the core as it
-	is.
+	rate. As on the firmware, the audio input goes through a DC blocker with
+	an 11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -79,6 +78,7 @@ struct TapeEcho : Mod2Module {
 
 	// Tape state lives in the shared core (same DSP as the firmware).
 	sc::TapeEchoCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
@@ -128,6 +128,7 @@ struct TapeEcho : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		tapTimeSec = 0.f;
 		clockPeriod = 0.f;
 		clockSamples = UINT32_MAX;
@@ -182,7 +183,9 @@ struct TapeEcho : Mod2Module {
 		core.splice = inputs[SPLICE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

@@ -114,6 +114,43 @@ struct DcBlocker {
   }
 };
 
+// The MOD2 audio rate, 150 MHz / 4096 (mod2::AUDIO_FS; this header cannot
+// include Mod2Common).
+constexpr float kMod2AudioFs = 150000000.0f / 4096.0f;  // 36621.09 Hz
+
+// --------------------------------------------------
+// The MOD2 effects' input DC blocker, for a host at any rate (the Rack
+// modules and the web glue). Each MOD2 effect firmware puts its ADC input
+// through a DcBlocker at kMod2AudioFs: alpha 0.998, a corner of 11.67 Hz.
+// This filter keeps that corner, and the gain of 2 / (1 + 0.998) above it,
+// at every rate. The firmware keeps its own DcBlocker unchanged.
+// --------------------------------------------------
+struct InputDcBlocker {
+  float x1 = 0.0f, y1 = 0.0f;
+  float alpha = 0.998f;  // pole at the current rate
+  float gain = 1.0f;     // keeps the hardware's gain above the corner
+  float dt = -1.0f;      // sample time that alpha and gain were made for
+
+  void reset() { x1 = y1 = 0.0f; }
+
+  float process(float in, float dtNow) {
+    if (dtNow != dt) {
+      dt = dtNow;
+      alpha = expf(logf(0.998f) * kMod2AudioFs * dt);
+      gain = (1.0f + alpha) / (1.0f + 0.998f);
+    }
+    // audioIn() first: a NaN, an infinity or a huge sample becomes 0 and
+    // never reaches the state.
+    in = audioIn(in);
+    const float out = in - x1 + alpha * y1;
+    x1 = in;
+    // In silence the state decays toward 0; snap it there before it turns
+    // subnormal.
+    y1 = fabsf(out) < 1e-20f ? 0.0f : out;
+    return y1 * gain;
+  }
+};
+
 // --------------------------------------------------
 // Fixed 2-pole low-pass used to smooth the PWM output before the DAC.
 // Matches mod2::OutputLpBiquad (same hard-coded coefficients).

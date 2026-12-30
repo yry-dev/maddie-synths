@@ -119,6 +119,40 @@ const rackClamp = (x, lo, hi) => Math.max(Math.min(x, hi), lo)
 const span = (xs) => xs.reduce((m, v) => Math.max(m, v), -Infinity) - xs.reduce((m, v) => Math.min(m, v), Infinity)
 const mean = (xs) => xs.reduce((a, v) => a + v, 0) / xs.length
 
+// The input DC blocker of the MOD2 feedback effects (comb, karplus, delay,
+// tape echo, reverb, resonator, fx), as the firmware has it at 36,621.09 Hz:
+// y = x - x1 + a * y1 with a = 0.998. The web modules keep its corner at
+// every rate, a = 0.998 ** (36621.09 / rate), and scale y by
+// g = (1 + a) / 1.998, the hardware's gain above the corner. Signals are in
+// volts; the filter is linear, so the scale does not matter.
+function inputDcBlock(xs, sampleRate) {
+  const a = 0.998 ** (36621.09 / sampleRate)
+  const g = (1 + a) / 1.998
+  let x1 = 0
+  let y1 = 0
+  return xs.map((x) => {
+    y1 = x - x1 + a * y1
+    x1 = x
+    return y1 * g
+  })
+}
+
+// The signal that leaves the input DC blocker as `xs`: a test that sends
+// it has the core see `xs` itself. A click becomes the click plus a small
+// steady offset, (1 - a) / g of its size.
+function inputDcUnblock(xs, sampleRate) {
+  const a = 0.998 ** (36621.09 / sampleRate)
+  const g = (1 + a) / 1.998
+  let x1 = 0
+  let y1 = 0
+  return xs.map((v) => {
+    const y = v / g
+    x1 = y - a * y1 + x1
+    y1 = y
+    return x1
+  })
+}
+
 // Total distance a signal travels, in volts: a measure of how fast it moves.
 function travel(xs) {
   let t = 0
@@ -17100,11 +17134,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     renderJacks(engine, BLOCK / SR)
   }
 
-  // One click of `volts` at sample 0, then silence.
+  // One click of `volts` at sample 0, then silence, as the core sees it: the
+  // input DC blocker would turn a bare click into a click and a small
+  // negative tail, which the loop sums and rings with.
   function click(sampleRate, seconds, volts = 2.5) {
     const xs = new Float32Array(Math.round(seconds * sampleRate))
     xs[0] = volts
-    return xs
+    return inputDcUnblock(xs, sampleRate)
   }
 
   const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
@@ -17453,13 +17489,17 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     expect(hi - lo).toBeGreaterThan(20)
   })
 
-  it('passes the input with no change at mix 0', async () => {
+  // The dry signal is the input after the firmware's input DC blocker.
+  it('passes the input with no change but the input DC blocker at mix 0', async () => {
     for (const mode of [FB, FF, BOTH]) {
       const engine = await comb({ mix: 0, mode })
       engine.setSource(CV, ...noise())
       const r = renderJacks(engine, 0.3)
       expect(span(r.ins[CV])).toBeGreaterThan(9)
-      expect(worstDiff(r.outs[0], r.ins[CV]), `mode ${mode}`).toBeLessThan(1e-5)
+      // The noise peaks at 5 V, and the blocker lifts a few peaks past the
+      // output clamp.
+      const want = inputDcBlock(r.ins[CV], SR).map((v) => rackClamp(v, -5, 5))
+      expect(worstDiff(r.outs[0], want), `mode ${mode}`).toBeLessThan(1e-4)
     }
   })
 
@@ -18258,14 +18298,15 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-karplus'))('mod2-karplus beh
       [BOW, 0.5],
       [DRONE, 0.15],
     ]) {
+      // The input goes through the firmware's input DC blocker first.
       const out = play(await karplus({ mix: 0, mode }), xs.length, { [CV]: xs })
       expect(
         worstDiff(
           out,
-          xs.map((v) => v * gain),
+          inputDcBlock(xs, SR).map((v) => v * gain),
         ),
         `mode ${mode}`,
-      ).toBeLessThan(1e-5)
+      ).toBeLessThan(1e-4)
     }
   })
 
@@ -18625,19 +18666,25 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-reverb'))('mod2-reverb behav
     expect(out.every((v) => v === 0)).toBe(true)
   })
 
-  it('passes the input with no change at mix 0, and only the late wet signal at mix 1', async () => {
+  // The dry signal is the input after the firmware's input DC blocker.
+  it('passes the input with no change but the input DC blocker at mix 0, and only the late wet signal at mix 1', async () => {
     for (const mode of [HALL, PLATE]) {
       const dry = await reverb({ mix: 0, mode })
       dry.setSource(CV, 'audio', { wave: 3, pitch: 110, level: 5, mode: 0 })
       const r = renderJacks(dry, 0.3)
       expect(span(r.ins[CV])).toBeGreaterThan(9)
-      expect(worstDiff(r.outs[0], r.ins[CV]), `mode ${mode}`).toBeLessThan(1e-5)
+      // The noise peaks at 5 V, and the blocker lifts a few peaks past the
+      // output clamp.
+      const want = inputDcBlock(r.ins[CV], SR).map((v) => rackClamp(v, -5, 5))
+      expect(worstDiff(r.outs[0], want), `mode ${mode}`).toBeLessThan(1e-4)
     }
     // out = in + (wet - in) * mix, and the wet signal starts 164 ms late, so
-    // a click comes out at (1 - mix) of its size and then nothing.
+    // a click comes out at (1 - mix) of its size and then nothing. The core
+    // gets the click itself: the input DC blocker would add a small tail.
     for (const mix of [1, 0.4]) {
-      const xs = new Float32Array(SR / 10)
-      xs[0] = 2.5
+      const click = new Float32Array(SR / 10)
+      click[0] = 2.5
+      const xs = inputDcUnblock(click, SR)
       const out = play(await reverb({ mix }), xs)
       expect(Math.abs(out[0] - 2.5 * (1 - mix)), `mix ${mix}`).toBeLessThan(1e-4)
       expect(
@@ -18873,11 +18920,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-delay'))('mod2-delay behavio
     })
   }
 
+  // The dry input is the input after the firmware's input DC blocker.
   it('passes only the dry input at mix 0, and only the echo at mix 1', async () => {
     const xs = sineWave(440, 0.5, { volts: 4 })
     const dry = play(await delay({ mix: 0, feedback: 0.5 }), xs)
     expect(span(xs)).toBeGreaterThan(7.9)
-    expect(worstDiff(dry, xs)).toBeLessThan(1e-5)
+    expect(worstDiff(dry, inputDcBlock(xs, SR))).toBeLessThan(1e-4)
     // Before the first echo (223.6 ms at the middle of the knob) the wet
     // output is silent.
     const wet = play(await delay({ mix: 1 }), xs)
@@ -19015,8 +19063,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-delay'))('mod2-delay behavio
       const engine = await delay({ time: 0.5, sampleRate })
       const seconds = 1.6
       // Tone for 1 s, then silence. At 1.25 s the old head (223.6 ms) reads
-      // silence and the new one (1.057 s) reads the tone.
-      const cv = sineWave(2000, seconds, { sampleRate, volts: 4, to: 1 })
+      // silence and the new one (1.057 s) reads the tone. The input DC
+      // blocker would leave a small tail after the tone; the core gets the
+      // tone itself.
+      const cv = inputDcUnblock(sineWave(2000, seconds, { sampleRate, volts: 4, to: 1 }), sampleRate)
       const change = Math.round(1.25 * sampleRate)
       const before = play(engine, cv.subarray(0, change))
       engine.setControl(TIME, 0.75)
@@ -21275,7 +21325,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
       const { engine } = await load(desc)
       engine.setControl(AGE, age)
       engine.setControl(FEEDBACK, 1)
-      engine.setSource(CV, 'audio', { wave: 1, pitch: 220, level: 5, mode: 0 })
+      // 4 V: the input DC blocker tilts each half of a square wave, so a
+      // 5 V square comes out of it above full scale, as on the hardware.
+      engine.setSource(CV, 'audio', { wave: 1, pitch: 220, level: 4, mode: 0 })
       const out = render(engine, 10).subarray(9 * SR)
       expect(out.every(Number.isFinite), `age ${age}`).toBe(true)
       expect(span(out), `age ${age}`).toBeGreaterThan(4)
@@ -21322,9 +21374,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
     expect(maxStep(out)).toBeLessThan(3 * own)
 
     // +2.5 V, then -2.5 V: 0.1 s later the dry signal is -2.5 V and the
-    // echo still +2.3 V. The mix jumps from dry to wet there.
+    // echo still +2.3 V. The mix jumps from dry to wet there. The core gets
+    // the steps themselves: the input DC blocker would let them decay.
     engine = await tape({ time: 0.5, mix: 0 })
-    const step = Float32Array.from({ length: 2 * SR }, (_, i) => (i < SR ? 2.5 : -2.5))
+    const step = inputDcUnblock(
+      Float32Array.from({ length: 2 * SR }, (_, i) => (i < SR ? 2.5 : -2.5)),
+      SR,
+    )
     before = play(engine, step.subarray(0, 1.1 * SR))
     engine.setControl(MIX, 1)
     out = withLast(before, play(engine, step.subarray(1.1 * SR)))
@@ -22928,11 +22984,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator
   const strike = (engine, seconds, sampleRate = SR) =>
     play(engine, zeros(seconds, sampleRate), { in1: pulses(seconds, [0.001], sampleRate) })
 
-  // One click of `volts` at sample 0 on the audio input, then silence.
+  // One click of `volts` at sample 0 on the audio input, then silence, as
+  // the core sees it: the input DC blocker would add a small negative tail
+  // to a bare click, and the string loops ring with it.
   function click(seconds, sampleRate = SR, volts = 2.5) {
     const xs = zeros(seconds, sampleRate)
     xs[0] = volts
-    return xs
+    return inputDcUnblock(xs, sampleRate)
   }
 
   const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
@@ -23181,13 +23239,14 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator
     }
   })
 
-  // The mix law: out = in + (wet - in) * mix, so mix 0 is the dry input.
+  // The mix law: out = in + (wet - in) * mix, so mix 0 is the dry input,
+  // after the firmware's input DC blocker.
   it('passes the input dry at mix 0, in every mode', async () => {
     for (const mode of [MODAL, COMB, SYMP]) {
       const engine = await resonator({ mix: 0, mode })
       const xs = sineWave(330, 0.3, SR, 2)
       const out = play(engine, xs, { in1: pulses(0.3, [0.05]) })
-      expect(worstDiff(out, xs), `mode ${mode}`).toBeLessThan(1e-5)
+      expect(worstDiff(out, inputDcBlock(xs, SR)), `mode ${mode}`).toBeLessThan(1e-4)
     }
   })
 
@@ -24550,15 +24609,21 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
 
   it('IN2 bypass passes a huge input sample as silence, not as full scale', async () => {
     // The bypass algorithms pass the dry input through audioIn(); the old
-    // bypass passed a 1e30 sample to the clamp, a 5 V spike.
+    // bypass passed a 1e30 sample to the clamp, a 5 V spike. The input DC
+    // blocker comes first, as on the firmware, and takes the bad sample as
+    // 0: at that sample its output is 0.13 V, not the sine.
     for (const name of ['Distortion', 'Bitcrusher', 'Chorus', 'Flanger', 'Phaser', 'Wavefolder', 'Pitch Shift']) {
       const engine = await fx(A[name])
       const input = sineWave(220, 0.1)
       input[2400] = 1e30
       const gate = zeros(0.1).fill(10)
       const out = play(engine, input, { in2: gate })
-      expect(Math.abs(out[2400]), name).toBeLessThan(0.01)
-      expect(worstDiff(out.subarray(2401), input.subarray(2401)), name).toBeLessThan(0.001)
+      const want = inputDcBlock(
+        input.map((v, i) => (i === 2400 ? 0 : v)),
+        SR,
+      )
+      expect(Math.abs(out[2400]), name).toBeLessThan(0.2)
+      expect(worstDiff(out.subarray(2400), want.subarray(2400)), name).toBeLessThan(0.001)
     }
   })
 
@@ -24621,6 +24686,114 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
   // (the comb cost 41 ns a sample on the host at 36,621 Hz, now 20); the
   // clock counts whole samples;
   // a clocked glitch chunk has a 20 ms floor, as mod2-glitch-delay's does.
+})
+
+// The feedback effects put the audio input through the firmware's DC blocker:
+// y = x - x1 + a * y1, with a = 0.998 at the MOD2 rate of 36,621.09 Hz, a
+// corner of 11.67 Hz. The web modules keep that corner at every rate, a =
+// 0.998 ** (36621.09 / rate), and the hardware's gain of 2 / (1 + 0.998)
+// above it. Before, a DC offset on the input reached the output and built up
+// in the loops (0.1 V in gave 3 V out of the delay at full feedback).
+describe('feedback effects block DC on the audio input as the firmware does', () => {
+  // Each module, and the gain of its dry path at Mix 0: the karplus's dry
+  // signal is its excitation, 0.15 times the input in Pluck mode.
+  const cases = [
+    ['mod2-comb', 1],
+    ['mod2-karplus', 0.15],
+    ['mod2-delay', 1],
+    ['mod2-tape-echo', 1],
+    ['mod2-reverb', 1],
+    ['mod2-resonator', 1],
+    ['mod2-fx', 1],
+  ]
+  const MIX = 2 // the Wet/dry mix knob on all seven
+
+  // Play `xs` (volts) into the audio jack, every other jack at 0 V.
+  function play(engine, jack, xs) {
+    const out = new Float32Array(xs.length)
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      for (const input of engine.inputs) input.buf.fill(0)
+      engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  for (const [slug, dryGain] of cases) {
+    const desc = modules.find((m) => m.slug === slug)
+    const jack = desc?.inputs.find((j) => j.kind === 'audio').index
+
+    // At the default knobs, +2 V of DC: the step comes through, then the
+    // blocker settles in 0.1 s and the loops ring out. Measured: the output
+    // is within 3 mV of 0 V after 0.09 s (comb) to 2.3 s (reverb), and
+    // within 1 mV after 2.8 s at most.
+    for (const sampleRate of [SR, 96000]) {
+      it.runIf(desc)(`${slug}: +2 V of DC on the input dies away to 0 V at ${sampleRate} Hz`, async () => {
+        const { engine } = await load(desc, sampleRate)
+        const out = play(engine, jack, new Float32Array(5 * sampleRate).fill(2))
+        expect(span(out.subarray(0, sampleRate))).toBeGreaterThan(0.3)
+        const tail = out.subarray(4 * sampleRate)
+        expect(tail.every(Number.isFinite)).toBe(true)
+        expect(tail.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.003)
+      })
+    }
+
+    // A 100 Hz sine at Mix 0 passes as before, less the blocker's 0.05 dB:
+    // |H| = g |1 - e^-jw| / |1 - a e^-jw|.
+    for (const sampleRate of [44100, SR, 96000]) {
+      it.runIf(desc)(`${slug}: a 100 Hz sine passes within 0.1 dB of before at ${sampleRate} Hz`, async () => {
+        const { engine } = await load(desc, sampleRate)
+        engine.setControl(MIX, 0)
+        const xs = Float32Array.from(
+          { length: 2 * sampleRate },
+          (_, i) => 2.5 * Math.sin((2 * Math.PI * 100 * i) / sampleRate),
+        )
+        const out = play(engine, jack, xs)
+        const got = 20 * Math.log10(rms(out.subarray(sampleRate)) / rms(xs.subarray(sampleRate)) / dryGain)
+        const a = 0.998 ** (36621.09 / sampleRate)
+        const w = (2 * Math.PI * 100) / sampleRate
+        const law =
+          20 *
+          Math.log10(
+            ((1 + a) / 1.998) *
+              (Math.hypot(1 - Math.cos(w), Math.sin(w)) / Math.hypot(1 - a * Math.cos(w), a * Math.sin(w))),
+          )
+        expect(Math.abs(got)).toBeLessThan(0.1)
+        expect(Math.abs(got - law), `${got.toFixed(4)} dB, law ${law.toFixed(4)} dB`).toBeLessThan(0.005)
+      })
+    }
+
+    // A reset clears the blocker: after 5 ms of +2 V its output is about
+    // 1.4 V (a time constant of 13.6 ms), and would decay from there.
+    it.runIf(desc)(`${slug}: a reset clears the input DC blocker`, async () => {
+      const { engine } = await load(desc)
+      engine.setControl(MIX, 0)
+      const step = play(engine, jack, new Float32Array(Math.round(0.005 * SR)).fill(2))
+      expect(step[step.length - 1] / dryGain).toBeGreaterThan(1)
+      engine.wm.wm_reset()
+      engine.setControl(MIX, 0)
+      const out = play(engine, jack, new Float32Array(BLOCK))
+      expect(out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.001)
+    })
+
+    // The blocker turns a bad sample into 0 before its state, so the dry
+    // signal at Mix 0 comes back whole. A NaN in the state would stay there.
+    it.runIf(desc)(`${slug}: a NaN or a huge sample does not stay in the input DC blocker`, async () => {
+      for (const bad of [NaN, Infinity, 1e30]) {
+        const { engine } = await load(desc)
+        engine.setControl(MIX, 0)
+        const xs = Float32Array.from({ length: 2 * SR }, (_, i) => 2.5 * Math.sin((2 * Math.PI * 100 * i) / SR))
+        xs[SR / 2] = bad
+        const out = play(engine, jack, xs)
+        expect(out.every(Number.isFinite), `${bad}`).toBe(true)
+        const got = rms(out.subarray(SR)) / rms(xs.subarray(SR)) / dryGain
+        expect(Math.abs(20 * Math.log10(got)), `${bad}`).toBeLessThan(0.1)
+      }
+    })
+  }
 })
 
 // Every effect: one bad sample on the audio jack must not stop it for good. A

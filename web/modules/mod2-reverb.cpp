@@ -49,7 +49,7 @@
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; no
 	long-press freeze latch; the LED does not pulse or blink the mode's
-	number; the input has no DC blocker). The web module adds these:
+	number). The web module adds these:
 
 	- The mode is also a setting. In the Rack module the mode is button
 	  state only, and the panel does not show it. Here the button and the
@@ -105,6 +105,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = sc::reverbArenaSamples(48000.f);
 
 sc::ReverbCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::BooleanTrigger modeButton;
 int dampStep = DAMP_DEFAULT_STEP;
 
@@ -134,6 +135,7 @@ void wm_reset() {
 	// The Rack module's onReset(), and its DAMP_PARAM default. init() also
 	// binds the buffer, so the core is ready even if the page resets it
 	// before wm_init().
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	core.mode = sc::REVERB_HALL;
 	dampStep = DAMP_DEFAULT_STEP;
@@ -195,7 +197,9 @@ void wm_process(int n) {
 		core.freeze = inputs[FREEZE_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		// The firmware clamps to the PWM's full scale, -1..1.
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;

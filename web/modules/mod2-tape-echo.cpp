@@ -56,7 +56,7 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; Feedback has its own knob; every button
-	press is a tap; the input has no DC blocker). The web module adds these:
+	press is a tap). The web module adds these:
 
 	- A web module has no "connected" state for a jack. The Rack module
 	  follows the clock while a cable is in IN1. In the web module the clock
@@ -113,6 +113,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = (uint32_t)(TAPE_SEC * 48000.f) + 16;
 
 sc::TapeEchoCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger tapButton;
 
@@ -153,6 +154,7 @@ void wm_init(float sampleRate) {
 void wm_reset() {
 	// The Rack module's onReset(). init() also binds the buffer, so the core
 	// is ready even if the page resets it before wm_init().
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	tapTimeSec = 0.f;
 	clockPeriod = 0.f;
@@ -246,7 +248,9 @@ void wm_process(int n) {
 		core.splice = inputs[SPLICE_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

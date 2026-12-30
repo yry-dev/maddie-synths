@@ -30,10 +30,6 @@
 	- The knobs are not smoothed and have no pickup. The firmware smooths its
 	  pots and, after the shift layer or a tap, holds the time until POT1
 	  comes back to where it was.
-	- The audio input has no DC blocker. The firmware removes the ADC's bias
-	  with one, which also keeps DC out of the feedback loop: here a DC
-	  offset on the input builds up in the loop (0.1 V in gives 3 V out at
-	  full feedback and full mix).
 	- IN1 and IN2 read voltages (IN1: Schmitt trigger at 0.1 V and 1 V;
 	  IN2: above 1 V). The firmware reads them as digital pins.
 	- The clock follows the firmware's rule (the time follows IN1 for four
@@ -79,6 +75,7 @@ struct Delay : Mod2Module {
 
 	// Delay state lives in the shared core (same DSP as the firmware).
 	sc::DelayFxCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
@@ -123,6 +120,7 @@ struct Delay : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		core.mode = sc::DELAYFX_CLEAN;
 	}
 
@@ -178,7 +176,9 @@ struct Delay : Mod2Module {
 		core.hold = inputs[HOLD_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

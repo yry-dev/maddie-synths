@@ -32,11 +32,10 @@
 	follows the bank's energy; the firmware also blinks the new mode's
 	number on it. IN1 and IN2 use voltage thresholds (a strike on a rise
 	through 1 V, the damp gate high above 1 V); the firmware reads both as
-	digital pins. The firmware DC-blocks its audio input to remove the
-	ADC's bias; a Rack input is already bipolar, so here the input goes to
-	the core as it is. That matters in the comb and sympathetic modes,
-	whose loops pass DC: at 50 % damping, 1 V of offset on the input gives
-	4 V of offset at the output.
+	digital pins. As on the firmware, the audio input goes through a DC
+	blocker with an 11.67 Hz corner (sc::InputDcBlocker keeps that corner
+	at every rate), so an offset on the input does not reach the comb and
+	sympathetic loops, which pass DC.
 	The delay arena is sized for Rack's engine rate; the firmware runs at
 	36,621 Hz. The core keeps the hardware's decay times, loop filters and
 	strike level at any rate. The comb and string loops play in tune; on
@@ -75,6 +74,7 @@ struct Resonator : Mod2Module {
 
 	// Resonator state lives in the shared core (same DSP as the firmware).
 	sc::ResonatorCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger strikeTrigger;
@@ -113,6 +113,7 @@ struct Resonator : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		core.mode = sc::RESONATOR_MODAL;
 	}
 
@@ -148,7 +149,9 @@ struct Resonator : Mod2Module {
 		core.dampGate = inputs[DAMP_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 
