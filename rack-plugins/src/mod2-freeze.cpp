@@ -1,17 +1,14 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <FreezeCore.h>  // Shared freeze DSP (also used by mod2-freeze firmware)
 
 /*
 	Freeze — buffer capture & seamless loop.
 
-	Port of firmwares/mod2-freeze/mod2-freeze.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-freeze/mod2-freeze.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Freeze firmware:
-		POT1 (A0) -> Loop length (5 ms - 5.5 s, exponential taper)
+		POT1 (A0) -> Loop length (5 ms - 5.5 s less the seam, exponential taper)
 		POT2 (A1) -> Loop window position (0 = newest slice, 1 = oldest)
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> playback mode: Forward / Ping-pong / Half-speed
@@ -26,13 +23,23 @@
 	the physically-present-but-dead third knob becomes a proper Mix control. The
 	firmware's second shift-layer parameter (seam crossfade length, BUTTON+POT2)
 	and its manual freeze latch (BUTTON long press) are dropped — the crossfade
-	uses the firmware's default and freeze is driven by the IN1 gate. The capture
-	buffer is sized for Rack's engine rate, so the full ~5.5 s is available at any
-	sample rate. The playback mode persists in the patch (firmware: flash).
+	stays at the firmware's default of 30 ms, and only the IN1 gate freezes.
+	The button changes the mode when it goes down; the firmware waits for the
+	release of a short press (under 600 ms), and it makes POT1 and POT2 pick
+	up their old values after a shift turn. The LED only shows the freeze and
+	the input level; the firmware also blinks the new mode's number, and the
+	latch state, on it. IN1 and IN2 use Schmitt triggers (high at 1 V, low at
+	0.1 V); the firmware reads both as digital pins. The firmware DC-blocks
+	its audio input to remove the ADC's bias; a Rack input is already bipolar,
+	so here the input goes to the core as it is. The firmware runs at 36,621
+	Hz with a static 201,431-sample buffer; here the buffer is sized for
+	Rack's engine rate, so it holds the same 5.5 s at any rate, and the core
+	sets every time in seconds. The playback mode persists in the patch
+	(firmware: flash, with the mix and the crossfade).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-freeze/mod2-freeze.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-freeze/mod2-freeze.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

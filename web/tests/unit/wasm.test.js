@@ -21329,6 +21329,475 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-freeze')
+  const [LENGTH, POSITION, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const MODE_SETTING = 0
+  const [FORWARD, PINGPONG, HALF] = [0, 1, 2]
+
+  // The laws, as the core's comments state them. Loop length: 5 ms at 0 to
+  // 5.5 s at 1, exponential. The buffer holds floor(5.5 * fs) + 16 samples.
+  // The seam crossfade is fixed at 30 ms and at most half the loop. Lengths
+  // are whole samples. The window (loop + seam) slides back from the newest
+  // audio by round(position * span) samples, span being what the buffer
+  // holds beyond the window and 2 guard samples.
+  const lenSec = (k) => 0.005 * 1100 ** k
+  const loopSamples = (k, fs) => Math.round(lenSec(k) * fs)
+  const seamSamples = (k, fs) => Math.round(Math.min(0.03 * fs, loopSamples(k, fs) / 2))
+  const capOf = (fs) => Math.floor(5.5 * fs) + 16
+  const offsetOf = (k, pos, fs) => Math.round(pos * (capOf(fs) - 2 - loopSamples(k, fs) - seamSamples(k, fs)))
+
+  async function freeze({ length = 0.5, position = 0, mix = 1, mode = FORWARD, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(LENGTH, length)
+    engine.setControl(POSITION, position)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // `cv` is an array; `in1` and `in2` are each an array, a number, or null
+  // for 0 V. Returns the output.
+  function play(engine, cv, in1 = null, in2 = null) {
+    const out = new Float32Array(cv.length)
+    const fill = (jack, src, i, n) => {
+      const buf = engine.inputs[jack].buf
+      if (src === null) buf.fill(0)
+      else if (typeof src === 'number') buf.fill(src)
+      else buf.set(src.subarray(i, i + n))
+    }
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(cv.subarray(i, i + n))
+      fill(IN1, in1, i, n)
+      fill(IN2, in2, i, n)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+
+  const silence = (fs, seconds) => new Float32Array(Math.round(seconds * fs))
+  function sine(fs, seconds, freq, volts = 5) {
+    const xs = new Float32Array(Math.round(seconds * fs))
+    for (let i = 0; i < xs.length; i++) xs[i] = volts * Math.sin((2 * Math.PI * freq * i) / fs)
+    return xs
+  }
+
+  // A ramp that the int16 buffer holds exactly: input sample n carries the
+  // code (n % 30000) + 1000. The core stores trunc(v / 5 * 32767) and reads
+  // code / 32768, so code + 0.5 goes in and the output in volts times
+  // 32768 / 5 gives the code back.
+  const codeOf = (n) => (n % 30000) + 1000
+  function ramp(fs, seconds) {
+    const xs = new Float32Array(Math.round(seconds * fs))
+    for (let i = 0; i < xs.length; i++) xs[i] = ((codeOf(i) + 0.5) / 32767) * 5
+    return xs
+  }
+  const codes = (out) => Array.from(out, (v) => (v * 32768) / 5)
+
+  // Index in the codes `c` where the input samples n0, n0 + 1 and n0 + 2
+  // follow each other, or -1.
+  function findRun(c, n0) {
+    for (let i = 0; i + 2 < c.length; i++)
+      if ([0, 1, 2].every((k) => Math.abs(c[i + k] - codeOf(n0 + k)) < 0.01)) return i
+    return -1
+  }
+
+  // The largest one-sample step.
+  function maxStep(xs) {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  // A seeded generator: the bench noise uses Math.random.
+  function seededNoise(n, volts, seed = 1) {
+    let s = seed
+    const xs = new Float32Array(n)
+    for (let i = 0; i < n; i++) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      xs[i] = volts * ((s / 2 ** 32) * 2 - 1)
+    }
+    return xs
+  }
+
+  // Fill the buffer with a ramp for 6 s, freeze at the next sample, then
+  // settle for 0.3 s (the live-to-frozen fade) with silence on the CV jack.
+  // Returns F, the index of the first frozen sample.
+  function freezeRamp(engine, fs) {
+    const xs = ramp(fs, 6)
+    play(engine, xs, 0)
+    play(engine, silence(fs, 0.3), 10)
+    return xs.length
+  }
+
+  it('starts with the audio source on the CV jack and the bench clock on IN1, in Forward', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('clock')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN2))).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([FORWARD])
+  })
+
+  it('does something audible on a fresh page: the bench clock freezes each half beat into an 82 ms loop', async () => {
+    // At 120 BPM the clock is high for the first 0.25 s of each 0.5 s beat.
+    // While high, the output loops the 82 ms (length 0.4) before the edge;
+    // while low, it is the dry input.
+    const { engine } = await load(desc)
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    const P = loopSamples(0.4, SR)
+    const { outs, ins } = renderJacks(engine, 2)
+    const out = outs[0]
+    const input = ins[CV]
+    expect(span(input)).toBeGreaterThan(1)
+    // Beat 3 (1.0 to 1.5 s): frozen from 1.0 to 1.25 s (fully frozen from
+    // 1.1 s, past the live-to-frozen fade), live from 1.25 s (fully live
+    // from 1.4 s).
+    const frozen = out.subarray(Math.round(1.1 * SR), Math.round(1.25 * SR))
+    expect(span(frozen)).toBeGreaterThan(0.2)
+    let worst = 0
+    for (let i = 0; i + P < frozen.length; i++) worst = Math.max(worst, Math.abs(frozen[i] - frozen[i + P]))
+    expect(worst).toBeLessThan(1e-3)
+    // The frozen part is not the input.
+    const inFrozen = input.subarray(Math.round(1.1 * SR), Math.round(1.25 * SR))
+    expect(worstDiff(frozen, inFrozen)).toBeGreaterThan(0.2)
+    const live = Math.round(1.4 * SR)
+    expect(worstDiff(out.subarray(live, live + 4800), input.subarray(live, live + 4800))).toBeLessThan(1e-5)
+  })
+
+  it('passes the input through unchanged until the first freeze', async () => {
+    const engine = await freeze()
+    const xs = sine(SR, 0.5, 440, 4)
+    const out = play(engine, xs)
+    expect(span(xs)).toBeGreaterThan(7)
+    expect(worstDiff(out, xs)).toBeLessThan(1e-5)
+  })
+
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`loops an exact copy of the slice before the freeze, round(5 ms * 1100 ** k * fs) samples long, at ${sampleRate} Hz`, async () => {
+      // Length 0.5 is 165.8 ms: a fractional number of samples at each of
+      // these rates, so a read between samples would give fractional codes.
+      const engine = await freeze({ length: 0.5, sampleRate })
+      const F = freezeRamp(engine, sampleRate)
+      const L = loopSamples(0.5, sampleRate)
+      const X = seamSamples(0.5, sampleRate)
+      const out = play(engine, silence(sampleRate, (3 * L) / sampleRate), 10)
+      const c = codes(out)
+      // The period is exactly L samples.
+      for (let i = 0; i + L < c.length; i++) expect(Math.abs(c[i] - c[i + L]) < 0.01, `i ${i}`).toBe(true)
+      // The loop body is the input from F - 1 - L to F - 2 - X, one code per
+      // sample in order, each a whole code (a read between two samples would
+      // give a fraction); the seam blends in the X samples after it.
+      const at = findRun(c, F - 1 - L)
+      expect(at).toBeGreaterThanOrEqual(0)
+      for (let j = 0; j < L - X; j++) expect(Math.abs(c[at + j] - codeOf(F - 1 - L + j)) < 0.01, `j ${j}`).toBe(true)
+    })
+  }
+
+  for (const sampleRate of [SR, 192000]) {
+    it(`slides the window back by round(position * span) samples, at ${sampleRate} Hz`, async () => {
+      // At 192 kHz the buffer is 1,056,016 samples; position 1 reads its
+      // oldest end.
+      const length = 0.4
+      for (const pos of [0, 0.25, 0.5, 1]) {
+        const engine = await freeze({ length, position: pos, sampleRate })
+        const F = freezeRamp(engine, sampleRate)
+        const L = loopSamples(length, sampleRate)
+        const X = seamSamples(length, sampleRate)
+        const off = offsetOf(length, pos, sampleRate)
+        const c = codes(play(engine, silence(sampleRate, (2 * L) / sampleRate), 10))
+        const at = findRun(c, F - 1 - L - off)
+        expect(at, `pos ${pos}`).toBeGreaterThanOrEqual(0)
+        for (let j = 0; j < L - X; j += 97)
+          expect(Math.abs(c[at + j] - codeOf(F - 1 - L - off + j)) < 0.01, `pos ${pos} j ${j}`).toBe(true)
+      }
+    }, 60_000)
+  }
+
+  it('bounces in Ping-pong: forward, then the same samples backward, period 2L', async () => {
+    const engine = await freeze({ length: 0.5, mode: PINGPONG })
+    freezeRamp(engine, SR)
+    const L = loopSamples(0.5, SR)
+    const c = codes(play(engine, silence(SR, (5 * L) / SR), 10))
+    for (let i = 0; i + 2 * L < c.length; i++) expect(Math.abs(c[i] - c[i + 2 * L]) < 0.01, `i ${i}`).toBe(true)
+    // Each step is +1 or -1 code, except at the two turnarounds, where the
+    // output holds for one sample: no jump.
+    let ups = 0
+    let downs = 0
+    for (let i = 1; i < 2 * L; i++) {
+      const d = Math.round(c[i] - c[i - 1])
+      expect(Math.abs(d) <= 1 || Math.abs(d) === 29999, `i ${i}`).toBe(true)
+      if (d === 1) ups++
+      if (d === -1) downs++
+    }
+    expect(Math.abs(ups - downs)).toBeLessThan(4)
+    expect(ups + downs).toBeGreaterThan(2 * L - 8)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`plays an octave down in Half-speed, and the loop takes twice as long, at ${sampleRate} Hz`, async () => {
+      for (const mode of [FORWARD, HALF]) {
+        const engine = await freeze({ length: 0.9, mode, sampleRate })
+        play(engine, sine(sampleRate, 6, 440, 4), 0)
+        const out = play(engine, silence(sampleRate, 1.5), 10)
+        // 0.3 s into the freeze, 1 s inside the loop body (length 0.9 is
+        // 2.75 s), away from the seam.
+        const body = out.subarray(Math.round(0.3 * sampleRate), Math.round(1.3 * sampleRate))
+        expect(span(body)).toBeGreaterThan(7)
+        const want = mode === HALF ? 220 : 440
+        expect(Math.abs(risingZeroCrossings(body) - want), `mode ${mode}`).toBeLessThanOrEqual(1)
+      }
+      const engine = await freeze({ length: 0.3, mode: HALF, sampleRate })
+      freezeRamp(engine, sampleRate)
+      const L = loopSamples(0.3, sampleRate)
+      const c = codes(play(engine, silence(sampleRate, (5 * L) / sampleRate), 10))
+      for (let i = 0; i + 2 * L < c.length; i++) expect(Math.abs(c[i] - c[i + 2 * L]) < 0.01, `i ${i}`).toBe(true)
+    })
+  }
+
+  it('keeps the level across the seam with steady noise, and the steps of a looped sine at its own size', async () => {
+    // Equal-power crossfade of uncorrelated noise: the power in the middle
+    // third of the seam equals the power of the loop body. A linear
+    // crossfade would dip 3 dB there. The read phase is 0 at the first
+    // frozen sample, so sample i of the frozen output is at phase i % L.
+    // Eight seeds, so that the 480 samples of one seam middle are not the
+    // only ones counted.
+    const L = loopSamples(0.5, SR)
+    const X = seamSamples(0.5, SR)
+    let seamPower = 0
+    let bodyPower = 0
+    let seamN = 0
+    let bodyN = 0
+    for (let seed = 1; seed <= 8; seed++) {
+      const engine = await freeze({ length: 0.5 })
+      play(engine, seededNoise(6 * SR, 2, seed), 0)
+      const out = play(engine, silence(SR, (4 * L) / SR), 10)
+      for (let i = L; i < out.length; i++) {
+        const ph = i % L
+        if (ph >= X / 3 && ph < (2 * X) / 3) {
+          seamPower += out[i] * out[i]
+          seamN++
+        } else if (ph >= X) {
+          bodyPower += out[i] * out[i]
+          bodyN++
+        }
+      }
+    }
+    expect(bodyPower / bodyN).toBeGreaterThan(0.5)
+    const db = 10 * Math.log10(seamPower / seamN / (bodyPower / bodyN))
+    expect(Math.abs(db)).toBeLessThan(1)
+
+    // 220 Hz in a 165.8 ms loop is 36.5 cycles: the seam meets the sine in
+    // antiphase, the worst case. 100 loops, no step beyond 1.5 times the
+    // sine's own.
+    const e2 = await freeze({ length: 0.5 })
+    const s = sine(SR, 6, 220, 4)
+    play(e2, s, 0)
+    const looped = play(e2, silence(SR, (100 * L) / SR + 0.3), 10).subarray(Math.round(0.3 * SR))
+    expect(span(looped)).toBeGreaterThan(7)
+    expect(maxStep(looped)).toBeLessThan(1.5 * maxStep(s))
+  }, 60_000)
+
+  for (const sampleRate of [SR, 96000]) {
+    it(`keeps the window inside the buffer at full length (5.5 s less the seam), at ${sampleRate} Hz`, async () => {
+      // A slow ramp from -4 V to +4 V over 6 s. If the window's head wrapped
+      // onto the newest audio, the loop would jump by about 7 V once a pass.
+      const engine = await freeze({ length: 1, sampleRate })
+      const n = 6 * sampleRate
+      const xs = new Float32Array(n)
+      for (let i = 0; i < n; i++) xs[i] = -4 + (8 * i) / n
+      play(engine, xs, 0)
+      // Skip the first 0.3 s: the CV jack drops from +4 V to 0 V at the
+      // freeze, and the live-to-frozen fade carries that step.
+      const out = play(engine, silence(sampleRate, 11.5), 10).subarray(Math.round(0.3 * sampleRate))
+      expect(span(out)).toBeGreaterThan(6)
+      // The seam blends the newest (+4 V) into the oldest (-3.3 V) over
+      // 30 ms: steps of about 7.3 V * (pi / 2) / X.
+      expect(maxStep(out)).toBeLessThan(0.05)
+    }, 60_000)
+  }
+
+  it('re-captures the whole window on an IN2 edge, and swaps loops without a click', async () => {
+    // Old audio +2 V, new audio -2 V. After the re-capture every loop
+    // sample is the new audio, seam included. A hard swap would step 4 V.
+    const engine = await freeze({ length: 0.5 })
+    const L = loopSamples(0.5, SR)
+    const plus = new Float32Array(6 * SR).fill(2)
+    play(engine, plus, 0)
+    const minus = new Float32Array(Math.round(0.3 * SR)).fill(-2)
+    const held = play(engine, minus, 10)
+    expect(held.subarray(held.length - 100).every((v) => Math.abs(v - 2) < 0.01)).toBe(true)
+    const trig = new Float32Array(Math.round(1 * SR))
+    for (let i = 0; i < 480; i++) trig[i] = 10
+    const out = play(engine, new Float32Array(trig.length).fill(-2), 10, trig)
+    expect(maxStep(out)).toBeLessThan(0.05)
+    const after = play(engine, new Float32Array(3 * L).fill(-2), 10)
+    expect(Math.max(...after)).toBeLessThan(-1.99)
+  })
+
+  it('re-captures on each beat with the bench clock on IN2 at 120 BPM', async () => {
+    // IN1 is held high from sample 0, so the buffer freezes empty and the
+    // loop is silent once the live-to-frozen fade is over. The clock is high
+    // at sample 0, which is no edge; its first edge comes at 0.5 s and grabs
+    // the plucked audio source.
+    const { engine } = await load(desc)
+    engine.setSource(CV, 'audio')
+    engine.setSource(IN1, 'voltage', { volts: 10 })
+    engine.setSource(IN2, 'clock', { width: 50 })
+    const { outs, ins } = renderJacks(engine, 2)
+    expect(span(ins[CV])).toBeGreaterThan(1)
+    expect(span(outs[0].subarray(Math.round(0.2 * SR), Math.round(0.5 * SR)))).toBeLessThan(1e-3)
+    expect(span(outs[0].subarray(Math.round(1.0 * SR)))).toBeGreaterThan(0.3)
+    // With IN2 off the loop stays silent.
+    const { engine: e2 } = await load(desc)
+    e2.setSource(CV, 'audio')
+    e2.setSource(IN1, 'voltage', { volts: 10 })
+    expect(span(render(e2, 2).subarray(Math.round(0.2 * SR)))).toBeLessThan(1e-3)
+  })
+
+  it('goes into and out of freeze with no step beyond 1.6 times the signal’s own', async () => {
+    // A 220 Hz sine at 2 V; the gate toggles every 0.5 s. Leaving freeze,
+    // the old loop fades out at its own pitch (a trailing read ran it an
+    // octave up, with steps near 2.9 times the sine's). The buffer does not
+    // record while frozen, so each window (loop + 30 ms seam) must fit in
+    // one 0.5 s live stretch; a longer one would splice two stretches.
+    for (const length of [0.3, 0.5, 0.6]) {
+      const engine = await freeze({ length })
+      const xs = sine(SR, 8, 220, 2)
+      const gate = new Float32Array(xs.length)
+      const half = Math.round(0.5 * SR)
+      for (let i = 0; i < gate.length; i++) gate[i] = Math.floor(i / half) % 2 === 1 ? 10 : 0
+      const out = play(engine, xs, gate)
+      const tail = out.subarray(6 * SR)
+      expect(span(tail)).toBeGreaterThan(3.5)
+      expect(maxStep(tail), `length ${length}`).toBeLessThan(1.6 * maxStep(xs))
+    }
+  })
+
+  it('blends live and frozen by the Mix knob: out = (1 - mix) * live + mix * loop', async () => {
+    // The frozen loop is 2 V DC. Length 0.7 is a 0.68 s loop; the first pass
+    // from 0.3 s (past the live-to-frozen fade) to its end is loop body. The
+    // seam would not do: there the equal-power crossfade of DC with itself
+    // rises to 1.41 times.
+    for (const mix of [0, 0.25, 0.5, 1]) {
+      const engine = await freeze({ length: 0.7, mix })
+      play(engine, new Float32Array(6 * SR).fill(2), 0)
+      const live = sine(SR, 1, 440, 1)
+      const body = [Math.round(0.3 * SR), loopSamples(0.7, SR)]
+      const out = play(engine, live, 10).subarray(...body)
+      const liveTail = live.subarray(...body)
+      expect(Math.abs(mean(out) - 2 * mix), `mix ${mix}`).toBeLessThan(0.01)
+      const amp = Math.sqrt(powerAt(out, 440, SR) / powerAt(liveTail, 440, SR))
+      expect(Math.abs(amp - (1 - mix)), `mix ${mix}`).toBeLessThan(0.02)
+    }
+  })
+
+  it('steps the mode with the button, and the Playback setting shares the same state', async () => {
+    const engine = await freeze()
+    // Straight to the wasm: play() runs wm_process, not the engine's block,
+    // so the engine's press-holding rule would never release the button.
+    const press = () => {
+      engine.wm.wm_set_control(MODE, 1)
+      play(engine, silence(SR, BLOCK / SR))
+      engine.wm.wm_set_control(MODE, 0)
+      play(engine, silence(SR, BLOCK / SR))
+    }
+    expect(engine.settings()).toEqual([FORWARD])
+    // A Rack BooleanTrigger starts unset, so a button that is down on the
+    // first block gives no edge: run one block first, as the page does.
+    play(engine, silence(SR, BLOCK / SR))
+    press()
+    expect(engine.settings()).toEqual([PINGPONG])
+    press()
+    expect(engine.settings()).toEqual([HALF])
+    press()
+    expect(engine.settings()).toEqual([FORWARD])
+    engine.setSetting(MODE_SETTING, HALF)
+    press()
+    expect(engine.settings()).toEqual([FORWARD])
+    // The setting changes what plays: Half-speed doubles the period.
+    engine.setSetting(MODE_SETTING, HALF)
+    freezeRamp(engine, SR)
+    const L = loopSamples(0.5, SR)
+    const c = codes(play(engine, silence(SR, (5 * L) / SR), 10))
+    let worst = 0
+    for (let i = 0; i + L < c.length; i++) worst = Math.max(worst, Math.abs(c[i] - c[i + L]))
+    expect(worst).toBeGreaterThan(100)
+  })
+
+  it('holds a frozen loop unchanged for 10 minutes', async () => {
+    const engine = await freeze({ length: 0.5 })
+    play(engine, seededNoise(6 * SR, 2, 7), 0)
+    const L = loopSamples(0.5, SR)
+    const a = play(engine, silence(SR, 0.3 + (2 * L) / SR), 10).subarray(Math.round(0.3 * SR))
+    expect(span(a)).toBeGreaterThan(2)
+    // runSilent keeps the last block's inputs: CV 0 V and IN1 10 V.
+    runSilent(engine, 600)
+    const b = play(engine, silence(SR, (3 * L) / SR), 10)
+    // Same samples at some offset within one period.
+    let best = Infinity
+    for (let lag = 0; lag < L; lag++) {
+      let d = 0
+      for (let i = 0; i < 2000 && d < best; i++) d = Math.max(d, Math.abs(a[i] - b[i + lag]))
+      best = Math.min(best, d)
+    }
+    expect(best).toBeLessThan(1e-6)
+  }, 60_000)
+
+  it('ends at exactly 0 V in silence after a freeze is released', async () => {
+    const engine = await freeze()
+    play(engine, sine(SR, 6, 220, 4), 0)
+    play(engine, sine(SR, 0.5, 220, 4), 10)
+    const out = play(engine, silence(SR, 1.5), 0)
+    expect(span(out)).toBeGreaterThan(1)
+    expect(out.subarray(out.length - 4800).every((v) => v === 0)).toBe(true)
+  })
+
+  it('plays on after a NaN on IN1, IN2 or the CV jack while frozen, in each mode', async () => {
+    // 2 V: 220 Hz in a 41 ms loop meets itself in phase at the seam, where
+    // the equal-power crossfade raises it by up to 3 dB.
+    for (const mode of [FORWARD, PINGPONG, HALF]) {
+      for (const jack of [IN1, IN2, CV]) {
+        const engine = await freeze({ length: 0.3, mode })
+        play(engine, sine(SR, 6, 220, 2), 0)
+        play(engine, silence(SR, 0.3), 10)
+        const bad = silence(SR, 0.01).fill(NaN)
+        if (jack === CV) play(engine, bad, 10)
+        else if (jack === IN1) play(engine, silence(SR, 0.01), bad)
+        else play(engine, silence(SR, 0.01), 10, bad)
+        const out = play(engine, silence(SR, 1), 10)
+        expect(out.every(Number.isFinite), `mode ${mode} jack ${jack}`).toBe(true)
+        expect(span(out), `mode ${mode} jack ${jack}`).toBeGreaterThan(3.5)
+        expect(shareAbove(out, 4.99), `mode ${mode} jack ${jack}`).toBeLessThan(0.01)
+        expect(engine.lights().every(Number.isFinite)).toBe(true)
+      }
+    }
+  })
+
+  it('puts a NaN Length back to 0.4 (an 82 ms loop) and a NaN Mix back to 1', async () => {
+    const engine = await freeze({ length: 0.9, mix: 0.2 })
+    engine.wm.wm_set_control(LENGTH, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    freezeRamp(engine, SR)
+    const L = loopSamples(0.4, SR)
+    const out = play(engine, silence(SR, (3 * L) / SR), 10)
+    const c = codes(out)
+    for (let i = 0; i + L < c.length; i++) expect(Math.abs(c[i] - c[i + L]) < 0.01, `i ${i}`).toBe(true)
+    // Mix 1: the output is all loop, so it never falls to the silent input.
+    expect(Math.min(...c)).toBeGreaterThan(900)
+  })
+
+  // The core also clamps a NaN control (the glue already puts one back to
+  // its default, so no test here can reach that path), and it snaps the
+  // position and mix smoothers to their targets, which ended subnormal
+  // after 60 s at 0 before the fix. With steady controls the snap changes
+  // no output sample, so no test here can see it.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

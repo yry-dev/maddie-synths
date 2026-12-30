@@ -585,6 +585,17 @@
         "Delay",
         "Tape"
       ]
+    },
+    {
+      "slug": "mod2-freeze",
+      "name": "Freeze",
+      "description": "Buffer capture & seamless loop: freeze a slice of incoming audio from an always-recording 5.5 s buffer and loop it with a crossfaded seam, for drones and held chords, with loop length, window scan, Forward/Ping-pong/Half-speed playback, and re-capture. Port of the mod2-freeze firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Granular",
+        "Sampler"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -598,17 +609,6 @@
         "Effect",
         "Physical modeling",
         "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-freeze",
-      "name": "Freeze",
-      "description": "Buffer capture & seamless loop: freeze a slice of incoming audio into an always-recording ~5.5 s buffer and loop it click-free for instant drones and held chords, with loop length, window scan, Forward/Ping-pong/Half-speed playback, and re-capture. Port of the mod2-freeze firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Granular",
-        "Sampler"
       ]
     },
     {

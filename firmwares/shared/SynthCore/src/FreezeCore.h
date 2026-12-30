@@ -9,10 +9,10 @@
 // The simplest "deep" effect: an always-recording circular buffer captures the
 // incoming audio; FREEZE stops the write head and plays a windowed loop out of
 // the frozen buffer, so a held chord / drone survives even after the input goes
-// silent. POT1 sets the loop length (5 ms .. full buffer — short lengths turn a
-// tone into a pitched buzz-drone), POT2 scans the loop window through the
-// captured buffer (position 0 = the freshest slice, right behind the freeze
-// point; position 1 = the oldest). A shift layer (BUTTON+POT) sets the frozen
+// silent. POT1 sets the loop length (5 ms .. the buffer less the seam
+// crossfade — short lengths turn a tone into a pitched buzz-drone), POT2
+// scans the loop window through the captured buffer (position 0 = the
+// freshest slice, right behind the freeze point; position 1 = the oldest). A shift layer (BUTTON+POT) sets the frozen
 // vs. live mix and the loop-seam crossfade length. Three playback modes cycle on
 // a short button press: Forward / Ping-pong / Half-speed (a free octave-down pad
 // via a 0.5x read rate). A re-capture trigger grabs fresh audio without leaving
@@ -20,19 +20,35 @@
 //
 // The loop seam is the whole quality battle: an equal-power crossfade blends the
 // loop tail into a guard region just past the loop end, so the wrap never
-// clicks. Engaging / releasing freeze also crossfades live<->frozen over ~10 ms.
+// clicks. With steady noise the level across the seam stays within 0.7 dB. A
+// sine that happens to meet itself in phase rises by up to 3 dB at the seam's
+// middle; one that meets itself in antiphase cancels there for a moment. Any
+// crossfade of a loop does one or the other. Ping-pong needs no seam: it turns
+// around, and its largest one-sample step is the input's own. Engaging /
+// releasing freeze crossfades live<->frozen with a one-pole fade of 10 ms time
+// constant (99% after 46 ms). A re-capture swaps the old loop for the new one
+// with a 10 ms linear crossfade.
+//
+// Forward and Ping-pong read whole buffer samples, so the loop is an exact copy
+// of the captured audio (a fractional read point would interpolate and dull
+// the highs: a half-sample offset is -2.4 dB at 10 kHz at 44.1 kHz). The loop
+// length is therefore a whole number of samples. Half-speed reads halfway
+// points with linear interpolation, which dulls the highs the same way on
+// every other sample.
 //
 // The capture memory is a caller-provided int16 arena over a private circular
 // buffer (no heap, per the SynthCore rules): the firmware hands it a ~400 KB
 // static SRAM arena (freezeArenaSamples() ~ 5.5 s at 36.6 kHz — the RP2350 RAM
 // budget), the Rack port a std::vector sized for the engine rate. int16 storage
-// halves the RAM vs. float and matches the PWM path's resolution.
+// halves the RAM vs. float and matches the PWM path's resolution. A frozen loop
+// only reads the buffer, so it neither decays nor drifts: after 10 minutes it
+// is sample-for-sample the loop it was.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
-// AVR, RP2350 and the desktop. Sample-rate independent: process(in, dt) advances
-// the loop by the caller's dt, and reads are in buffer samples so pitch matches
-// on any host.
+// AVR, RP2350 and the desktop. Sample-rate independent: process(in, dt) converts
+// every time to samples of the caller's rate, and the buffer holds 5.5 s at any
+// rate, so loop times and pitch match on every host.
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
@@ -55,8 +71,9 @@ enum FreezePlayMode : uint8_t {
   FREEZE_MODE_COUNT = 3
 };
 
-// Full capture length (also the longest loop). ~5.5 s fills ~400 KB of int16 at
-// the MOD2 audio rate — the RP2350's usable audio RAM (see mod2-fx/README.md).
+// Full capture length. 5.5 s at the MOD2 audio rate (36,621 Hz) is 201,431
+// int16 samples, 403 KB of the RP2350's 520 KB SRAM (see mod2-fx/README.md).
+// The longest loop is this less the seam crossfade and one sample.
 constexpr float kFreezeBufferSec = 5.5f;
 
 // Shortest loop window; below this the loop is a pitched buzz rather than audio.
@@ -89,6 +106,31 @@ inline float freezeFlush(float x) {
   return (x < 1e-18f && x > -1e-18f) ? 0.0f : x;
 }
 
+// One-pole step that lands on its target. Without the snap a state that decays
+// toward 0 (a position or a mix at 0) ends as a subnormal number after a few
+// seconds, and subnormal arithmetic is slow on some CPUs.
+inline void freezeSmooth(float& s, float target, float coef) {
+  s += (target - s) * coef;
+  if (fabsf(target - s) < 1e-6f) s = target;
+}
+
+// The same for a gain, which also lands when a step makes no progress. Near 1
+// a one-pole stops a few float steps short (1.4e-5 short for the freeze fade at
+// 48 kHz), and a fully frozen output then kept 1.4e-5 of the live input.
+inline void freezeSmoothGain(float& s, float target, float coef) {
+  const float prev = s;
+  s += (target - s) * coef;
+  if (s == prev || fabsf(target - s) < 1e-6f) s = target;
+}
+
+// sin(x) for x in [0, pi/2]: a 7th-order Taylor polynomial, error below 1.6e-4.
+// The seam crossfade calls it on every sample, where sinf and cosf would cost
+// a few hundred cycles of the RP2350's audio interrupt.
+inline float freezeSinQ(float x) {
+  const float x2 = x * x;
+  return x * (1.0f - x2 * (1.0f / 6.0f - x2 * (1.0f / 120.0f - x2 * (1.0f / 5040.0f))));
+}
+
 struct FreezeCore {
   // Parameters (write directly; see the mappers above).
   float loopLen = 0.5f;             // target loop length (seconds)
@@ -113,6 +155,8 @@ struct FreezeCore {
   float freezeMix = 0.0f;      // 0 live .. 1 frozen (kEnterSec ramp)
   uint32_t recaptureLeft = 0;  // samples of fresh audio still to grab
   bool recaptureReq = false;   // set by recapture(), consumed in process()
+  float swapAnchor = 0.0f;     // anchor of the loop a re-capture replaced
+  float swapMix = 0.0f;        // 1 old loop .. 0 new loop (kEnterSec ramp)
 
   // Smoothed parameters (one-pole, no zipper).
   float loopLenS = 0.5f;
@@ -142,6 +186,8 @@ struct FreezeCore {
     freezeMix = 0.0f;
     recaptureLeft = 0;
     recaptureReq = false;
+    swapAnchor = 0.0f;
+    swapMix = 0.0f;
     inEnv = 0.0f;
     primed = false;
   }
@@ -171,8 +217,25 @@ struct FreezeCore {
     return s0 + (s1 - s0) * fr;
   }
 
+  // One sample of the loop that starts at buffer index `start`, at the
+  // present phase. L and X are the loop and seam lengths in samples.
+  inline float readLoop(float start, float L, float X) const {
+    // Ping-pong turns around instead of wrapping, so it needs no seam.
+    if (mode == FREEZE_PINGPONG || phase >= X) return readBuf(start + phase);
+    // Forward / half-speed: equal-power crossfade over the first X samples
+    // after each wrap. The fading-out tail (start + L + phase) continues
+    // seamlessly from where the previous cycle ended (start + L), so the loop
+    // boundary never clicks.
+    const float g = (phase / X) * (kPi * 0.5f);
+    return freezeSinQ(g) * readBuf(start + phase) +
+           freezeSinQ(kPi * 0.5f - g) * readBuf(start + L + phase);
+  }
+
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // One NaN, infinite or huge sample would sit in inEnv for good and be
+    // written to the buffer as an undefined int16.
+    in = audioIn(in);
     if (!buf || cap < 8) return in;
 
     // --- parameter smoothing (one-pole ~20 Hz) -------------------------
@@ -183,20 +246,24 @@ struct FreezeCore {
       wetS = wet;
       primed = true;
     }
+    // clampNanHi: a NaN control would stay in its smoother for good and reach
+    // the read index. The geometry below clamps the lengths to the buffer.
     const float pc = onePoleCoef(20.0f, dt);
-    loopLenS += (loopLen - loopLenS) * pc;
-    positionS += (position - positionS) * pc;
-    xfadeS += (xfadeLen - xfadeS) * pc;
-    wetS += (wet - wetS) * pc;
+    freezeSmooth(loopLenS, clampNanHi(loopLen, 0.0f, 1.0e4f), pc);
+    freezeSmooth(positionS, clampNanHi(position, 0.0f, 1.0f), pc);
+    freezeSmooth(xfadeS, clampNanHi(xfadeLen, 0.0f, kFreezeMaxXfadeSec), pc);
+    freezeSmoothGain(wetS, clampNanHi(wet, 0.0f, 1.0f), pc);
 
     // --- input level (LED) ---------------------------------------------
     inEnv += (fabsf(in) - inEnv) * onePoleCoef(15.0f, dt);
     inEnv = freezeFlush(inEnv);
 
     // --- freeze edge tracking ------------------------------------------
-    // Rising edge: snapshot the newest sample as the loop anchor and stop the
-    // write head. Falling edge: resume recording. While live, keep the anchor
-    // trailing the write head so a fresh freeze is ready instantly.
+    // Rising edge: snapshot the write head as the loop anchor (the newest
+    // sample is anchor - 1) and stop the write head. Falling edge: resume
+    // recording. The anchor stays put while live, so the loop that fades out
+    // after a release keeps its pitch (a trailing anchor read it at double
+    // speed, an octave up).
     if (freeze && !frozen) {
       frozen = true;
       anchor = (float)writeIdx;
@@ -210,8 +277,12 @@ struct FreezeCore {
     if (recaptureReq) {
       recaptureReq = false;
       if (frozen) {
-        // Refresh at least the loop window (bounded to the buffer).
-        uint32_t grab = (uint32_t)(loopLenS / dt) + 2;
+        // Refresh the whole loop window, seam included (bounded to the
+        // buffer). A grab of the loop length alone left the seam's X oldest
+        // samples stale, and the loop jumped from old to new audio in its
+        // middle on every pass.
+        uint32_t grab =
+            (uint32_t)(clampf((loopLenS + xfadeS) / dt, 0.0f, (float)cap)) + 2;
         if (grab > cap - 4) grab = cap - 4;
         recaptureLeft = grab;
       }
@@ -222,45 +293,44 @@ struct FreezeCore {
     if (writing) {
       buf[writeIdx] = (int16_t)(clampf(in, -1.0f, 1.0f) * 32767.0f);
       if (++writeIdx >= cap) writeIdx = 0;
-      if (!frozen) anchor = (float)writeIdx;  // trail the head while live
-      if (recaptureLeft > 0 && --recaptureLeft == 0)
-        anchor = (float)writeIdx;  // re-anchor onto the fresh audio
+      if (recaptureLeft > 0 && --recaptureLeft == 0) {
+        // Re-anchor onto the fresh audio, and crossfade from the old loop so
+        // the swap does not click (a hard swap stepped by up to 0.99 of full
+        // scale).
+        swapAnchor = anchor;
+        swapMix = 1.0f;
+        anchor = (float)writeIdx;
+      }
     }
 
     // --- freeze enter/exit crossfade (~10 ms) ---------------------------
-    const float target = frozen ? 1.0f : 0.0f;
-    freezeMix += (target - freezeMix) * clampf(dt / kEnterSec, 0.0f, 1.0f);
-    freezeMix = freezeFlush(freezeMix);
+    freezeSmoothGain(freezeMix, frozen ? 1.0f : 0.0f, clampf(dt / kEnterSec, 0.0f, 1.0f));
 
-    // --- loop geometry (all in buffer samples) -------------------------
+    // --- loop geometry (all in whole buffer samples) -------------------
+    // Whole samples, so Forward and Ping-pong read exact copies of the input.
     const float minLen = clampf(kFreezeMinLoopSec / dt, 2.0f, (float)(cap - 4));
-    float L = clampf(loopLenS / dt, minLen, (float)(cap - 4));
+    float L = floorf(clampf(loopLenS / dt, minLen, (float)(cap - 4)) + 0.5f);
     // Seam crossfade must fit inside the loop; leave headroom.
-    float X = clampf(xfadeS / dt, 1.0f, L * 0.5f);
+    const float X = floorf(clampf(xfadeS / dt, 1.0f, L * 0.5f) + 0.5f);
+    // The window (loop + seam) must fit in the ring. At full length it did
+    // not: its head wrapped onto the newest audio, and the loop stepped by up
+    // to 1.4 on the -1..1 scale once per pass.
+    if (L + X > (float)(cap - 2)) L = (float)(cap - 2) - X;
     // Window slides through whatever is left after the loop + seam guard, so the
     // look-ahead tail read (start + L + X) always stays inside the recorded ring
-    // and never wraps onto stale audio.
+    // and never wraps onto stale audio. At position 0 the tail ends one
+    // sample before the newest (anchor - 1), so a half-speed read between two
+    // samples never reaches the slot at anchor, which holds the oldest.
     float span = (float)(cap - 2) - (L + X);
     if (span < 0.0f) span = 0.0f;
-    const float start = anchor - (L + X) - clampf(positionS, 0.0f, 1.0f) * span;
+    const float start = anchor - 1.0f - (L + X) - floorf(positionS * span + 0.5f);
 
     // --- loop read ------------------------------------------------------
-    float loopOut;
-    if (mode == FREEZE_PINGPONG) {
-      loopOut = readBuf(start + phase);
-    } else {
-      // Forward / half-speed: equal-power crossfade over the first X samples
-      // after each wrap. The fading-out tail (start + L + phase) continues
-      // seamlessly from where the previous cycle ended (start + L), so the loop
-      // boundary never clicks.
-      if (phase < X) {
-        const float t = phase / X;             // 0..1 across the seam
-        const float g = t * (kPi * 0.5f);
-        loopOut = sinf(g) * readBuf(start + phase) +
-                  cosf(g) * readBuf(start + L + phase);
-      } else {
-        loopOut = readBuf(start + phase);
-      }
+    float loopOut = readLoop(start, L, X);
+    if (swapMix > 0.0f) {
+      loopOut += (readLoop(start + (swapAnchor - anchor), L, X) - loopOut) * swapMix;
+      swapMix -= dt / kEnterSec;
+      if (swapMix < 0.0f) swapMix = 0.0f;
     }
 
     // --- advance the read position -------------------------------------
@@ -272,6 +342,7 @@ struct FreezeCore {
     } else {
       phase += (mode == FREEZE_HALFSPEED) ? 0.5f : 1.0f;
       if (phase >= L) phase -= L;
+      if (phase >= L) phase = fmodf(phase, L);  // only after L shrank fast
     }
 
     // --- frozen vs. live blend -----------------------------------------

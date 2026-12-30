@@ -1,0 +1,91 @@
+{
+  "slug": "mod2-freeze",
+  "name": "Freeze",
+  "description": "Freeze: an always-recording 5.5 s buffer for the audio on the CV jack. A gate on IN1 freezes it and loops a slice with a crossfaded seam, for drones and held chords. The first knob sets the loop length, the second picks the slice (newest to oldest), the third the frozen/live mix, the button or the Playback setting picks Forward, Ping-pong or Half-speed (an octave down), and a trigger on IN2 grabs fresh audio without leaving freeze.",
+  "panel": { "svg": "mod2-freeze.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Loop length (5 ms → 5.5 s)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "index": 1,
+      "name": "Window position (0 newest → 1 oldest)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 2,
+      "name": "Frozen/live mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Playback (Forward / Ping-pong / Half-speed)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [{ "index": 0, "name": "Playback", "default": 0, "choices": ["Forward", "Ping-pong", "Half-speed"] }],
+  "lights": [{ "index": 0, "name": "Frozen (full) or input level", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Freeze gate (>1 V = freeze)",
+      "short": "IN1",
+      "kind": "gate",
+      "defaultSource": "clock",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Re-capture trigger",
+      "short": "IN2",
+      "kind": "trigger",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Freeze by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}
