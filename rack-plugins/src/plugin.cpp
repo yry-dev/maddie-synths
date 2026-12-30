@@ -81,18 +81,7 @@ void init(Plugin* p) {
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
 	// .cpp from WIP_SOURCES in the Makefile, and move its entry from
 	// "wipModules" back to "modules" in the root plugin.json.
-	// p->addModel(modelTapeEcho);
-	// p->addModel(modelDelay);
-	// p->addModel(modelResonator);
 	// mod2 FX batch (WIP: all Claude-generated originals, see note above)
-	// p->addModel(modelFreeze);
-	// p->addModel(modelKarplus);
-	// p->addModel(modelStutter);
-	// p->addModel(modelGlitchDelay);
-	// p->addModel(modelReverb);
-	// p->addModel(modelPitchShifter);
-	// p->addModel(modelGranular);
-	// p->addModel(modelSpectralFreeze);
 	// p->addModel(modelFx);
 	p->addModel(modelQuant);
 	p->addModel(modelArp);
