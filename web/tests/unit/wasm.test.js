@@ -23048,16 +23048,21 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator
 
   // The strike noise holds each value for one hardware sample period, so its
   // power per hertz, and the level of a strike, do not fall at a higher host
-  // rate. White noise at 192 kHz rang the modal bank 6 dB quieter.
-  it('strikes the modal bank at the same level at 48 kHz and 192 kHz', async () => {
+  // rate. White noise at 192 kHz rang the modal bank 6 dB quieter. Below the
+  // hardware rate the core scales the noise by sqrt(fs / 36,621 Hz); without
+  // that, a strike was 5.7 dB louder at 8 kHz and 2.3 dB louder at 22.05 kHz
+  // than at 48 kHz.
+  it('strikes the modal bank at the same level at 8 kHz, 22.05 kHz, 48 kHz and 192 kHz', async () => {
     const level = []
-    for (const sampleRate of [SR, 192000]) {
+    for (const sampleRate of [SR, 8000, 22050, 192000]) {
       const engine = await resonator({ pitch: 0.5, struct: 0.5, damp: 5, sampleRate })
       const at = [0, 1, 2, 3, 4, 5].map((k) => 0.001 + k)
       const out = play(engine, zeros(6, sampleRate), { in1: pulses(6, at, sampleRate) })
       level.push(20 * Math.log10(rms(out)))
     }
-    expect(Math.abs(level[0] - level[1]), `${level[0].toFixed(2)} vs ${level[1].toFixed(2)} dB`).toBeLessThan(1.5)
+    for (const other of level.slice(1)) {
+      expect(Math.abs(level[0] - other), `${level[0].toFixed(2)} vs ${other.toFixed(2)} dB`).toBeLessThan(1.5)
+    }
   })
 
   // Each comb or string loop holds a low-pass, which delays the loop; the
@@ -23282,13 +23287,83 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator
     expect(powerAt(hann(out), 220, SR)).toBeGreaterThan(100 * powerAt(hann(out), 55, SR))
   })
 
+  // The structure law of the modal morph: harmonic below 0.25, piano
+  // (n (1 + 0.004 (s - 0.25) n^2)) to 0.5, a blend from harmonic to the
+  // marimba table to 0.75, then the bell table. The core rebuilds its
+  // filters when the structure moves by more than 2e-5 or crosses a zone
+  // edge. Walk across each edge in steps of 1e-5, below that threshold,
+  // then strike: the partial must sit where the new side of the edge puts
+  // it. Without the zone test, partial 6 stayed 61 cents off at 0.5 and
+  // partial 2 stayed 660 cents off at 0.75.
+  const modalRatio = (n, s) => {
+    const marimba = [1, 2.76, 5.4, 8.93, 13.34, 18.64, 24.82, 31.87, 39.81, 48.62, 58.31, 68.88]
+    const bell = [1, 1.88, 2.83, 3.76, 4.67, 5.52, 6.35, 7.15, 7.93, 8.69, 9.43, 10.15]
+    if (s < 0.25) return n
+    if (s < 0.5) return n * (1 + (s - 0.25) * 4 * 0.001 * n * n)
+    if (s < 0.75) return n * (1 - (s - 0.5) * 4) + marimba[n - 1] * (s - 0.5) * 4
+    return bell[n - 1]
+  }
+
+  it('moves a partial to the new zone when the structure creeps across a zone edge', async () => {
+    for (const [edge, n] of [
+      [0.5, 6],
+      [0.75, 2],
+    ]) {
+      for (const dir of [1, -1]) {
+        const engine = await resonator({ pitch: 0.5, struct: edge - dir * 0.0001, damp: 10 })
+        play(engine, zeros(BLOCK / SR))
+        let s = edge - dir * 0.0001
+        for (let k = 0; k < 12; k++) {
+          s += dir * 0.00001
+          engine.setControl(STRUCT, s)
+          play(engine, zeros(BLOCK / SR))
+        }
+        const sNow = Math.fround(s)
+        expect((sNow - edge) * dir).toBeGreaterThan(0)
+        const want = 220 * modalRatio(n, sNow)
+        const out = strike(engine, 1.1).subarray(Math.round(0.1 * SR))
+        const c = cents(peakHz(out, want, SR), want)
+        expect(Math.abs(c), `edge ${edge} dir ${dir}: ${c.toFixed(2)} cents`).toBeLessThan(2)
+      }
+    }
+  })
+
+  // Inside a zone a step of 0.0009 is above the threshold, so partial 12 at
+  // structure 0.6 moves with it. With the old threshold of 0.001 it stayed
+  // 11 cents off.
+  it('follows a small structure step inside the marimba zone', async () => {
+    const engine = await resonator({ pitch: 0.5, struct: 0.6, damp: 10 })
+    play(engine, zeros(BLOCK / SR))
+    engine.setControl(STRUCT, 0.6009)
+    const want = 220 * modalRatio(12, Math.fround(0.6009))
+    const out = strike(engine, 1.1).subarray(Math.round(0.1 * SR))
+    const c = cents(peakHz(out, want, SR), want)
+    expect(Math.abs(c), `${c.toFixed(2)} cents`).toBeLessThan(3)
+  })
+
+  // A 55 Hz partial at Q 2000 has a time constant of 2000 / (55 pi) =
+  // 11.575 s. Its pole sits a few millionths inside the unit circle, where
+  // float rounding used to cut the decay short: by 3.5 % at 96 kHz and 10 %
+  // at 192 kHz. A click on the audio input (scaled by 4 / Q) keeps the bank
+  // linear.
+  it('decays a 55 Hz partial at Q 2000 with a time constant of 11.575 s at 96 kHz and 192 kHz', async () => {
+    const tauWant = 2000 / (55 * Math.PI)
+    for (const sampleRate of [96000, 192000]) {
+      const engine = await resonator({ pitch: 0, struct: 0, damp: 10, sampleRate })
+      const out = play(engine, click(7.2, sampleRate, 5))
+      expect(span(out)).toBeGreaterThan(1e-4)
+      const tau = tauAt(out, 55, sampleRate, 1, 1, 5)
+      expect(tau / tauWant, `${sampleRate}: ${tau.toFixed(3)} s`).toBeGreaterThan(0.985)
+      expect(tau / tauWant, `${sampleRate}: ${tau.toFixed(3)} s`).toBeLessThan(1.015)
+    }
+  })
+
   // The core also snaps the loop low-pass states and the LED level, keeps a
   // NaN control away from its read index (the glue already puts a NaN
-  // control back to its default), works out the string ratios only when a
-  // control moves (they cost five powf() calls per sample before), and
-  // rebuilds the twelve modal filters only when the structure or the
-  // damping moves by more than 0.001. None of these changes an output
-  // sample, so no test here can see them; the host measurements show them.
+  // control back to its default), and works out the string ratios only when
+  // a control moves (they cost five powf() calls per sample before). None of
+  // these changes an output sample, so no test here can see them; the host
+  // measurements show them.
 })
 
 // Every effect: one bad sample on the audio jack must not stop it for good. A

@@ -31,14 +31,17 @@
 //   - Each comb and string loop holds a one-pole low-pass, which delays the
 //     loop. The line is shorter by that phase delay at the loop's own
 //     frequency. Without that, a comb or string rang up to 124 cents flat
-//     on the hardware and 202 cents flat at 96 kHz. Below 2 kHz every loop
-//     is now within 1.2 cents. Near 3.5 kHz, at full damping, a loop's
-//     fundamental falls 60 dB in 6 to 10 ms, too fast for a pitch to
-//     measure closer than 8 cents.
+//     on the hardware and 202 cents flat at 96 kHz. From 22.05 kHz up,
+//     every loop below 2 kHz is now within 1.3 cents. Near 3.5 kHz, at
+//     full damping, a loop's fundamental falls 60 dB in 6 to 10 ms, too
+//     fast for a pitch to measure closer than 11 cents. At 8 kHz the
+//     compensation does not hold: a loop below 2 kHz is within 14 cents,
+//     and a loop near the 4 kHz Nyquist frequency has no clear pitch.
 //   - The modal band-passes are state-variable filters (Zavalishin's
 //     trapezoidal SVF), not direct-form biquads: the same response, but a
 //     biquad's float coefficients put a low partial up to 6 cents off its
-//     pitch at 96 kHz.
+//     pitch at 96 kHz. A 55 Hz partial at Q 2000 now decays with a time
+//     constant within 0.03 % of Q / (pi f) at 36,621 Hz to 192 kHz.
 //
 // The comb/string delay memory is a caller-provided int16 arena split into
 // kResonatorStrings equal segments — static SRAM in firmware, a std::vector
@@ -82,9 +85,23 @@ constexpr float kResonatorTopHz = 880.0f;
 constexpr float kResonatorHwFs = 150000000.0f / 4096.0f;  // 36621.09 Hz
 
 // The structure and damping controls rebuild the coefficients only when
-// they move by more than this. One count of pot noise must not rebuild
-// twelve filters on every sample.
-constexpr float kResonatorKnobStep = 0.001f;
+// they move by more than this step, so a still knob costs nothing. Each
+// mode's step keeps a stale ratio under 1 cent. In Modal the steepest ratio
+// is partial 12 just above structure 0.5, at about 33,000 cents per unit of
+// structure, so a stale value costs it at most 0.7 cents. The comb ratios
+// move at most 4,000 cents per unit, and the string detune 45 cents. A move
+// into another zone of the modal morph rebuilds at any distance.
+inline float resonatorKnobStep(uint8_t mode) {
+  if (mode == RESONATOR_COMB) return 0.0002f;
+  if (mode == RESONATOR_SYMPATHETIC) return 0.02f;
+  return 0.00002f;
+}
+
+// The zone of the modal morph (harmonic, piano, marimba, bell) that a
+// structure value falls in. The ratios jump at a zone edge.
+inline int resonatorZone(float s) {
+  return s < 0.25f ? 0 : (s < 0.5f ? 1 : (s < 0.75f ? 2 : 3));
+}
 
 inline float resonatorPitchHz(float pot01) {
   const float semis = floorf(clampf(pot01, 0.0f, 1.0f) * 48.0f + 0.5f);
@@ -99,15 +116,19 @@ inline uint32_t resonatorArenaSamples(float fsHz) {
 
 // One modal partial: a trapezoidal state-variable band-pass. Its band output
 // has a peak gain of 1/k; `gain` brings the peak to Q.
+// The filter's a1 = 1 / (1 + g (g + k)) is within a few millionths of 1 for
+// a low partial, and the decay lives in that small difference: a float a1
+// rounds it by up to a few percent. So the filter keeps d1 = 1 - a1, which
+// a float holds to full precision.
 struct ResonatorSvf {
-  float a1 = 0, a2 = 0, a3 = 0, gain = 0;
+  float d1 = 0, a2 = 0, a3 = 0, gain = 0;
   float ic1 = 0, ic2 = 0;
 
   void reset() { ic1 = ic2 = 0; }
 
   inline float process(float x) {
     const float v3 = x - ic2;
-    const float v1 = a1 * ic1 + a2 * v3;
+    const float v1 = ic1 - d1 * ic1 + a2 * v3;
     const float v2 = ic2 + a2 * ic1 + a3 * v3;
     ic1 = 2.0f * v1 - ic1;
     ic2 = 2.0f * v2 - ic2;
@@ -144,6 +165,7 @@ struct ResonatorCore {
   float exciteCoef = 0.99f;            // per-sample burst decay
   float chokeCoef = 0.995f;            // per-sample state decay while damped
   float noiseStep = 1.0f;              // hw noise samples per host sample
+  float burstGain = 1.0f;              // noise level below the hw rate
   float combLpCoef = 0.6f;             // comb loop low-pass coefficient
   float stringLpCoef = 0.5f;           // string loop low-pass coefficient
 
@@ -252,6 +274,10 @@ struct ResonatorCore {
       // host rate spreads the same power over a wider band, so a modal
       // strike was 3.7 dB quieter at 96 kHz.
       noiseStep = hwRate ? 1.0f : fminf(1.0f, kResonatorHwFs * dt);
+      // Below the hardware rate a new value comes every host sample, and
+      // the same power in a narrower band is louder: +6.2 dB at 8 kHz.
+      // Scale the noise so that its power per hertz is the hardware's.
+      burstGain = (hwRate || fs > kResonatorHwFs) ? 1.0f : sqrtf(fs / kResonatorHwFs);
       combLpCoef = loopLpCoef(3500.0f, dt, hwRate);
       stringLpCoef = loopLpCoef(3000.0f, dt, hwRate);
     }
@@ -301,13 +327,17 @@ struct ResonatorCore {
           // Keep the hardware's decay rate in seconds: take its pole radius
           // per sample, raise it to the rate ratio, and solve for k.
           const float alphaHw = sinf(kTwoPi * fc / kResonatorHwFs) / (2.0f * q);
-          const float r2Hw = (1.0f - alphaHw) / (1.0f + alphaHw);
-          const float r2 = powf(r2Hw, kResonatorHwFs * dt);
-          const float alpha = (1.0f - r2) / (1.0f + r2);
+          // r2Hw sits near 1 - 5e-6 for a low, high-Q partial, so work with
+          // its logarithm (log1pf) and come back with expm1f(): a powf() on
+          // r2Hw itself lost the decay to float rounding.
+          const float lnR2Hw = log1pf(-2.0f * alphaHw / (1.0f + alphaHw));
+          const float r2m1 = expm1f(lnR2Hw * kResonatorHwFs * dt);  // r2 - 1
+          const float alpha = -r2m1 / (2.0f + r2m1);
           k = alpha * (1.0f + g * g) / g;
         }
-        m.a1 = 1.0f / (1.0f + g * (g + k));
-        m.a2 = g * m.a1;
+        const float gk = g * (g + k);
+        m.d1 = gk / (1.0f + gk);
+        m.a2 = g / (1.0f + gk);
         m.a3 = g * m.a2;
         m.gain = q * k;
       }
@@ -328,8 +358,10 @@ struct ResonatorCore {
     const float s = clampNanHi(structure, 0.0f, 1.0f);
     const float d = clampNanHi(damping, 0.0f, 1.0f);
     const float w = clampNanHi(wet, 0.0f, 1.0f);
-    if (p != lastPitch || fabsf(s - lastStructure) > kResonatorKnobStep ||
-        fabsf(d - lastDamping) > kResonatorKnobStep || mode != lastMode ||
+    const float step = resonatorKnobStep(mode);
+    if (p != lastPitch || fabsf(s - lastStructure) > step ||
+        resonatorZone(s) != resonatorZone(lastStructure) ||
+        fabsf(d - lastDamping) > step || mode != lastMode ||
         dt != lastDt)
       updateCoefficients(p, s, d, dt);
 
@@ -342,7 +374,7 @@ struct ResonatorCore {
         noisePhase -= 1.0f;
         noiseHeld = noise1f(rng);
       }
-      burst = noiseHeld * exciteEnv;
+      burst = noiseHeld * burstGain * exciteEnv;
       exciteEnv *= exciteCoef;
     }
     const float drive = in + burst;

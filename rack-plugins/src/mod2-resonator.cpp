@@ -38,8 +38,9 @@
 	whose loops pass DC: at 50 % damping, 1 V of offset on the input gives
 	4 V of offset at the output.
 	The delay arena is sized for Rack's engine rate; the firmware runs at
-	36,621 Hz. The core keeps the hardware's tuning, decay times, loop
-	filters and strike noise at any rate.
+	36,621 Hz. The core keeps the hardware's decay times, loop filters and
+	strike level at any rate. The comb and string loops play in tune; on
+	the old firmware they were flat, by up to 124 cents on high notes.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
