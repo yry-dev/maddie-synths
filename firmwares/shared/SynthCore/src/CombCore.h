@@ -33,7 +33,23 @@
 // length is one-pole smoothed so sweeping the tune knob glides without clicks.
 // The damping low-pass delays the loop too, so the line is shortened by the
 // low-pass's phase delay at the fundamental (dampDelay()); without that, full
-// damping rang 17 cents flat at 20 Hz and 140 cents flat at 200 Hz.
+// damping rang 17 cents flat at 20 Hz and 152 cents flat at 200 Hz
+// (36,621 Hz). Now the loop's pole is within 1.8 cents of the note wherever
+// the note rings for more than 200 ms, at 36,621 Hz to 96 kHz.
+//
+// The hardware's sound is the reference: the damping low-pass has the first
+// firmware's coefficient at 36,621 Hz and the same response in hertz at
+// other rates (hwOnePoleCoef()). So, as on the hardware, the first 60 % of
+// the damping travel leaves the ring as it is. With a float line, the decay
+// of the fundamental then agrees from 36,621 Hz to 96 kHz at 80 % damping
+// and above: within 0.4 % at 55 Hz, 3.4 % at 220 Hz and 8 % at 880 Hz.
+// Two things still move with the rate. The line's linear interpolation
+// damps the high harmonics less at a higher rate:
+// with no damping, the 880 Hz harmonic of a 220 Hz ring decays in 6.3 s
+// (T60, float line) at 36,621 Hz and 11.9 s at 96 kHz. And a click of one
+// sample is quieter at a higher rate, so the int16 truncation ends its ring
+// sooner: at full feedback, a 55 Hz ring reaches -40 dB after 9.4 s at
+// 36,621 Hz and 7.9 s at 96 kHz.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -65,6 +81,21 @@ constexpr float kCombMaxFreq = 2000.0f;
 // loop never self-oscillates; the in-loop soft-limiter (softSat) keeps a
 // loud ring bounded rather than clipping.
 constexpr float kCombMaxFeedback = 0.998f;
+
+// The MOD2 audio rate, 150 MHz / 4096 = 36,621.09375 Hz. The hardware's sound
+// is the reference: the loop low-pass must sound at every rate as it does on
+// the hardware (hwOnePoleCoef()). It must equal mod2::AUDIO_FS. A core cannot
+// include Mod2Common, so mod2-comb.ino and mod2-karplus.ino check it with a
+// static_assert. KarplusCore uses it too.
+constexpr float kCombHwFs = 150000000.0f / 4096.0f;
+
+// The cached damping coefficient is made again only when the smoothed damping
+// has moved more than this since the last time, or has reached its target.
+// One ADC count of pot noise keeps the smoother moving, and without a step
+// logf() and expf() ran on every sample. A stale coefficient moves the
+// tuning by at most 0.09 cents (measured: 20 Hz to 2 kHz, every damping,
+// 36,621 Hz to 96 kHz); the worst case is a high note at full damping.
+constexpr float kCombDampStep = 2.5e-5f;
 
 // POT1 -> tuned frequency (Hz). `quantize` snaps to the nearest equal-tempered
 // semitone (the default on hardware); free-tune otherwise. Shared so firmware
@@ -110,6 +141,7 @@ struct CombCore {
   float energy = 0.0f;               // smoothed |wet| for the LED
   float dampCoef = 0.99f;            // loop low-pass coefficient (cached)
   float dampCoefFor = -1.0f;         // dampSmooth that dampCoef was made for
+                                     // (-1: make it on the next sample)
   float dampCoefDt = 0.0f;           // dt that dampCoef was made for
   bool primed = false;               // first-sample smoother snap
 
@@ -138,6 +170,21 @@ struct CombCore {
   // during long silences at high feedback).
   static inline float fdenorm(float x) {
     return (x < 1e-15f && x > -1e-15f) ? 0.0f : x;
+  }
+
+  // Coefficient of the one-pole low-pass y += a (x - y) with cutoff `fc`, as
+  // the hardware's filter sounds. The firmware first used onePoleCoef(fc, dt):
+  // 2 pi fc dt, clamped at 0.99. At 36,621 Hz that is not a pole at fc: the
+  // filter's real cutoff is -ln(1 - a) / (2 pi dt), higher than fc, and the
+  // clamp holds every fc above 5,770 Hz at the same value. The hardware's
+  // sound is the reference, so this takes the old coefficient at the hardware
+  // rate, converts it to the cutoff in hertz that it gives there, and makes
+  // that cutoff at the rate of `dt`: 1 - (1 - aHw)^(fsHw dt). At 36,621 Hz
+  // the result is the old coefficient. At another rate the filter has the
+  // hardware's cutoff in hertz. One logf() and one expf(): cache the result.
+  static float hwOnePoleCoef(float fc, float dt) {
+    const float aHw = onePoleCoef(fc, 1.0f / kCombHwFs);
+    return 1.0f - expf(logf(1.0f - aHw) * (kCombHwFs * dt));
   }
 
   // Phase delay, in samples, of the loop low-pass y += a (x - y) at `w`
@@ -191,14 +238,16 @@ struct CombCore {
     if (fabsf(wet - wetSmooth) < 1e-6f) wetSmooth = wet;
 
     // Damping = a one-pole low-pass in the loop; more damping -> lower cutoff.
-    // onePoleCoef() is 2 pi fc dt clamped at 0.99, which reaches the clamp
-    // below 5.8 kHz at 36,621 Hz: the first 60 % of the damping travel did
-    // nothing on the hardware, and the cutoff moved with the sample rate.
-    // 1 - exp(-2 pi fc dt) puts the pole where the cutoff says at any rate.
-    // expf() runs only while the damping moves (the snap above stops it).
-    if (dampSmooth != dampCoefFor || dt != dampCoefDt) {
+    // hwOnePoleCoef() keeps the hardware's sound: the old 0.99 clamp holds
+    // the coefficient still over the first 60 % of the damping travel at
+    // 36,621 Hz, and so it does at every rate. The cutoff in hertz is the
+    // hardware's at any rate. The coefficient is made again only on a step
+    // of kCombDampStep, when the smoother reaches its target, or on a new
+    // rate, so pot noise does not run logf() and expf() on every sample.
+    if (fabsf(dampSmooth - dampCoefFor) > kCombDampStep ||
+        (dampSmooth == damping && dampCoefFor != damping) || dt != dampCoefDt) {
       const float cutoff = mapClampf(dampSmooth, 0.0f, 1.0f, 14000.0f, 300.0f);
-      dampCoef = 1.0f - expf(-kTwoPi * cutoff * dt);
+      dampCoef = hwOnePoleCoef(cutoff, dt);
       dampCoefFor = dampSmooth;
       dampCoefDt = dt;
     }

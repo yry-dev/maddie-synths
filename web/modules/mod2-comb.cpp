@@ -31,7 +31,9 @@
 		                               module's menu item.
 		setting 2  Damping          -> Low-pass in the feedback path, 0 to
 		                               100 % in steps of 10 %. The Rack
-		                               module's menu slider.
+		                               module's menu slider. As on the
+		                               hardware, 0 to 60 % give the same
+		                               ring.
 		input 0    FBKILL_INPUT     -> Feedback kill gate: above 1 V, the
 		                               feedback is off and the ring stops
 		input 1    AUDIO_INPUT      -> audio in, +/-5 V (the CV jack)

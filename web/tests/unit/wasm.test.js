@@ -17048,6 +17048,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
   const [IN2, CV] = [0, 1]
   const [MODE_SETTING, QUANTIZE_SETTING, DAMP_SETTING] = [0, 1, 2]
   const [FB, FF, BOTH] = [0, 1, 2]
+  // The hardware's rate, 150 MHz / 4096.
+  const HW = 150e6 / 4096
   const noise = (level = 5) => ['audio', { wave: 3, pitch: 110, level, mode: 0 }]
 
   // The mappings, as the core's comments state them. With Quantize off the
@@ -17155,6 +17157,28 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     const from = Math.round(0.3 * sampleRate)
     expect(span(xs.subarray(from))).toBeGreaterThan(1.9 * volts)
     return 10 * Math.log10(powerAt(out.subarray(from), freq, sampleRate) / powerAt(xs.subarray(from), freq, sampleRate))
+  }
+
+  // Power at `hz`, in dB, in windows of `win` seconds from `from` to `to`
+  // seconds; returns the slope of a straight-line fit in dB per second.
+  function decayRate(out, hz, sampleRate, from, to, win = 0.1) {
+    const xs = []
+    const ys = []
+    const n = Math.round(win * sampleRate)
+    for (let t = from; t + win <= to + 1e-9; t += win) {
+      const a = Math.round(t * sampleRate)
+      xs.push(t + win / 2)
+      ys.push(10 * Math.log10(powerAt(hann(out.subarray(a, a + n)), hz, sampleRate)))
+    }
+    const mx = mean(xs)
+    const my = mean(ys)
+    let num = 0
+    let den = 0
+    xs.forEach((x, i) => {
+      num += (x - mx) * (ys[i] - my)
+      den += (x - mx) ** 2
+    })
+    return num / den
   }
 
   it('starts with the audio source on the CV jack, at Feedback, Quantize on and 30 % damping', async () => {
@@ -17273,28 +17297,66 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior'
     expect(after(kill)).toBe(0)
   })
 
-  it('shortens the ring of the high harmonics with damping, and barely the fundamental, at 48 and 96 kHz', async () => {
+  // The hardware's sound is the reference. The firmware's loop low-pass had
+  // the coefficient 2 pi fc dt, clamped at 0.99, at 36,621 Hz; at any rate
+  // the core makes the cutoff in hertz that this coefficient gives at
+  // 36,621 Hz. The clamp holds every cutoff above 5,770 Hz, so damping up to
+  // 60 % (cutoffs from 14 kHz down to 5.8 kHz) gives the ring of no damping,
+  // at every rate.
+  it('gives the same ring at 0 to 60 % damping, and at 80 % shortens the high harmonics and barely the fundamental', async () => {
     // The 13th harmonic of 220 Hz and the fundamental, from 0.05 to 0.35 s
-    // after the click. 30 % damping is a 9.9 kHz cutoff. The core used to
-    // clamp the low-pass coefficient at 0.99, so at 48 kHz any cutoff above
-    // 7.6 kHz did nothing. The interpolation in the line also damps the high
-    // harmonics, by an amount that moves with the fraction of the delay, so
-    // the two rates do not give the same drop.
+    // after a 5 V click. At 80 %, 3,040 Hz gave a coefficient of 0.52 at
+    // 36,621 Hz: a cutoff of 4.3 kHz. That takes 1.5 dB per pass from the
+    // 13th harmonic at 48 kHz (68 dB in 0.2 s) and 0.49 dB in 0.2 s from the
+    // fundamental at any rate. The int16 line adds up to 0.6 dB at 96 kHz,
+    // where the click is quieter.
     const f0 = 220
     async function drop(damp, sampleRate, k) {
-      const r = play(await comb({ tune: knobFor(f0), damp, sampleRate }), click(sampleRate, 0.4))
+      const r = play(await comb({ tune: knobFor(f0), damp, sampleRate }), click(sampleRate, 0.4, 5))
       const part = (a, b) => hann(r.subarray(Math.round(a * sampleRate), Math.round(b * sampleRate)))
       const early = powerAt(part(0.05, 0.15), k * f0, sampleRate)
       const late = powerAt(part(0.25, 0.35), k * f0, sampleRate)
       expect(early).toBeGreaterThan(0)
-      return 10 * Math.log10(early / late)
+      return { db: 10 * Math.log10(early / late), r }
     }
-    for (const sampleRate of [SR, 96000]) {
-      const high = (await drop(3, sampleRate, 13)) - (await drop(0, sampleRate, 13))
-      const low = (await drop(3, sampleRate, 1)) - (await drop(0, sampleRate, 1))
-      expect(high, `${sampleRate} Hz`).toBeGreaterThan(5)
-      expect(Math.abs(low), `${sampleRate} Hz`).toBeLessThan(1)
+    for (const sampleRate of [HW, SR, 96000]) {
+      const none = await drop(0, sampleRate, 13)
+      for (const damp of [3, 6]) {
+        const same = await drop(damp, sampleRate, 13)
+        expect(worstDiff(same.r, none.r), `${sampleRate} Hz, damp ${damp}`).toBe(0)
+      }
+      const high = (await drop(8, sampleRate, 13)).db - none.db
+      const low = (await drop(8, sampleRate, 1)).db - (await drop(0, sampleRate, 1)).db
+      expect(high, `${sampleRate} Hz`).toBeGreaterThan(15)
+      expect(Math.abs(low), `${sampleRate} Hz`).toBeLessThan(1.5)
     }
+  })
+
+  it('decays the 13th harmonic at no damping as the hardware does, at 36,621 Hz and at 48 kHz', async () => {
+    // A ring at 220 Hz, tuned to a whole number of samples per period so
+    // that the line's interpolation takes almost nothing; no damping; a 5 V
+    // click. The low-pass at no damping has the hardware's coefficient, 0.99
+    // at 36,621 Hz, which is a cutoff of -ln(0.01) * 36,621 / (2 pi) =
+    // 26.8 kHz; at 48 kHz that cutoff is a coefficient of 0.97. With the
+    // feedback of 0.998 and the interpolation, the loop then takes 0.038 dB
+    // per pass from the 13th harmonic (2.9 kHz) at 36,621 Hz and 0.054 dB at
+    // 48 kHz: T60 7.1 s and 5.1 s (the int16 line moves these a little; 6.6 s
+    // and 5.6 s measured). The cutoff does not give the same response at
+    // both rates, as 26.8 kHz is above the Nyquist frequency of 48 kHz. The
+    // rule before this one put the cutoff at 14 kHz at every rate: the
+    // low-pass alone took 0.11 to 0.13 dB per pass, and the T60 was 2.7 s
+    // at 36,621 Hz and 2.6 s at 48 kHz (measured).
+    const t60 = {}
+    for (const sampleRate of [HW, SR]) {
+      const f0 = sampleRate / Math.round(sampleRate / 220)
+      const out = play(await comb({ tune: knobFor(f0), sampleRate }), click(sampleRate, 2.2, 5))
+      t60[sampleRate] = -60 / decayRate(out, 13 * f0, sampleRate, 0.1, 2.1)
+    }
+    const label = `T60 ${t60[HW].toFixed(2)} s at 36,621 Hz, ${t60[SR].toFixed(2)} s at 48 kHz`
+    expect(t60[HW], label).toBeGreaterThan(5)
+    expect(t60[SR], label).toBeGreaterThan(4)
+    expect(t60[SR] / t60[HW], label).toBeGreaterThan(0.7)
+    expect(t60[SR] / t60[HW], label).toBeLessThan(1)
   })
 
   it('stays bounded at full feedback of either sign, still moves after 10 s, and dies to exactly 0 V in silence', async () => {

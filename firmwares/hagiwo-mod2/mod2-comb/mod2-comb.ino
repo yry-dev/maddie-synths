@@ -92,6 +92,9 @@ uint sliceLed;    // PWM slice for LED brightness
 // One period at the lowest tuned frequency (~3.7 KB int16 arena in SRAM).
 static int16_t combArena[(uint32_t)(mod2::AUDIO_FS / sc::kCombMinFreq) + 16];
 sc::CombCore core;
+// The core keeps the hardware's sound at every rate by its own copy of the
+// audio rate (it cannot include Mod2Common). The two must agree.
+static_assert(sc::kCombHwFs == mod2::AUDIO_FS, "sc::kCombHwFs must equal mod2::AUDIO_FS");
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */

@@ -37,8 +37,12 @@
 	at full feedback, a 50 mV offset on the input gives about 1.5 V of offset
 	at the output.
 	The delay arena is sized for Rack's engine rate; the firmware runs at
-	36,621 Hz. The core sets the tuning and the damping cutoff in hertz, so
-	they are the same at any rate.
+	36,621 Hz. The core keeps the tuning at any rate, and gives the damping
+	low-pass the hardware's response in hertz, so the ring sounds as it does
+	on the hardware. As on the hardware, the first 60 % of the Damping
+	slider leaves the ring as it is. The line's linear interpolation damps
+	the high harmonics less at a higher rate, so with little damping a ring
+	is a little brighter at 96 kHz (see CombCore.h).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
