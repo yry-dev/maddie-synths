@@ -53,14 +53,10 @@ first. Do the items in order, one at a time.
 ## 4. Delays and reverb
 
 - [ ] mod2-delay (all steps done but step 8: listen in Rack and on the page)
-- [ ] mod2-tape-echo
-- [ ] mod2-delay
 - [ ] mod2-tape-echo (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-reverse-delay
-- [ ] mod2-glitch-delay
-- [ ] mod2-reverb (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-glitch-delay (all steps done but step 8: listen in Rack and on the page)
-- [ ] mod2-reverb
+- [ ] mod2-reverb (all steps done but step 8: listen in Rack and on the page)
 
 ## 5. Buffer and spectral effects
 
