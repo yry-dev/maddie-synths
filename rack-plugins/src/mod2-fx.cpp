@@ -41,10 +41,17 @@
 		Pitch Shift   IN1 unused                           IN2 bypass
 	Three differ from the single modules: Freeze (mod2-freeze freezes on IN1
 	and recaptures on IN2), Pitch Shift (mod2-pitch-shifter drops an octave on
-	IN2) and Bitcrusher (mod2-bitcrusher clocks the crusher from IN1). Every
-	IN1 edge also measures the clock period, in every algorithm: after a
-	switch to Delay, Tape Echo or Glitch Delay, the interval of the last
-	strikes or plucks sets the time until 3.75 s pass with no edge.
+	IN2) and Bitcrusher (mod2-bitcrusher clocks the crusher from IN1).
+
+	The clock follows the rule of the single delay modules: it sets the time
+	while its last edge is less than four periods old, and then the main
+	knob takes over. A clock that comes back after a pause takes over at its
+	second edge. Edges more than 2.5 s apart are no clock. Every IN1 edge
+	measures the period, in every algorithm: after a switch to Delay, Tape
+	Echo or Glitch Delay, the interval of the last strikes or plucks sets
+	the time until four intervals pass with no edge. The firmware follows
+	the same rule. Unlike mod2-delay, the clock does not stop when the cable
+	is pulled out; it lets go after four periods, as on the firmware.
 
 	Only one algorithm runs at a time; all of them share a single int16 arena
 	(2.5 s at the engine rate) that the platform hands to whichever core is

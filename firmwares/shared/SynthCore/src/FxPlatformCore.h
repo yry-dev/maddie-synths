@@ -224,11 +224,18 @@ struct FxPlatformCore {
   // delay line holds audio before anyone hears it (see primeSec()).
   uint32_t primeLeft = 0;
 
-  // ---- clock / tap-tempo (for the time-based algorithms) ----
-  // Counted in whole samples: a float sum of dt drifts with the rate.
-  uint32_t clockSamples = 0xFFFFFFFFu;  // samples since the last IN1 edge
-  float clockDt = 0.0f;         // sample time of the last process()
-  float clockPeriod = 0.0f;     // measured period (0 = none / timed out)
+  // ---- clock (for the time-based algorithms) ----
+  // The rule of the single delay modules (sc::ClockFollower): the clock sets
+  // the time while its last edge is less than four periods old; the knob
+  // takes over after that. A clock that comes back after a pause takes over
+  // at its second edge: the first edge only starts the count. The period is
+  // counted in whole samples from edge to edge, and a period of more than
+  // kFxArenaSec (2.5 s) is no clock.
+  ClockFollower clock;
+  bool clockEdge = false;       // onClock() came before this process()
+  float clockLimitDt = -1.0f;   // dt that clockLimit was made for
+  uint32_t clockLimit = 0;      // first count that is no period (see clockLimitFor())
+  float clockPeriod = 0.0f;     // measured period in seconds (0 = none)
   bool  clockValid = false;
 
   // ---- control mapping cache ----
@@ -263,7 +270,8 @@ struct FxPlatformCore {
     swState = SW_NORMAL;
     fadeGain = 1.0f;
     primeLeft = 0;
-    clockSamples = 0xFFFFFFFFu;
+    clock.reset();
+    clockEdge = false;
     clockPeriod = 0.0f;
     clockValid = false;
     ledEnv = 0.0f;
@@ -276,7 +284,8 @@ struct FxPlatformCore {
     swState = SW_NORMAL;
     fadeGain = 1.0f;
     primeLeft = 0;
-    clockSamples = 0xFFFFFFFFu;
+    clock.reset();
+    clockEdge = false;
     clockPeriod = 0.0f;
     clockValid = false;
     ledEnv = 0.0f;
@@ -332,19 +341,15 @@ struct FxPlatformCore {
     if (algo == FX_WAVEFOLDER) wavefolder.setMode(modeOf[FX_WAVEFOLDER]);
   }
 
-  // IN1 rising edge — meaning depends on the algorithm. The period is
-  // measured in every algorithm, so that a clock that runs while another
-  // algorithm plays gives the right period at the first edge after a switch
-  // to a delay (it gave the time since the last edge that a delay saw).
+  // IN1 rising edge — meaning depends on the algorithm. Call it before the
+  // process() of the same sample. The period is measured in every algorithm
+  // (process() feeds the edge to the clock follower), so that a clock that
+  // runs while another algorithm plays sets the time at once after a switch
+  // to a delay. Strikes, plucks and retriggers count as a clock too: after a
+  // switch to Delay, Tape Echo or Glitch Delay, their interval sets the time
+  // until four intervals pass with no edge.
   void onClock() {
-    if (clockSamples != 0xFFFFFFFFu) {
-      const float p = (float)clockSamples * clockDt;
-      if (p >= 0.030f && p <= kFxArenaSec) {
-        clockPeriod = p;
-        clockValid = true;
-      }
-    }
-    clockSamples = 0;
+    clockEdge = true;
     switch (algo) {
       case FX_DELAY:
       case FX_TAPE:
@@ -359,6 +364,20 @@ struct FxPlatformCore {
       default: break;  // distortion / bitcrusher / chorus / wavefolder /
                        // reverb / comb / pitch: IN1 unused
     }
+  }
+
+  // The clock follower's limit: the smallest count of samples that is no
+  // period. The longest period stays what it was before the follower:
+  // count * dt <= kFxArenaSec in float, 91,552 samples (2.49998 s) at
+  // 36,621.09 Hz and 120,000 samples at 48 kHz. The loops correct the
+  // rounding of the first guess by a step or two; this runs only when dt
+  // changes.
+  static uint32_t clockLimitFor(float dt) {
+    if (!(dt > 0.0f)) return 0;
+    uint32_t n = (uint32_t)(kFxArenaSec / dt);
+    while (n > 0 && (float)(n - 1) * dt > kFxArenaSec) n--;
+    while ((float)n * dt <= kFxArenaSec) n++;
+    return n;
   }
 
   // Control-rate hook (call from loop() in firmware, once per Rack block is
@@ -641,10 +660,17 @@ struct FxPlatformCore {
   // Main entry — advance one sample of `dt` seconds; returns the mixed output.
   // -----------------------------------------------------------------------
   float process(float in, float dt) {
-    // --- clock housekeeping (only meaningful for the time-based algos) -----
-    clockDt = dt;
-    if (clockSamples != 0xFFFFFFFFu) clockSamples++;
-    if ((float)clockSamples * dt > kFxArenaSec * 1.5f) clockValid = false;  // clock timed out
+    // --- clock (only the time-based algorithms read it) --------------------
+    // An edge that gives a new period, or a clock that lets go, changes
+    // clockPeriod or clockValid, and applyParams() maps the knobs again on
+    // this sample: the delay time moves at the edge.
+    if (dt != clockLimitDt) {
+      clockLimit = clockLimitFor(dt);
+      clockLimitDt = dt;
+    }
+    clockValid = clock.process(clockEdge, clockLimit);
+    clockEdge = false;
+    clockPeriod = clockValid ? (float)clock.period * dt : 0.0f;
 
     // --- click-free algorithm switch state machine -------------------------
     if (swState == SW_FADE_OUT) {

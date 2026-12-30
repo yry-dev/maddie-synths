@@ -9,7 +9,10 @@ familiar. Audio comes in on the CV jack (sampled by the RP2350 ADC inside the
 POT2 the character; hold BUTTON + turn POT1 for wet/dry mix (persisted to flash
 with the algorithm). IN1 is a clock / tap / trigger (per algorithm), IN2 a gate
 action (freeze / hold / bypass / damp, per algorithm), and a long button press
-fires the per-algorithm action (cycles that effect's sub-mode). Only ONE
+fires the per-algorithm action (cycles that effect's sub-mode). A clock on
+IN1 sets the time of Delay, Tape Echo and Glitch Delay while its last edge is
+less than four periods old; then POT1 takes over. A clock that comes back
+after a pause takes over at its second edge. Only ONE
 algorithm runs at a time; all of them share a single ~2.5 s int16 arena. A
 switch fades the output out over 10 ms, re-initialises the incoming effect,
 lets it fill its short delay line muted, and fades in over 10 ms: a gap of
@@ -56,6 +59,12 @@ Version History:
         character^2, together with the tape age. The repeats decay up to
         about 90 % of the knob and sustain above it. Before, a quiet repeat
         grew without end from about 20 % of the knob.
+  - 1.2 The IN1 clock follows the rule of the single delay firmwares: it
+        sets the time until four periods pass with no edge (before: 3.75 s),
+        and a clock that comes back after a pause takes over at its second
+        edge (before: at its first, with the pause as the period). Periods
+        up to 2.5 s count, as before; the 30 ms floor on a period is gone
+        (the delay times keep their own floors of 10 and 20 ms).
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication

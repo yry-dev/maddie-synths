@@ -53,6 +53,13 @@ spectral, which need block processing and careful memory layout (see those plans
 | BUTTON long | Per-algorithm action |
 | LED | Algorithm ID blink code; activity while running |
 
+**Clock on IN1.** Delay, Tape Echo and Glitch Delay take their time from a clock
+on IN1, by the rule of the single delay firmwares: the clock sets the time while
+its last edge is less than four periods old, then POT1 takes over. A clock that
+comes back after a pause takes over at its second edge. Edges more than 2.5 s
+apart are no clock. Every edge measures the period, in every algorithm, so the
+interval of strikes or plucks sets the delay time after a switch to a delay.
+
 ## Platform features (beyond individual effects)
 
 - Preset storage: 8–16 slots in flash (algorithm + parameters), double-buffered writes.

@@ -24977,6 +24977,48 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     expect(Math.abs(peakIndex(out) / SR - 0.5)).toBeLessThan(0.002)
   })
 
+  // ---- the clock rule ----
+
+  // The clock follows the rule of the single delay modules (sc::ClockFollower):
+  // it sets the time while its last edge is less than four periods old, and
+  // then the knob takes over; a clock that comes back after a pause takes
+  // over at its second edge; edges 2.5 s or more apart are no clock. Main at
+  // 0 picks a quarter of the clock period, or 10 ms with no clock. A click
+  // after the edges shows which one leads: with no feedback, its one echo
+  // comes at a quarter of the period or at 10 ms.
+  async function echoAfter(edges, probe, sampleRate) {
+    const engine = await fx(A['Delay'], { main: 0, char: 0, sampleRate })
+    play(engine, zeros(probe, sampleRate), { in1: pulses(probe, edges, sampleRate) })
+    const out = play(engine, click(0.8, sampleRate))
+    alive(out)
+    return peakIndex(out) / sampleRate
+  }
+  for (const sampleRate of [36621, SR]) {
+    // One sample less and one more than the longest period, 2.5 s.
+    const nearLimit = (k) => 0.1 + 2.5 + k / sampleRate
+    for (const [what, edges, probe, want] of [
+      ['the clock leads', [0.1, 0.5, 0.9], 1.0, 0.1],
+      ['the clock still leads three periods after the last edge', [0.1, 0.5, 0.9], 0.9 + 1.2, 0.1],
+      ['the knob leads five periods after the last edge', [0.1, 0.5, 0.9], 0.9 + 2.0, 0.01],
+      // A pause of 2 s, under the 2.5 s limit: the old rule took it as the
+      // period (an echo at 0.5 s).
+      ['one edge after a pause, the knob still leads', [0.1, 0.5, 0.9, 2.9], 2.95, 0.01],
+      ['from the second edge after a pause, the clock leads', [0.1, 0.5, 0.9, 2.9, 3.2], 3.25, 0.075],
+      [
+        'a period just under the limit is a clock',
+        [0.1, nearLimit(-2)],
+        nearLimit(-2) + 0.05,
+        (2.5 - 2 / sampleRate) / 4,
+      ],
+      ['a period at the limit starts a new count', [0.1, nearLimit(2)], nearLimit(2) + 0.05, 0.01],
+    ]) {
+      it(`Delay clock at ${sampleRate} Hz: ${what}`, async () => {
+        const got = await echoAfter(edges, probe, sampleRate)
+        expect(Math.abs(got - want), `echo at ${got.toFixed(4)} s`).toBeLessThan(0.002)
+      })
+    }
+  }
+
   // ---- the arena at 192 kHz ----
 
   it('at 192 kHz the delay and the glitch delay reach 2.3 s, and the freeze holds a long loop', async () => {

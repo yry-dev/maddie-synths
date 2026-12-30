@@ -27,7 +27,9 @@
 		                               Rack menu's "Next sub-mode"). Each
 		                               algorithm has 1 to 5; a larger value
 		                               wraps around.
-		input 0    CLOCK_INPUT      -> Clock, tap or trigger, by algorithm
+		input 0    CLOCK_INPUT      -> Clock, tap or trigger, by algorithm.
+		                               The clock rule lives in the core
+		                               (see the Rack module's header).
 		input 1    GATE_INPUT       -> Gate action, by algorithm: above 1 V
 		input 2    AUDIO_INPUT      -> audio in, +/-5 V (the CV jack)
 		output 0   AUDIO_OUTPUT     -> audio, +/-5 V
