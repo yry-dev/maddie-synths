@@ -56,6 +56,7 @@ struct Tremolo : Mod2Module {
 
 	// Tremolo state lives in the shared core (same DSP as the firmware).
 	sc::TremoloCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::SchmittTrigger resetTrigger;
@@ -83,6 +84,7 @@ struct Tremolo : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.shape = sc::TREMOLO_SINE;
 	}
@@ -137,7 +139,9 @@ struct Tremolo : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

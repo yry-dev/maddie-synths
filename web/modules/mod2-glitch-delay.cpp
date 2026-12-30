@@ -59,7 +59,7 @@
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; feedback has no knob; there is no tap
 	tempo; the button acts when it goes down; the LED does not blink the
-	palette's number; the input has no DC blocker). The web module adds these:
+	palette's number). The web module adds these:
 
 	- A web module has no "connected" state for a jack. The Rack module
 	  follows the IN1 clock while a cable is in the jack. The web module
@@ -129,6 +129,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = (uint32_t)(MAX_DELAY_SEC * 48000.f) + 16;
 
 sc::GlitchDelayCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger paletteButton;
 int feedbackStep = FEEDBACK_DEFAULT_STEP;
@@ -168,6 +169,7 @@ void wm_reset() {
 	// The Rack module's onReset(), and its FEEDBACK_PARAM default. init()
 	// also binds the buffer, so the core is ready even if the page resets
 	// it before wm_init(). It reseeds the glitch generator.
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	core.palette = sc::GLITCH_ALL;
 	core.deterministic = true;
@@ -244,7 +246,9 @@ void wm_process(int n) {
 		core.force = inputs[FORCE_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

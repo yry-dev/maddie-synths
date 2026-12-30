@@ -33,17 +33,17 @@
 	firmware reads both as digital pins. The firmware smooths its pots, but a
 	Rack knob is not smoothed, so a jump of the Mix or Feedback knob acts at
 	once (the core glides the shift itself, so a Shift jump does not click).
-	The firmware DC-blocks its audio input to remove the ADC's bias; a Rack
-	input is already bipolar, so here the input goes to the core as it is.
-	The firmware runs at 36,621 Hz. The core sets the shift in hertz, so it
-	is the same at any rate, but its allpass network is fixed per sample: it
-	stays within 1 degree of 90 from about 0.0005 times the rate, so its low
-	edge is 16 Hz at 36,621 Hz, 21 Hz at 48 kHz, 42 Hz at 96 kHz and 85 Hz
-	at 192 kHz. The DC
-	blocker in the feedback loop has a fixed coefficient too, so its corner
-	moves with the rate: 11.7 Hz at 36,621 Hz, 15.3 Hz at 48 kHz, 30.6 Hz at
-	96 kHz. The input is not band-limited before the shift: a partial pushed
-	past half the rate folds back, on the hardware too, but there at 18.3 kHz.
+	As on the firmware, the audio input goes through a DC blocker with an
+	11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate). The
+	firmware runs at 36,621 Hz. The core sets the shift in hertz, so it is the
+	same at any rate, but its allpass network is fixed per sample: it stays
+	within 1 degree of 90 from about 0.0005 times the rate, so its low edge is
+	16 Hz at 36,621 Hz, 21 Hz at 48 kHz, 42 Hz at 96 kHz and 85 Hz at 192 kHz.
+	The DC blocker in the feedback loop has a fixed coefficient too, so its
+	corner moves with the rate: 11.7 Hz at 36,621 Hz, 15.3 Hz at 48 kHz,
+	30.6 Hz at 96 kHz. The input is not band-limited before the shift: a
+	partial pushed past half the rate folds back, on the hardware too, but
+	there at 18.3 kHz.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -78,6 +78,7 @@ struct FreqShifter : Mod2Module {
 
 	// Freq-shifter state lives in the shared core (same DSP as the firmware).
 	sc::FreqShifterCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::BooleanTrigger modeButton;
 
@@ -102,6 +103,7 @@ struct FreqShifter : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.range = sc::FREQSHIFT_1000;
 	}
@@ -135,7 +137,9 @@ struct FreqShifter : Mod2Module {
 		core.flip = inputs[FLIP_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

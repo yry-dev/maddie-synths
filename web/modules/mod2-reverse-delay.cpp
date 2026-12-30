@@ -56,8 +56,7 @@
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the swell is not on a shift layer; there
 	is no tap tempo; the button acts when it goes down; the LED does not blink
-	the mode's number; the input has no DC blocker). The web module adds
-	these:
+	the mode's number). The web module adds these:
 
 	- A web module has no "connected" state for a jack. The Rack module
 	  also lets the clock go when its cable is pulled out. The web module
@@ -125,6 +124,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = arenaSamples(48000.f);
 
 sc::ReverseDelayCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger modeButton;
 int swellStep = SWELL_DEFAULT_STEP;
@@ -166,6 +166,7 @@ void wm_init(float sampleRate) {
 void wm_reset() {
 	// The Rack module's onReset(). init() also binds the buffer, so the core
 	// is ready even if the page resets it before wm_init().
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	core.mode = sc::REVDLY_REVERSE;
 	swellStep = SWELL_DEFAULT_STEP;
@@ -241,7 +242,9 @@ void wm_process(int n) {
 		core.flip = inputs[FLIP_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

@@ -31,8 +31,6 @@
 	  when a short press (under 600 ms, no pot moved) comes up.
 	- The LED only flickers per grain. The firmware also blinks the new
 	  character's number (1 to 3 flashes) after a press.
-	- The audio input has no DC blocker. The firmware needs one to remove the
-	  ADC's bias; a Rack signal has none.
 	- IN1 fires on a rise through 1 V (Schmitt trigger, 0.1 V to rearm), and
 	  IN2 freezes above 1 V. The firmware reads both jacks as digital pins.
 	- The record buffer holds 4.8 s at Rack's engine rate, as the firmware's
@@ -73,6 +71,7 @@ struct Granular : Mod2Module {
 
 	// Granular state lives in the shared core (same DSP as the firmware).
 	sc::GranularCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::BooleanTrigger modeButton;
@@ -110,6 +109,7 @@ struct Granular : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::GRAN_SMOOTH;
 	}
@@ -149,7 +149,9 @@ struct Granular : Mod2Module {
 		core.freeze = inputs[FREEZE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

@@ -48,8 +48,7 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; the
-	LED does not blink the mode's number; the input has no DC blocker). The
-	web module adds these:
+	LED does not blink the mode's number). The web module adds these:
 
 	- The mode is also a setting. In the Rack module the mode is button state
 	  only, and the panel does not show it. Here the button and the setting
@@ -97,6 +96,7 @@ constexpr int ATTACK_STEPS = 10;
 constexpr int ATTACK_DEFAULT_STEP = 3;  // 0.3, the Rack module's ATTACK_PARAM default
 
 sc::SpectralFreezeCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger captureTrigger;
 wm::BooleanTrigger modeButton;
 int attackStep = ATTACK_DEFAULT_STEP;
@@ -122,6 +122,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	// The Rack module's onReset(), and its ATTACK_PARAM default.
+	inputDc.reset();
 	core.reset();
 	core.mode = sc::SPFREEZE_SINGLE;
 	attackStep = ATTACK_DEFAULT_STEP;
@@ -187,7 +188,9 @@ void wm_process(int n) {
 		core.freeze = inputs[FREEZE_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.5f, 1.5f) * 5.f;
 	}

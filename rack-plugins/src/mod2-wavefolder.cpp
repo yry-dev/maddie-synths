@@ -61,6 +61,7 @@ struct Wavefolder : Mod2Module {
 
 	// Fold state lives in the shared core (same DSP as the firmware).
 	sc::WavefolderCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::BooleanTrigger modeButton;
 
@@ -82,6 +83,7 @@ struct Wavefolder : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.mode = sc::WAVEFOLDER_REFLECT;
 		core.toneHz = sc::wavefolderToneHz(1.f);
 		core.reset();
@@ -113,7 +115,9 @@ struct Wavefolder : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

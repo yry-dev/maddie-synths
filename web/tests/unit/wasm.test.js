@@ -611,6 +611,148 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-butterfly'))('mod1-butterfly
 // A 32-bit float, as the C++ computes each step. The references below round
 // each result with f(), so they follow the wasm closely.
 const f = Math.fround
+
+// The gain of the input DC blocker at `hz`: |H| = g |1 - e^-jw| /
+// |1 - a e^-jw|, with a = 0.998 ** (36621.09 / rate) and g = (1 + a) / 1.998.
+function inputDcGain(hz, sampleRate) {
+  const a = 0.998 ** (36621.09 / sampleRate)
+  const w = (2 * Math.PI * hz) / sampleRate
+  return (
+    (((1 + a) / 1.998) * Math.hypot(1 - Math.cos(w), Math.sin(w))) / Math.hypot(1 - a * Math.cos(w), a * Math.sin(w))
+  )
+}
+
+// `span` (volts) as the core gets it, after the input DC blocker, with
+// `before` the input that came just before it. The blocker forgets its start
+// in about 0.1 s (a time constant of 13.6 ms), so `before` needs no more
+// than that.
+function afterInputDcBlocker(before, span, sampleRate) {
+  const dc = inputDcBlocker32(sampleRate)
+  for (const v of before) dc.process(f(v / 5))
+  return Float32Array.from(span, (v) => f(dc.process(f(v / 5)) * 5))
+}
+
+// The input as the core gets it, in volts: a float32 copy of the input DC
+// blocker that follows the CV jack block by block. A wm_reset() clears the
+// wasm's blocker; call reset() with it.
+function dryMirror(sampleRate) {
+  let dc = inputDcBlocker32(sampleRate)
+  return {
+    block: (buf) => Float32Array.from(buf, (v) => f(dc.process(f(v / 5)) * 5)),
+    reset() {
+      dc = inputDcBlocker32(sampleRate)
+    },
+  }
+}
+
+// A float32 copy of the input DC blocker that follows one engine's CV jack.
+// see(buf) takes a block the jack got and returns it as the core gets it.
+// feed(xs) does the reverse: it returns the block to put on the jack so that
+// the core gets `xs` (volts). It works each sample out against the copy's
+// state, so the rounding of the jack values does not add up. A test that
+// gives the core a click, a step or a steady level uses feed(); the input DC
+// blocker would otherwise let it decay. reset() goes with a wm_reset().
+function inputDcTracker(sampleRate) {
+  const dt = f(1 / sampleRate)
+  const a = f(Math.exp(f(f(f(Math.log(f(0.998))) * f(150000000 / 4096)) * dt)))
+  const g = f(f(1 + a) / f(1 + f(0.998)))
+  let x1 = 0
+  let y1 = 0
+  const step = (x) => {
+    if (!(Math.abs(x) < 1e4)) x = 0
+    const y = f(f(x - x1) + f(a * y1))
+    x1 = x
+    y1 = Math.abs(y) < 1e-20 ? 0 : y
+    return f(f(y1 * g) * 5)
+  }
+  return {
+    see: (buf) => Float32Array.from(buf, (v) => step(f(v / 5))),
+    feed(xs) {
+      return Float32Array.from(xs, (v) => {
+        if (!(Math.abs(v) < 5e4)) {
+          // A bad sample goes on as it is: the blocker takes it as 0.
+          step(f(v / 5))
+          return v
+        }
+        const jack = f((x1 + (v / 5 / g - a * y1)) * 5)
+        step(f(jack / 5))
+        return jack
+      })
+    },
+    reset() {
+      x1 = 0
+      y1 = 0
+    },
+  }
+}
+
+// The tracker of one engine, made on its first use. The engine must not have
+// run before that.
+const dcOf = (engine) => (engine.dc ??= inputDcTracker(engine.transport.sampleRate))
+
+// A bench source whose signal leaves the input DC blocker as a steady
+// `volts`, so that the core gets a steady voltage. The blocker lets no steady
+// voltage through, so the jack gets a ramp (see inputDcUnblock). Each sample
+// is worked out against a float32 copy of the blocker's state, so that the
+// rounding of the ramp does not add up. restart() goes with a wm_reset(),
+// which clears the blocker.
+function steadySource(volts, sampleRate) {
+  const dt = f(1 / sampleRate)
+  const a = f(Math.exp(f(f(f(Math.log(f(0.998))) * f(150000000 / 4096)) * dt)))
+  const g = f(f(1 + a) / f(1 + f(0.998)))
+  let x1 = 0
+  let y1 = 0
+  return {
+    kind: 'steady',
+    params: {},
+    fire() {},
+    update() {},
+    restart() {
+      x1 = 0
+      y1 = 0
+    },
+    // A new level, which the core gets from the next sample on.
+    setLevel(v) {
+      volts = v
+    },
+    fill(out, n) {
+      const want = volts / 5 / g
+      for (let i = 0; i < n; i++) {
+        // The jack's value, and what the glue makes of it: f(volts / 5).
+        const jack = f((x1 + (want - a * y1)) * 5)
+        const x = f(jack / 5)
+        const y = f(f(x - x1) + f(a * y1))
+        x1 = x
+        y1 = Math.abs(y) < 1e-20 ? 0 : y
+        out[i] = jack
+      }
+    },
+  }
+}
+
+// The glue's output clamp at +/-5 V. The input DC blocker lifts the peaks of
+// a full-scale input a little past it.
+const clamp5 = (xs) => xs.map((v) => rackClamp(v, -5, 5))
+
+// A float32 copy of sc::InputDcBlocker (sc_dsp.h), for the tests that follow
+// a web module sample for sample. The firmware's input DC blocker, alpha
+// 0.998 at 36,621.09 Hz, with the same corner at `sampleRate`.
+function inputDcBlocker32(sampleRate) {
+  const dt = f(1 / sampleRate)
+  const alpha = f(Math.exp(f(f(f(Math.log(f(0.998))) * f(150000000 / 4096)) * dt)))
+  const gain = f(f(1 + alpha) / f(1 + f(0.998)))
+  let x1 = 0
+  let y1 = 0
+  return {
+    process(x) {
+      if (!(Math.abs(x) < 1e4)) x = 0
+      const out = f(f(x - x1) + f(alpha * y1))
+      x1 = x
+      y1 = Math.abs(out) < 1e-20 ? 0 : out
+      return f(y1 * gain)
+    },
+  }
+}
 const TWO_PI = f(6.28318530717958647692)
 
 // envPotDivisor (sc_math.h): the 33-point table and its log interpolation,
@@ -13251,18 +13393,22 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tremolo'))('mod2-tremolo beh
   it('passes the input with no change at depth 0', async () => {
     const engine = await tremolo({ depth: 0 })
     // The depth smoother starts at the core's default, so let it settle.
-    renderJacks(engine, 1)
+    const settle = renderJacks(engine, 1)
     const r = renderJacks(engine, 1)
     expect(span(r.ins[CV])).toBeGreaterThan(9.9)
-    expect(worstDiff(r.outs[0], r.ins[CV])).toBeLessThan(1e-3)
+    // The input after the input DC blocker.
+    const dry = afterInputDcBlocker(settle.ins[CV], r.ins[CV], SR)
+    expect(worstDiff(r.outs[0], clamp5(dry))).toBeLessThan(1e-3)
   })
 
   it('passes the input with no change at mix 0, at full depth', async () => {
     const engine = await tremolo({ depth: 1, mix: 0 })
-    renderJacks(engine, 1)
+    const settle = renderJacks(engine, 1)
     const r = renderJacks(engine, 1)
     expect(span(r.ins[CV])).toBeGreaterThan(9.9)
-    expect(worstDiff(r.outs[0], r.ins[CV])).toBeLessThan(1e-3)
+    // The input after the input DC blocker.
+    const dry = afterInputDcBlocker(settle.ins[CV], r.ins[CV], SR)
+    expect(worstDiff(r.outs[0], clamp5(dry))).toBeLessThan(1e-3)
   })
 
   it('chops the input to silence for half of each cycle with the square shape at full depth', async () => {
@@ -13367,6 +13513,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefold
   // floats. block() takes one block of the IN2 and CV jacks and the controls,
   // and returns the output and the LED after the block.
   function wavefolderRef() {
+    // The glue puts the input through the firmware's input DC blocker first.
+    const inDc = inputDcBlocker32(SR)
     const c = { foldGain: 1, offset: 0, wet: 1, mode: 0 }
     const s = { foldGain: 1, offset: 0, toneHz: 18000, wet: 1 }
     let [prevIn, osLp1, osLp2, toneLp, ledEnv, dcX1, dcY1] = [0, 0, 0, 0, 0, 0, 0]
@@ -13438,14 +13586,17 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefold
         c.offset = f(controls[SYMM] - 0.5)
         c.wet = controls[MIX]
         const out = new Float32Array(audio.length)
+        // The input as the core gets it, in volts.
+        const dry = new Float32Array(audio.length)
         for (let i = 0; i < audio.length; i++) {
-          const x = f(audio[i] / 5)
+          const x = inDc.process(f(audio[i] / 5))
+          dry[i] = f(x * 5)
           const y = bypass[i] > 1 ? x : process(x)
           // The core runs in bypass too; only its output is replaced.
           if (bypass[i] > 1) process(x)
           out[i] = f(scClamp(y, -1, 1) * 5)
         }
-        return { out, light: scClamp(ledEnv, 0, 1) }
+        return { out, dry, light: scClamp(ledEnv, 0, 1) }
       },
     }
   }
@@ -13465,15 +13616,17 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefold
       const blocks = Math.ceil((seconds * SR) / BLOCK)
       const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
       r.ref = new Float32Array(blocks * BLOCK)
+      r.dry = new Float32Array(blocks * BLOCK)
       r.lights = []
       r.refLights = []
       for (let b = 0; b < blocks; b++) {
         const out = engine.process()[0].buf
         const audio = engine.inputs[CV].buf
-        const { out: refOut, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
+        const { out: refOut, dry, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
         r.input.set(audio, b * BLOCK)
         r.out.set(out, b * BLOCK)
         r.ref.set(refOut, b * BLOCK)
+        r.dry.set(dry, b * BLOCK)
         r.lights.push(engine.lights()[0])
         r.refLights.push(light)
       }
@@ -13642,7 +13795,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefold
     run(1)
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-4)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-4)
   })
 
   it('passes the dry input while IN2 is above 1 V, and folds at 1 V', async () => {
@@ -13651,7 +13804,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefold
     run(0.1)
     const dry = run(0.3)
     expect(span(dry.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-5)
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-5)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     const wet = run(0.3)
     expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
@@ -13728,6 +13881,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
   // floats. block() takes one block of the IN2 and CV jacks and the controls,
   // and returns the output and the LED after the block.
   function distortionRef() {
+    // The glue puts the input through the firmware's input DC blocker first.
+    const inDc = inputDcBlocker32(SR)
     const c = { drive: 1, tone: 0.5, wet: 1, mode: SOFT }
     let [prevIn, tiltLp, gateEnv, comp, lastDrive, lastMode, dcX1, dcY1] = [0, 0, 0, 1, -1, 255, 0, 0]
     let button = 'unset'
@@ -13764,8 +13919,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
         c.tone = controls[TONE]
         c.wet = controls[MIX]
         const out = new Float32Array(audio.length)
+        // The input as the core gets it, in volts.
+        const dry = new Float32Array(audio.length)
         for (let i = 0; i < audio.length; i++) {
-          const x = f(audio[i] / 5)
+          const x = inDc.process(f(audio[i] / 5))
+          dry[i] = f(x * 5)
           // The core runs in bypass too; only its output is replaced.
           let y = process(x)
           if (bypass[i] > 1) y = x
@@ -13774,7 +13932,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
           const b = Math.abs(y)
           led = b < led ? f(led + f(f(f(b - led) * 30) * DT)) : b
         }
-        return { out, light: scClamp(led, 0, 1) }
+        return { out, dry, light: scClamp(led, 0, 1) }
       },
     }
   }
@@ -13794,15 +13952,17 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
       const blocks = Math.ceil((seconds * SR) / BLOCK)
       const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
       r.ref = new Float32Array(blocks * BLOCK)
+      r.dry = new Float32Array(blocks * BLOCK)
       r.lights = []
       r.refLights = []
       for (let b = 0; b < blocks; b++) {
         const out = engine.process()[0].buf
         const audio = engine.inputs[CV].buf
-        const { out: refOut, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
+        const { out: refOut, dry, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
         r.input.set(audio, b * BLOCK)
         r.out.set(out, b * BLOCK)
         r.ref.set(refOut, b * BLOCK)
+        r.dry.set(dry, b * BLOCK)
         r.lights.push(engine.lights()[0])
         r.refLights.push(light)
       }
@@ -14027,7 +14187,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
     const { run } = await distortion({ drive: 1, mix: 0, presses: FOLD })
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
   })
 
   it('gives half the input plus half the wet output at mix 0.5', async () => {
@@ -14035,7 +14195,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
     const full = (await distortion({ drive: 0.5, mix: 1, presses: TUBE })).run(0.5)
     expect(span(half.input)).toBeGreaterThan(9.9)
     expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
-    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
     expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
   })
 
@@ -14045,7 +14205,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distorti
     run(0.1)
     const dry = run(0.3)
     expect(span(dry.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-5)
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-5)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     const wet = run(0.3)
     expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
@@ -14103,6 +14263,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
   // the ends of the rate knob, where the exponent is 0 or 1, and in the
   // dither only at whole bit depths, where the exponent is a whole number.
   function crusherRef() {
+    // The glue puts the input through the firmware's input DC blocker first.
+    const inDc = inputDcBlocker32(SR)
     const c = { rateHz: f(36600), bits: 12, mode: TRUNC, wet: 1 }
     let [phase, held, clockAge, clockPeriod, led] = [1, 0, 10, 0, 0]
     const rng = { state: 0x9e3779b9 }
@@ -14148,19 +14310,22 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
         c.bits = f(12 - f(11 * controls[BITS]))
         c.wet = controls[MIX]
         const out = new Float32Array(audio.length)
+        // The input as the core gets it, in volts.
+        const dry = new Float32Array(audio.length)
         for (let i = 0; i < audio.length; i++) {
           const tick = clock(clockIn[i])
           if (tick) {
             clockPeriod = clockAge <= 2.5 ? clockAge : 0
             clockAge = 0
           } else if (clockAge < 10) clockAge = f(clockAge + DT)
-          const x = f(audio[i] / 5)
+          const x = inDc.process(f(audio[i] / 5))
+          dry[i] = f(x * 5)
           let y = process(x, clockAge < Math.max(f(0.3), f(clockPeriod * 4)), tick)
           if (bypass[i] > 1) y = x
           out[i] = f(scClamp(y, -1, 1) * 5)
           led = smoothLight(led, Math.abs(y), DT)
         }
-        return { out, light: scClamp(led, 0, 1) }
+        return { out, dry, light: scClamp(led, 0, 1) }
       },
     }
   }
@@ -14176,19 +14341,31 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
       engine.setControl(i, v)
       controls[i] = f(v)
     }
-    function run(seconds) {
+    // `feed`, if given, goes to the CV jack past the bench sources, with IN1
+    // and IN2 at 0 V.
+    function run(seconds, feed = null) {
       const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
       const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
       r.ref = new Float32Array(blocks * BLOCK)
+      r.dry = new Float32Array(blocks * BLOCK)
       r.lights = []
       r.refLights = []
       for (let b = 0; b < blocks; b++) {
-        const out = engine.process()[0].buf
+        let out
+        if (feed) {
+          for (const input of engine.inputs) input.buf.fill(0)
+          engine.inputs[CV].buf.set(feed.subarray(b * BLOCK, (b + 1) * BLOCK))
+          engine.wm.wm_process(BLOCK)
+          out = engine.outputs[0].buf
+        } else {
+          out = engine.process()[0].buf
+        }
         const audio = engine.inputs[CV].buf
-        const { out: refOut, light } = ref.block(engine.inputs[IN1].buf, engine.inputs[IN2].buf, audio, controls)
+        const { out: refOut, dry, light } = ref.block(engine.inputs[IN1].buf, engine.inputs[IN2].buf, audio, controls)
         r.input.set(audio, b * BLOCK)
         r.out.set(out, b * BLOCK)
         r.ref.set(refOut, b * BLOCK)
+        r.dry.set(dry, b * BLOCK)
         r.lights.push(engine.lights()[0])
         r.refLights.push(light)
       }
@@ -14269,9 +14446,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
     let [below, above] = [0, 0]
+    // The core clamps its input at full scale first.
+    const dry = clamp5(r.dry)
     r.out.forEach((y, i) => {
-      below = Math.max(below, r.input[i] - y)
-      above = Math.max(above, y - r.input[i])
+      below = Math.max(below, dry[i] - y)
+      above = Math.max(above, y - dry[i])
     })
     expect(below).toBeLessThan(stepVolts(12) + 1e-5)
     expect(below).toBeGreaterThan(stepVolts(12) / 2)
@@ -14296,6 +14475,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     }
   }
 
+  // A steady voltage as the core gets it. The input DC blocker lets no
+  // steady voltage through, so the jack gets the signal that leaves the
+  // blocker as `volts` for `seconds`: a ramp (see inputDcUnblock).
+  const steady = (volts, seconds) =>
+    inputDcUnblock(new Float32Array(Math.ceil((seconds * SR) / BLOCK) * BLOCK).fill(volts), SR)
+
   it('floors a steady 0.7 V to the 3-bit step below it in truncate and AND mask', async () => {
     // 3 bits gives a step of 1.25 V: 0.7 V falls to 0 V, -0.7 V to -1.25 V.
     for (const style of [TRUNC, MASK]) {
@@ -14303,9 +14488,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
         [0.7, 0],
         [-0.7, -1.25],
       ]) {
-        const { run } = await crusher({ bits: bitsKnob(3), presses: style, source: ['voltage', { volts }] })
-        const r = run(0.2)
-        expect(Math.abs(mean(r.input) - volts)).toBeLessThan(1e-6)
+        const { run } = await crusher({ bits: bitsKnob(3), presses: style, source: ['off'] })
+        const r = run(0.2, steady(volts, 0.2))
+        expect(Math.abs(mean(r.dry) - volts)).toBeLessThan(1e-4)
         expect(Math.max(...r.out.map((y) => Math.abs(y - want)))).toBeLessThan(1e-4)
       }
     }
@@ -14313,9 +14498,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
 
   it('dithers a steady 0.7 V at 3 bits: the mean stays at 0.7 V, on three grid levels', async () => {
     // TPDF dither of one step makes the rounding unbiased.
-    const { run } = await crusher({ bits: bitsKnob(3), presses: DITHER, source: ['voltage', { volts: 0.7 }] })
-    const r = run(2)
-    expect(Math.abs(mean(r.input) - 0.7)).toBeLessThan(1e-6)
+    const { run } = await crusher({ bits: bitsKnob(3), presses: DITHER, source: ['off'] })
+    const r = run(0.5, steady(0.7, 0.5))
+    expect(Math.abs(mean(r.dry) - 0.7)).toBeLessThan(1e-4)
     expect(Math.abs(mean(r.out) - 0.7)).toBeLessThan(0.02)
     const levels = [...new Set(r.out.map((y) => Math.round(y / 1.25)))].sort()
     expect(levels).toEqual([0, 1, 2])
@@ -14335,9 +14520,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     // and 5 V the rest of the time: a mean of 4.375 V.
     const want = { [TRUNC]: 5, [DITHER]: 4.375, [MASK]: 0 }
     for (const style of [TRUNC, DITHER, MASK]) {
-      const { run } = await crusher({ bits: 1, presses: style, source: ['voltage', { volts: 5 }] })
-      const r = run(2)
-      expect(Math.abs(mean(r.input) - 5)).toBeLessThan(1e-6)
+      // 5.001 V: the core clamps the input at 1 (5 V), so the small error
+      // of steady() cannot take it under full scale.
+      const { run } = await crusher({ bits: 1, presses: style, source: ['off'] })
+      const r = run(0.5, steady(5.001, 0.5))
+      expect(Math.abs(mean(r.dry) - 5.001)).toBeLessThan(1e-4)
       expect(Math.abs(mean(r.out) - want[style])).toBeLessThan(0.05)
     }
   })
@@ -14425,8 +14612,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     // The trigger starts at the next block, on its first sample.
     const r = run(0.25)
     expect(span(r.input)).toBeGreaterThan(9.5)
-    expect(r.input[0] - r.out[0]).toBeGreaterThanOrEqual(-1e-5)
-    expect(r.input[0] - r.out[0]).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(r.dry[0] - r.out[0]).toBeGreaterThanOrEqual(-1e-5)
+    expect(r.dry[0] - r.out[0]).toBeLessThan(stepVolts(12) + 1e-5)
     expect(changes(r.out)).toBe(0)
     expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-4)
   })
@@ -14435,7 +14622,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     const { run } = await crusher({ rate: 1, bits: 1, mix: 0 })
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
   })
 
   it('gives half the input plus half the crushed output at mix 0.5', async () => {
@@ -14443,7 +14630,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     const full = (await crusher({ rate: 1, bits: 0.7, mix: 1 })).run(0.5)
     expect(span(half.input)).toBeGreaterThan(9.9)
     expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
-    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
     expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
   })
 
@@ -14453,7 +14640,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     run(0.1)
     const dry = run(0.3)
     expect(span(dry.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-5)
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-5)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     const wet = run(0.3)
     expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
@@ -14466,7 +14653,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     expect(lit.lights.at(-1)).toBeGreaterThan(0.3)
     engine.setSource(CV, 'off')
     const dark = run(0.5)
-    expect(Math.max(...dark.out.map(Math.abs))).toBeLessThan(1e-6)
+    // The input DC blocker's tail dies in the first 0.1 s.
+    expect(Math.max(...dark.out.subarray(dark.out.length / 2).map(Math.abs))).toBeLessThan(1e-6)
     expect(dark.lights.at(-1)).toBeLessThan(1e-3)
     expect(worstDiff(dark.lights, dark.refLights)).toBeLessThan(1e-4)
   })
@@ -14480,8 +14668,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrush
     const r = run(0.3)
     expect(span(r.input)).toBeGreaterThan(9.9)
     // Wet at 12 bits: within one step of the input, and not equal to it.
-    expect(worstDiff(r.out, r.input)).toBeLessThan(stepVolts(12) + 1e-5)
-    expect(worstDiff(r.out, r.input)).toBeGreaterThan(0)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeGreaterThan(0)
   })
 })
 
@@ -14495,7 +14683,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
   const saw = (level = 5, pitch = 110) => ['audio', { wave: 0, pitch, level, mode: 0 }]
   // A steady 5 V input is 1 inside the core, so the output is 5 V times the
   // carrier: the tests read the carrier's frequency straight off the output.
-  const steady = ['voltage', { volts: 5 }]
+  // The core gets it through the input DC blocker (see steadySource).
+  const steady = ['steady']
 
   // sc::ringModCarrierHz: 0.5 * 10000 ** knob. freqKnob() inverts it.
   const carrierHz = (knob) => 0.5 * 10000 ** knob
@@ -14515,10 +14704,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
     sampleRate = SR,
   } = {}) {
     const { engine } = await load(desc, sampleRate)
+    const dry = dryMirror(sampleRate)
     function run(seconds) {
       const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
       const r = {
         input: new Float32Array(blocks * BLOCK),
+        dry: new Float32Array(blocks * BLOCK),
         sync: new Float32Array(blocks * BLOCK),
         out: new Float32Array(blocks * BLOCK),
         lights: [],
@@ -14526,6 +14717,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
       for (let b = 0; b < blocks; b++) {
         r.out.set(engine.process()[0].buf, b * BLOCK)
         r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
         r.sync.set(engine.inputs[IN1].buf, b * BLOCK)
         r.lights.push(engine.lights()[0])
       }
@@ -14535,7 +14727,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
     engine.setControl(SHAPE, shape)
     engine.setControl(MIX, mix)
     engine.setSetting(BLEND, blend)
-    engine.setSource(CV, ...source)
+    const steadyIn = source === steady ? steadySource(5, sampleRate) : null
+    if (steadyIn) engine.sources.set(CV, steadyIn)
+    else engine.setSource(CV, ...source)
     // Each press cycles the mode: Fixed, Track, S&H. The button's trigger
     // must see the button up for one block before the first press.
     run(BLOCK / sampleRate)
@@ -14547,7 +14741,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
     }
     // The core glides the carrier to a new frequency in a few ms.
     run(0.1)
-    return { engine, run }
+    return { engine, run, steadyIn, dry }
   }
 
   // The amplitude of one frequency, in volts.
@@ -14589,7 +14783,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
     it(`runs the carrier at 0.5 * 10000 ** ${knob} Hz in Fixed mode`, async () => {
       const { run } = await ringmod({ freq: knob, source: steady })
       const r = run(1)
-      expect(Math.abs(mean(r.input) - 5)).toBeLessThan(1e-6)
+      expect(Math.abs(mean(r.dry) - 5)).toBeLessThan(1e-5)
       expect(Math.abs(risingZeroCrossings(r.out) - carrierHz(knob))).toBeLessThanOrEqual(1)
       // A sine carrier at full level: 5 V peak, 5 / sqrt(2) V RMS.
       expect(Math.abs(peak(r.out) - 5)).toBeLessThan(0.01)
@@ -14603,7 +14797,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
         const { run } = await ringmod({ shape, source: sine(level) })
         const r = run(0.5)
         expect(peak(r.input)).toBeGreaterThan(level * 0.99)
-        expect(peak(r.out)).toBeLessThanOrEqual(peak(r.input) * 1.0001)
+        // Against the input as the core gets it, after the input DC blocker.
+        expect(peak(r.out)).toBeLessThanOrEqual(peak(r.dry) * 1.0001)
         expect(peak(r.out)).toBeGreaterThan(level * 0.9)
       }
       // A sine carrier gives 1 / sqrt(2) of the input's RMS.
@@ -14673,7 +14868,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
     const { run } = await ringmod({ shape: 1, mix: 0 })
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
   })
 
   it('gives half the input plus half the ring-modulated output at mix 0.5', async () => {
@@ -14681,7 +14877,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
     const full = (await ringmod({ shape: 0.7, mix: 1 })).run(0.5)
     expect(span(half.input)).toBeGreaterThan(9.9)
     expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
-    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
     expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
   })
 
@@ -14839,8 +15035,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod beh
   })
 
   it('goes back to Fixed mode on reset, and keeps the AM blend', async () => {
-    const { engine, run } = await ringmod({ freq: 0.6, blend: 3, presses: SH, source: steady })
+    const { engine, run, steadyIn } = await ringmod({ freq: 0.6, blend: 3, presses: SH, source: steady })
     engine.wm.wm_reset()
+    steadyIn.restart()
     run(0.1)
     // 75% blend on a steady 1: 0.625 * carrier + 0.375, times 5 V.
     const r = run(1)
@@ -14908,10 +15105,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     sampleRate = SR,
   } = {}) {
     const { engine } = await load(desc, sampleRate)
+    const dry = dryMirror(sampleRate)
     function run(seconds) {
       const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
       const r = {
         input: new Float32Array(blocks * BLOCK),
+        dry: new Float32Array(blocks * BLOCK),
         gate: new Float32Array(blocks * BLOCK),
         out: new Float32Array(blocks * BLOCK),
         lights: [],
@@ -14919,6 +15118,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
       for (let b = 0; b < blocks; b++) {
         r.out.set(engine.process()[0].buf, b * BLOCK)
         r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
         r.gate.set(engine.inputs[IN2].buf, b * BLOCK)
         r.lights.push(engine.lights()[0])
       }
@@ -14928,7 +15128,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     engine.setControl(SHAPE, shape)
     engine.setControl(MIX, mix)
     engine.setSetting(MODE_SETTING, mode)
-    engine.setSource(CV, ...source)
+    if (source[0] === 'steady') engine.sources.set(CV, steadySource(source[1], sampleRate))
+    else engine.setSource(CV, ...source)
     // The button's trigger must see the button up for one block before the
     // first press.
     run(BLOCK / sampleRate)
@@ -14944,12 +15145,14 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     return { engine, run }
   }
 
-  // The gain at one frequency: output over input, from a 1 s run.
+  // The gain at one frequency: output over input, from a 1 s run. The input
+  // goes through the input DC blocker before the filter, so the gain is
+  // taken against the input as the filter gets it (-0.61 dB at 30 Hz).
   async function gainAt(opts, f) {
     const { run } = await filter({ ...opts, source: sine(f, opts.level ?? 0.25), sampleRate: opts.sampleRate ?? SR })
     const r = run(1)
     const sr = opts.sampleRate ?? SR
-    const input = Math.sqrt(powerAt(r.input, f, sr))
+    const input = Math.sqrt(powerAt(r.input, f, sr)) * inputDcGain(f, sr)
     expect(input, `input at ${f} Hz`).toBeGreaterThan(0.1 * (opts.level ?? 0.25))
     return Math.sqrt(powerAt(r.out, f, sr)) / input
   }
@@ -15059,11 +15262,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     }
   })
 
+  // The input DC blocker lets no steady voltage through, so the filter gets
+  // a steady 2 V from a ramp on the jack (see steadySource).
   it('blocks a steady 2 V input in High-pass and passes it in Low-pass', async () => {
-    const steady = ['voltage', { volts: 2 }]
+    const steady = ['steady', 2]
     const hp = (await filter({ mode: HP, freq: 0.3, source: steady })).run(0.5)
     const lp = (await filter({ mode: LP, freq: 0.3, source: steady })).run(0.5)
-    expect(mean(hp.input)).toBeCloseTo(2, 5)
+    expect(mean(hp.dry)).toBeCloseTo(2, 4)
     expect(Math.abs(mean(hp.out))).toBeLessThan(1e-3)
     // The soft saturation bends 0.4 to 0.382: 1.91 V.
     expect(Math.abs(mean(lp.out) - 1.91)).toBeLessThan(0.01)
@@ -15073,7 +15278,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     const { run } = await filter({ mode: LP, freq: 0.2, mix: 0, source: sine(2000, 5) })
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
   })
 
   it('gives half the input plus half the filtered output at mix 0.5', async () => {
@@ -15082,7 +15288,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     const full = (await filter({ ...opts, mix: 1 })).run(0.5)
     expect(span(half.input)).toBeGreaterThan(3.9)
     expect(worstDiff(full.out, full.input)).toBeGreaterThan(0.5)
-    const blend = half.input.map((x, i) => (x + full.out[i]) / 2)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
     expect(worstDiff(half.out, blend)).toBeLessThan(1e-3)
   })
 
@@ -15091,8 +15297,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     engine.setSource(IN2, 'voltage', { volts: 1.1 })
     const dry = run(0.2)
     expect(span(dry.input)).toBeGreaterThan(9.9)
-    // Volts to the core's units and back rounds by a few float steps.
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    // The input after the input DC blocker. Volts to the core's units and
+    // back rounds by a few float steps.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     run(0.2)
     // A 2 kHz sine through a 76 Hz low-pass: about -57 dB.
@@ -15109,7 +15316,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     for (let i = 0; i < r.out.length; i++) {
       if (r.gate[i] > 1) {
         high++
-        expect(Math.abs(r.out[i] - r.input[i])).toBeLessThan(1e-6)
+        expect(Math.abs(r.out[i] - rackClamp(r.dry[i], -5, 5))).toBeLessThan(1e-6)
       } else if (i > 0 && r.gate[i - 1] <= 1) {
         // Skip the first sample after a fall: the filter carries on from
         // its own state, which the bypass did not touch.
@@ -15172,8 +15379,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behav
     expect(engine.settings()).toEqual([TILT])
     run(0.2)
     const r = run(1)
-    // Tilt EQ at noon is flat; the high-pass cut 100 Hz by 30 dB.
-    const g = Math.sqrt(powerAt(r.out, 100, SR) / powerAt(r.input, 100, SR))
+    // Tilt EQ at noon is flat; the high-pass cut 100 Hz by 30 dB. The input
+    // DC blocker takes 0.05 dB at 100 Hz.
+    const g = Math.sqrt(powerAt(r.out, 100, SR) / powerAt(r.input, 100, SR)) / inputDcGain(100, SR)
     expect(Math.abs(db(g))).toBeLessThan(0.05)
   })
 
@@ -15209,7 +15417,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
   const MODE_SETTING = 0
   const [COMP, LIMIT, DUCK] = [0, 1, 2]
   const sine = (pitch, level) => ['audio', { wave: 2, pitch, level, mode: 0 }]
-  const steady = (volts) => ['voltage', { volts }]
+  // A steady input as the core gets it, through the input DC blocker (see
+  // steadySource).
+  const steady = (volts) => ['steady', volts]
 
   // The curves and mappings, as the core's comments state them.
   const releaseSec = (knob) => 0.03 * (1000 / 30) ** knob
@@ -15257,10 +15467,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     sampleRate = SR,
   } = {}) {
     const { engine } = await load(desc, sampleRate)
+    const dry = dryMirror(sampleRate)
     function run(seconds) {
       const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
       const r = {
         input: new Float32Array(blocks * BLOCK),
+        dry: new Float32Array(blocks * BLOCK),
         duck: new Float32Array(blocks * BLOCK),
         gate: new Float32Array(blocks * BLOCK),
         out: new Float32Array(blocks * BLOCK),
@@ -15269,6 +15481,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
       for (let b = 0; b < blocks; b++) {
         r.out.set(engine.process()[0].buf, b * BLOCK)
         r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
         r.duck.set(engine.inputs[IN1].buf, b * BLOCK)
         r.gate.set(engine.inputs[IN2].buf, b * BLOCK)
         r.lights.push(engine.lights()[0])
@@ -15279,7 +15492,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     engine.setControl(RELEASE, release)
     engine.setControl(MIX, mix)
     engine.setSetting(MODE_SETTING, mode)
-    engine.setSource(CV, ...source)
+    const steadyIn = source[0] === 'steady' ? steadySource(source[1], sampleRate) : null
+    if (steadyIn) engine.sources.set(CV, steadyIn)
+    else engine.setSource(CV, ...source)
     // The triggers must see the button up and IN1 low for one block before
     // the first press or edge.
     run(BLOCK / sampleRate)
@@ -15292,12 +15507,20 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     // The core smooths the knobs at 25 Hz, and the detector settles on a
     // steady input within its attack: wait for both.
     run(1)
-    return { engine, run }
+    // After a wm_reset(), restart() puts the bench in step with the cleared
+    // input DC blocker.
+    const restart = () => {
+      dry.reset()
+      steadyIn?.restart()
+    }
+    // A new steady level on the CV jack, as the core gets it.
+    const level = (v) => steadyIn.setLevel(v)
+    return { engine, run, restart, level }
   }
 
-  // The gain of each output sample against its input sample, read back
-  // through the soft-sat.
-  const gains = (r) => r.out.map((y, i) => unSat(y / 5) / (r.input[i] / 5))
+  // The gain of each output sample against its input sample as the core
+  // gets it, after the input DC blocker, read back through the soft-sat.
+  const gains = (r) => r.out.map((y, i) => unSat(y / 5) / (r.dry[i] / 5))
   const lastOf = (xs) => xs[xs.length - 1]
 
   it('starts with the audio source on the CV jack, IN1 off, in Compressor mode', async () => {
@@ -15318,7 +15541,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
             const volts = 5 * 10 ** (level / 20)
             const { run } = await dyn({ mode, amount, source: steady(volts), sampleRate })
             const r = run(0.1)
-            expect(lastOf(r.input)).toBeCloseTo(volts, 5)
+            expect(lastOf(r.dry)).toBeCloseTo(volts, 4)
             const want = staticOut(volts, curve(amount))
             expect(Math.abs(db(lastOf(r.out) / want)), `amount ${amount} level ${level}`).toBeLessThan(0.02)
           }
@@ -15381,10 +15604,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
         [LIMIT, lookahead],
         [DUCK, 0],
       ]) {
-        const { engine, run } = await dyn({ mode, source: steady(0), sampleRate })
-        engine.setSource(CV, ...steady(2))
+        const { run, level } = await dyn({ mode, source: steady(0), sampleRate })
+        level(2)
         const r = run(0.01)
-        expect(r.input[0]).toBe(2)
+        expect(r.dry[0]).toBeCloseTo(2, 5)
         expect(
           r.out.findIndex((v) => v !== 0),
           `mode ${mode}`,
@@ -15411,11 +15634,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     for (const sampleRate of [SR, 44100]) {
       for (const knob of [0, 1]) {
         const rel = releaseSec(knob)
-        const { engine, run } = await dyn({ amount: 1, release: knob, source: steady(0.25), sampleRate })
-        engine.setSource(CV, ...steady(2.5))
+        const { run, level } = await dyn({ amount: 1, release: knob, source: steady(0.25), sampleRate })
+        level(2.5)
         const attack = t63(gains(run(rel * 0.5)), sampleRate)
         run(rel * 0.5)
-        engine.setSource(CV, ...steady(0.25))
+        level(0.25)
         const release = t63(gains(run(rel * 8)), sampleRate)
         expect(attack / (0.03 * rel), `attack, knob ${knob} at ${sampleRate} Hz`).toBeGreaterThan(1)
         expect(attack / (0.03 * rel), `attack, knob ${knob} at ${sampleRate} Hz`).toBeLessThan(3)
@@ -15459,7 +15682,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
         for (const knob of [0, 0.5, 1]) {
           const rel = releaseSec(knob)
           const { r, g, before } = await duckOnce({ amount, release: knob, sampleRate, seconds: rel * 3 + 0.05 })
-          expect(r.input[0]).toBe(0.5)
+          expect(r.dry[0]).toBeCloseTo(0.5, 5)
           expect(Math.abs(before - 1)).toBeLessThan(1e-4)
           let low = 0
           for (let i = 0; i < g.length; i++) if (g[i] < g[low]) low = i
@@ -15486,7 +15709,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
 
   it('ducks once on a trigger held high, and recovers while it stays high', async () => {
     const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: 0, source: steady(0.5) })
-    engine.setSource(IN1, ...steady(5))
+    engine.setSource(IN1, 'voltage', { volts: 5 })
     const r = run(0.3)
     const g = gains(r)
     expect(r.duck.every((v) => v === 5)).toBe(true)
@@ -15576,26 +15799,28 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     const wet = (await dyn({ ...opts, mix: 0 })).run(0.5)
     const half = (await dyn({ ...opts, mix: 0.5 })).run(0.5)
     expect(span(dry.input)).toBeGreaterThan(3.9)
+    // The dry signal is the input after the input DC blocker.
     expect(
       worstDiff(
         dry.out,
-        dry.input.map((x) => 5 * softSat(x / 5)),
+        dry.dry.map((x) => 5 * softSat(x / 5)),
       ),
     ).toBeLessThan(1e-5)
     // Full amount gains a -8 dB sine by about +4 dB: wet and dry differ.
     expect(worstDiff(wet.out, dry.out)).toBeGreaterThan(0.5)
-    const blend = half.input.map((x, i) => 5 * softSat((x / 5 + unSat(wet.out[i] / 5)) / 2))
+    const blend = half.dry.map((x, i) => 5 * softSat((x / 5 + unSat(wet.out[i] / 5)) / 2))
     expect(worstDiff(half.out, blend)).toBeLessThan(1e-3)
   })
 
   it('passes the dry input while IN2 is above 1 V, and processes it at 1 V', async () => {
     const { engine, run } = await dyn({ amount: 1, source: sine(440, 2) })
-    engine.setSource(IN2, ...steady(1.1))
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
     const dry = run(0.2)
     expect(span(dry.input)).toBeGreaterThan(3.9)
-    // Volts to the core's units and back rounds by a few float steps.
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
-    engine.setSource(IN2, ...steady(1))
+    // The input after the input DC blocker. Volts to the core's units and
+    // back rounds by a few float steps.
+    expect(worstDiff(dry.out, dry.dry)).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
     const wet = run(0.2)
     expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(0.5)
   })
@@ -15610,8 +15835,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     for (let i = 0; i < r.out.length; i++) {
       if (r.gate[i] > 1) {
         high++
-        expect(Math.abs(r.out[i] - r.input[i])).toBeLessThan(1e-6)
-      } else if (Math.abs(r.out[i] - r.input[i]) > 0.1) wet++
+        expect(Math.abs(r.out[i] - r.dry[i])).toBeLessThan(1e-6)
+      } else if (Math.abs(r.out[i] - r.dry[i]) > 0.1) wet++
     }
     expect(high / r.out.length).toBeCloseTo(0.5, 2)
     expect(wet / r.out.length).toBeGreaterThan(0.25)
@@ -15632,7 +15857,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     // One press: the limiter's lookahead delays a step by 47 samples. Two
     // presses: a trigger on IN1 ducks the audio.
     const lim = await dyn({ presses: 1, source: steady(0) })
-    lim.engine.setSource(CV, ...steady(2))
+    lim.level(2)
     expect(lim.run(0.01).out.findIndex((v) => v !== 0)).toBe(47)
     const duck = await dyn({ presses: 2, amount: 1, source: steady(0.5) })
     expect(duck.engine.settings()).toEqual([DUCK])
@@ -15660,8 +15885,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
   })
 
   it('goes back to Compressor mode on reset', async () => {
-    const { engine, run } = await dyn({ mode: LIMIT, amount: 1, source: steady(1) })
+    const { engine, run, restart } = await dyn({ mode: LIMIT, amount: 1, source: steady(1) })
     engine.wm.wm_reset()
+    restart()
     expect(engine.settings()).toEqual([COMP])
     run(0.5)
     const r = run(0.1)
@@ -15675,13 +15901,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
       [LIMIT, limitCurve],
     ]) {
       const volts = 5 * 10 ** (-3 / 20)
-      const { engine, run } = await dyn({ mode, amount: 1, source: steady(volts) })
+      const { run, level } = await dyn({ mode, amount: 1, source: steady(volts) })
       const loud = run(0.2)
       const { th, ratio } = curve(1)
       const want = Math.min(-grDb(-3 - th, ratio) / 24, 1)
       expect(want).toBeGreaterThan(0.3)
       expect(Math.abs(lastOf(loud.lights) - want), `mode ${mode}`).toBeLessThan(0.005)
-      engine.setSource(CV, 'off')
+      level(0)
       const quiet = run(3)
       expect(Math.abs(lastOf(quiet.lights)), `mode ${mode}`).toBe(0)
     }
@@ -15700,7 +15926,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     // Amount 1 and release 1 go back to the defaults, 0.3 and 0.4. A NaN
     // clamped to 0 would give amount 0 and a 30 ms release instead.
     const volts = 5 * 10 ** (-10 / 20)
-    const { engine, run } = await dyn({ amount: 1, release: 1, source: steady(volts) })
+    const { engine, run, level } = await dyn({ amount: 1, release: 1, source: steady(volts) })
     engine.wm.wm_set_control(AMOUNT, NaN)
     engine.wm.wm_set_control(RELEASE, NaN)
     run(1)
@@ -15708,7 +15934,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics b
     expect(Math.abs(db(lastOf(r.out) / staticOut(volts, compCurve(0.3))))).toBeLessThan(0.02)
     // The release, through the ducker's one-pole recovery.
     engine.setSetting(MODE_SETTING, DUCK)
-    engine.setSource(CV, ...steady(0.5))
+    level(0.5)
     engine.setSource(IN1, 'trigger')
     run(0.2)
     engine.fire(IN1)
@@ -15738,6 +15964,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
 
   async function chorus({ rate = 0.35, depth = 0.5, mix = 0.5, mode = CHORUS_I, sampleRate = SR } = {}) {
     const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    engine.dry = dryMirror(sampleRate)
     engine.setControl(RATE, rate)
     engine.setControl(DEPTH, depth)
     engine.setControl(MIX, mix)
@@ -15750,9 +15978,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
   function run(engine, seconds) {
     const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
     const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
     for (let b = 0; b < blocks; b++) {
       r.out.set(engine.process()[0].buf, b * BLOCK)
       r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(engine.dry.block(engine.inputs[CV].buf), b * BLOCK)
       r.lights.push(engine.lights()[0])
     }
     return r
@@ -15767,6 +15997,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
       engine.inputs[CV].buf.fill(0)
       engine.inputs[CV].buf.set(xs.subarray(i, i + n))
       engine.inputs[IN2].buf.fill(0)
+      engine.dry.block(engine.inputs[CV].buf.subarray(0, n))
       engine.wm.wm_process(n)
       out.set(engine.outputs[0].buf.subarray(0, n), i)
     }
@@ -15944,7 +16175,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
       engine.setSource(CV, ...sine(440))
       const r = run(engine, 0.3)
       expect(span(r.input)).toBeGreaterThan(9.9)
-      expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+      // The dry signal is the input after the input DC blocker.
+      expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
     }
   })
 
@@ -15958,7 +16190,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
     const f = run(full, 0.5)
     expect(span(h.input)).toBeGreaterThan(3.9)
     expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
-    const blend = h.input.map((x, i) => (x + f.out[i]) / 2)
+    const blend = clamp5(h.dry.map((x, i) => (x + f.out[i]) / 2))
     expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
   })
 
@@ -15973,7 +16205,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
       run(engine, 0.2)
       const r = run(engine, 1)
       expect(span(r.input)).toBeGreaterThan(3.9)
-      const g = 10 * Math.log10(powerAt(r.out, f, SR) / powerAt(r.input, f, SR))
+      // Against the input as the core gets it, after the input DC blocker.
+      const g = 10 * Math.log10(powerAt(r.out, f, SR) / powerAt(r.input, f, SR)) - 20 * Math.log10(inputDcGain(f, SR))
       expect(Math.abs(g - hpDb(f)), `${f} Hz`).toBeLessThan(0.3)
     }
   })
@@ -16010,7 +16243,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behav
     engine.setSource(IN2, 'voltage', { volts: 1.1 })
     const dry = run(engine, 0.2)
     expect(span(dry.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     const wet = run(engine, 0.2)
     expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
@@ -16115,6 +16349,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
   // depth is the Depth setting's step: 0 to 10, each 10 %.
   async function flanger({ rate = 0.4, feedback = 0.5, mix = 1, shape = TRI, depth = 10, sampleRate = SR } = {}) {
     const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    engine.dry = dryMirror(sampleRate)
     engine.setControl(RATE, rate)
     engine.setControl(FEEDBACK, feedback)
     engine.setControl(MIX, mix)
@@ -16139,9 +16375,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
   function run(engine, seconds) {
     const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
     const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
     for (let b = 0; b < blocks; b++) {
       r.out.set(engine.process()[0].buf, b * BLOCK)
       r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(engine.dry.block(engine.inputs[CV].buf), b * BLOCK)
       r.lights.push(engine.lights()[0])
     }
     return r
@@ -16160,6 +16398,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
       engine.inputs[IN1].buf.fill(0)
       if (in1) engine.inputs[IN1].buf.set(in1.subarray(i, i + n))
       engine.inputs[IN2].buf.fill(0)
+      engine.dry.block(engine.inputs[CV].buf.subarray(0, n))
       engine.wm.wm_process(n)
       out.set(engine.outputs[0].buf.subarray(0, n), i)
       lights.push(engine.lights()[0])
@@ -16169,11 +16408,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
   }
 
   // A click of `volts` every `period` samples, from sample 0.
+  // The core gets the clicks themselves: the input DC blocker would add a
+  // small negative tail to each, which the feedback loop sums.
   function clicks(sampleRate, seconds, periodMs, volts = 2) {
     const xs = new Float32Array(Math.round(seconds * sampleRate))
     const period = Math.round((periodMs * sampleRate) / 1000)
     for (let i = 0; i < xs.length; i += period) xs[i] = volts
-    return { xs, period }
+    return { xs: inputDcUnblock(xs, sampleRate), period }
   }
 
   // The taps that one click made: the centroid of each run of samples above
@@ -16400,12 +16641,17 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
     // 1 / (2 pi fc): 5.3 ms up and 79.6 ms down.
     const engine = await flanger({ shape: ENV })
     play(engine, new Float32Array(BLOCK))
-    const up = play(engine, new Float32Array(SR / 2).fill(1))
+    // The steps as the core gets them, past the input DC blocker.
+    const steps = inputDcUnblock(
+      Float32Array.from({ length: SR }, (_, i) => (i < SR / 2 ? 1 : 0)),
+      SR,
+    )
+    const up = play(engine, steps.subarray(0, SR / 2))
     const tUp = (4 * BLOCK) / SR
     const tauUp = -tUp / Math.log(1 - up.lights[3] / 0.4)
     expect(Math.abs(tauUp / (1 / (2 * Math.PI * 30)) - 1)).toBeLessThan(0.02)
     expect(Math.abs(up.lights.at(-1) - 0.4)).toBeLessThan(1e-4)
-    const down = play(engine, new Float32Array(SR / 2))
+    const down = play(engine, steps.subarray(SR / 2))
     const tDown = (40 * BLOCK) / SR
     const tauDown = -tDown / Math.log(down.lights[39] / 0.4)
     expect(Math.abs(tauDown / (1 / (2 * Math.PI * 2)) - 1)).toBeLessThan(0.02)
@@ -16417,9 +16663,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
       const engine = await flanger({ shape: ENV, depth: 10 })
       // A steady level, then a click on top of it. The click is short, so it
       // moves the follower only a little: the tap gets up to 0.7 % shorter.
-      const xs = new Float32Array(SR / 2).fill(volts)
-      xs[SR / 4] += 1
-      const out = play(engine, xs)
+      // The level as the core gets it, past the input DC blocker.
+      const level = new Float32Array(SR / 2).fill(volts)
+      level[SR / 4] += 1
+      const out = play(engine, inputDcUnblock(level, SR))
       const base = out[SR / 4 - 1]
       const pos = (2 * volts) / 5
       const t = tapsAfter(
@@ -16504,7 +16751,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
   it('puts the Envelope LED at exactly 0 after 10 s of silence', async () => {
     // The follower state must reach 0, not stop on a subnormal number.
     const engine = await flanger({ shape: ENV })
-    play(engine, new Float32Array(SR / 2).fill(5))
+    // A steady 5 V as the core gets it, past the input DC blocker.
+    play(engine, inputDcUnblock(new Float32Array(SR / 2).fill(5), SR))
     expect(engine.lights()[0]).toBeGreaterThan(0.99)
     engine.setSource(CV, 'off')
     engine.process()
@@ -16518,7 +16766,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
       engine.setSource(CV, ...sine(440))
       const r = run(engine, 0.3)
       expect(span(r.input)).toBeGreaterThan(9.9)
-      expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+      // The dry signal is the input after the input DC blocker.
+      expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
     }
   })
 
@@ -16532,7 +16781,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
     const f = run(full, 0.5)
     expect(span(h.input)).toBeGreaterThan(3.9)
     expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
-    const blend = h.input.map((x, i) => (x + f.out[i]) / 2)
+    const blend = clamp5(h.dry.map((x, i) => (x + f.out[i]) / 2))
     expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
   })
 
@@ -16542,7 +16791,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger beh
     engine.setSource(IN2, 'voltage', { volts: 1.1 })
     const dry = run(engine, 0.2)
     expect(span(dry.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     const wet = run(engine, 0.2)
     expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
@@ -16668,6 +16918,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
   // depth is the Depth setting's step: 0 to 10, each 10 %.
   async function phaser({ rate = 0.4, feedback = 0, mix = 0.5, stages = S4, depth = 8, sampleRate = SR } = {}) {
     const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    engine.dry = dryMirror(sampleRate)
     engine.setControl(RATE, rate)
     engine.setControl(FEEDBACK, feedback)
     engine.setControl(MIX, mix)
@@ -16692,9 +16944,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
   function run(engine, seconds) {
     const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
     const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
     for (let b = 0; b < blocks; b++) {
       r.out.set(engine.process()[0].buf, b * BLOCK)
       r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(engine.dry.block(engine.inputs[CV].buf), b * BLOCK)
       r.lights.push(engine.lights()[0])
     }
     return r
@@ -16713,6 +16967,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
       engine.inputs[IN1].buf.fill(0)
       if (in1) engine.inputs[IN1].buf.set(in1.subarray(i, i + n))
       engine.inputs[IN2].buf.fill(0)
+      engine.dry.block(engine.inputs[CV].buf.subarray(0, n))
       engine.wm.wm_process(n)
       out.set(engine.outputs[0].buf.subarray(0, n), i)
       lights.push(engine.lights()[0])
@@ -16736,7 +16991,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
     const out = play(engine, xs)
     const skip = Math.round(0.2 * fs)
     expect(span(xs.subarray(skip))).toBeGreaterThan(1.99 * volts)
-    return 10 * Math.log10(powerAt(out.subarray(skip), freq, fs) / powerAt(xs.subarray(skip), freq, fs))
+    // Against the input as the core gets it, after the input DC blocker.
+    const db = 10 * Math.log10(powerAt(out.subarray(skip), freq, fs) / powerAt(xs.subarray(skip), freq, fs))
+    return db - 20 * Math.log10(inputDcGain(freq, fs))
   }
 
   it('starts with the audio source on the CV jack, at 4 stages and 80 % depth', async () => {
@@ -16982,7 +17239,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
       engine.setSource(CV, ...sine(440))
       const r = run(engine, 0.3)
       expect(span(r.input)).toBeGreaterThan(9.9)
-      expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+      // The dry signal is the input after the input DC blocker.
+      expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
     }
   })
 
@@ -16996,7 +17254,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
     const f = run(full, 0.5)
     expect(span(h.input)).toBeGreaterThan(3.9)
     expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
-    const blend = h.input.map((x, i) => (x + f.out[i]) / 2)
+    const blend = clamp5(h.dry.map((x, i) => (x + f.out[i]) / 2))
     expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
   })
 
@@ -17006,7 +17264,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
     engine.setSource(IN2, 'voltage', { volts: 1.1 })
     const dry = run(engine, 0.2)
     expect(span(dry.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(dry.out, dry.input)).toBeLessThan(1e-6)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     const wet = run(engine, 0.2)
     expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
@@ -17635,12 +17894,16 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freq-shifter'))('mod2-freq-s
     sampleRate = SR,
   } = {}) {
     const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    const dry = dryMirror(sampleRate)
     function run(seconds) {
       const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
       const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      r.dry = new Float32Array(blocks * BLOCK)
       for (let b = 0; b < blocks; b++) {
         r.out.set(engine.process()[0].buf, b * BLOCK)
         r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
         r.lights.push(engine.lights()[0])
       }
       return r
@@ -17879,7 +18142,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freq-shifter'))('mod2-freq-s
     const { run } = await shifter({ shift: 0.9, feedback: 0.7, mix: 0, source: saw(200, 5) })
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
   })
 
   it('passes the dry input while IN2 is above 1 V, and not at 1 V', async () => {
@@ -17887,7 +18151,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freq-shifter'))('mod2-freq-s
     engine.setSource(IN2, 'voltage', { volts: 1.1 })
     let r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(9.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     r = run(0.5)
     expect(worstDiff(r.out, r.input)).toBeGreaterThan(1)
@@ -19308,7 +19573,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-glitch-delay'))('mod2-glitch
     for (let i = 0; i < xs.length; i += BLOCK) {
       const n = Math.min(BLOCK, xs.length - i)
       engine.inputs[CV].buf.fill(0)
-      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[CV].buf.set(dcOf(engine).feed(xs.subarray(i, i + n)))
       fillJack(IN1, in1, i, n)
       fillJack(IN2, in2, i, n)
       engine.wm.wm_process(n)
@@ -19324,9 +19589,11 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-glitch-delay'))('mod2-glitch
   function run(engine, seconds) {
     const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
     const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
     for (let b = 0; b < blocks; b++) {
       r.out.set(engine.process()[0].buf, b * BLOCK)
       r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(dcOf(engine).see(engine.inputs[CV].buf), b * BLOCK)
       r.lights.push(engine.lights()[0])
     }
     return r
@@ -19580,6 +19847,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-glitch-delay'))('mod2-glitch
     const engine = await glitch({ chaos: 1, feedback: 5 })
     const a = play(engine, xs)
     engine.wm.wm_reset()
+    dcOf(engine).reset()
     engine.setSetting(DET_SETTING, 0)
     engine.setSetting(FEEDBACK_SETTING, 5)
     const b = play(engine, xs)
@@ -19693,7 +19961,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-glitch-delay'))('mod2-glitch
     engine.setSource(CV, ...saw(4))
     const r = run(engine, 2)
     expect(span(r.input)).toBeGreaterThan(7.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
     const half = await glitch({ time: 0, mix: 0.5 })
     const xs = new Float32Array(Math.round(0.03 * SR))
     xs[0] = 0.5
@@ -19802,7 +20071,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-granular'))('mod2-granular b
         [IN1, trig],
       ]) {
         engine.inputs[jack].buf.fill(0)
-        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+        if (xs)
+          engine.inputs[jack].buf.set(jack === CV ? dcOf(engine).feed(xs.subarray(i, i + n)) : xs.subarray(i, i + n))
       }
       engine.wm.wm_process(n)
       out.set(engine.outputs[0].buf.subarray(0, n), i)
@@ -20221,7 +20491,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-granular'))('mod2-granular b
   it('starts a grain at each clock edge on IN1, at 120 BPM', async () => {
     const engine = await granular({ size: 1 })
     const life = lifeOf(1, SR)
-    engine.setSource(CV, 'voltage', { volts: 0.25 })
+    // A steady 0.25 V as the core gets it, past the input DC blocker.
+    engine.sources.set(CV, steadySource(0.25, SR))
     engine.setSource(IN1, 'clock')
     const blocks = Math.ceil(seconds(6) / BLOCK)
     const out = new Float32Array(blocks * BLOCK)
@@ -20337,11 +20608,13 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-stutter'))('mod2-stutter beh
       const n = Math.min(BLOCK, len - i)
       for (let k = 0; k < n; k++) {
         const t = start + i + k
-        engine.inputs[CV].buf[k] = cv ? cv(t) : 0
+        input[i + k] = cv ? cv(t) : 0
         engine.inputs[IN1].buf[k] = in1 ? in1(t) : 0
         engine.inputs[IN2].buf[k] = in2 ? in2(t) : 0
       }
-      input.set(engine.inputs[CV].buf.subarray(0, n), i)
+      // `input` is the signal as the core gets it; the jack gets what leaves
+      // the input DC blocker as that (see inputDcTracker).
+      engine.inputs[CV].buf.set(dcOf(engine).feed(input.subarray(i, i + n)))
       engine.wm.wm_process(n)
       out.set(engine.outputs[0].buf.subarray(0, n), i)
       lights.push(engine.lights()[0])
@@ -20417,7 +20690,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-stutter'))('mod2-stutter beh
     for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
     const { outs, ins } = renderJacks(engine, 4.2)
     const out = outs[0]
-    const input = ins[CV]
+    // The input as the core gets it, after the input DC blocker.
+    const input = afterInputDcBlocker([], ins[CV], SR)
     expect(span(input)).toBeGreaterThan(4)
     const beats = risingEdges(ins[IN2]).filter((b) => b >= 3 * 24000 - 10 && b + 24000 <= out.length)
     expect(beats.length).toBeGreaterThanOrEqual(2)
@@ -21478,7 +21752,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behav
     for (let i = 0; i < cv.length; i += BLOCK) {
       const n = Math.min(BLOCK, cv.length - i)
       engine.inputs[CV].buf.fill(0)
-      engine.inputs[CV].buf.set(cv.subarray(i, i + n))
+      engine.inputs[CV].buf.set(dcOf(engine).feed(cv.subarray(i, i + n)))
       fill(IN1, in1, i, n)
       fill(IN2, in2, i, n)
       engine.wm.wm_process(n)
@@ -21495,13 +21769,19 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behav
   }
 
   // A ramp that the int16 buffer holds exactly: input sample n carries the
-  // code (n % 30000) + 1000. The core stores trunc(v / 5 * 32767) and reads
-  // code / 32768, so code + 0.5 goes in and the output in volts times
-  // 32768 / 5 gives the code back.
-  const codeOf = (n) => (n % 30000) + 1000
+  // code (n % 30000) - 15000. The core stores trunc(v / 5 * 32767) and reads
+  // code / 32768, so code + 0.5 goes in (code - 0.5 below 0: the cast cuts
+  // toward 0) and the output in volts times 32768 / 5 gives the code back.
+  // The ramp is centred on 0 V: the jack gets what leaves the input DC
+  // blocker as the ramp (see inputDcTracker), and a ramp with an offset would
+  // make that signal grow until float32 rounding moved the codes.
+  const codeOf = (n) => (n % 30000) - 15000
   function ramp(fs, seconds) {
     const xs = new Float32Array(Math.round(seconds * fs))
-    for (let i = 0; i < xs.length; i++) xs[i] = ((codeOf(i) + 0.5) / 32767) * 5
+    for (let i = 0; i < xs.length; i++) {
+      const c = codeOf(i)
+      xs[i] = ((c + (c < 0 ? -0.5 : 0.5)) / 32767) * 5
+    }
     return xs
   }
   const codes = (out) => Array.from(out, (v) => (v * 32768) / 5)
@@ -21572,8 +21852,10 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behav
     // The frozen part is not the input.
     const inFrozen = input.subarray(Math.round(1.1 * SR), Math.round(1.25 * SR))
     expect(worstDiff(frozen, inFrozen)).toBeGreaterThan(0.2)
+    // Live: the input after the input DC blocker.
+    const dry = clamp5(afterInputDcBlocker([], input, SR))
     const live = Math.round(1.4 * SR)
-    expect(worstDiff(out.subarray(live, live + 4800), input.subarray(live, live + 4800))).toBeLessThan(1e-5)
+    expect(worstDiff(out.subarray(live, live + 4800), dry.subarray(live, live + 4800))).toBeLessThan(1e-5)
   })
 
   it('passes the input through unchanged until the first freeze', async () => {
@@ -21917,13 +22199,14 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behav
     const engine = await freeze({ length: 0.9, mix: 0.2 })
     engine.wm.wm_set_control(LENGTH, NaN)
     engine.wm.wm_set_control(MIX, NaN)
-    freezeRamp(engine, SR)
+    const F = freezeRamp(engine, SR)
     const L = loopSamples(0.4, SR)
     const out = play(engine, silence(SR, (3 * L) / SR), 10)
     const c = codes(out)
     for (let i = 0; i + L < c.length; i++) expect(Math.abs(c[i] - c[i + L]) < 0.01, `i ${i}`).toBe(true)
-    // Mix 1: the output is all loop, so it never falls to the silent input.
-    expect(Math.min(...c)).toBeGreaterThan(900)
+    // Mix 1: the output is all loop, at full level: the ramp's own codes. At
+    // Mix 0.2 the silent input would take them down to a fifth.
+    expect(findRun(c, F - 1 - L)).toBeGreaterThanOrEqual(0)
   })
 
   // The core also clamps a NaN control (the glue already puts one back to
@@ -21975,7 +22258,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-reverse-delay'))('mod2-rever
         [IN2, flip],
       ]) {
         engine.inputs[jack].buf.fill(0)
-        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+        if (xs)
+          engine.inputs[jack].buf.set(jack === CV ? dcOf(engine).feed(xs.subarray(i, i + n)) : xs.subarray(i, i + n))
       }
       engine.wm.wm_process(n)
       out.set(engine.outputs[0].buf.subarray(0, n), i)
@@ -22536,12 +22820,16 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-pitch-shifter'))('mod2-pitch
     sampleRate = SR,
   } = {}) {
     const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    const dry = dryMirror(sampleRate)
     function run(seconds) {
       const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
       const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      r.dry = new Float32Array(blocks * BLOCK)
       for (let b = 0; b < blocks; b++) {
         r.out.set(engine.process()[0].buf, b * BLOCK)
         r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
         r.lights.push(engine.lights()[0])
       }
       return r
@@ -22555,6 +22843,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-pitch-shifter'))('mod2-pitch
         engine.inputs[CV].buf.fill(0)
         engine.inputs[CV].buf.set(xs.subarray(i, i + n))
         engine.inputs[IN2].buf.fill(0)
+        dry.block(engine.inputs[CV].buf.subarray(0, n))
         engine.wm.wm_process(n)
         out.set(engine.outputs[0].buf.subarray(0, n), i)
       }
@@ -22709,7 +22998,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-pitch-shifter'))('mod2-pitch
       expect(span(r.input)).toBeGreaterThan(0.99)
       const d = 1 + (0.05 * sampleRate) / 2
       let worst = 0
-      for (let i = 4000; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - delayedAt(r.input, i, d)))
+      // The copy is of the input as the core gets it, after the input DC
+      // blocker.
+      for (let i = 4000; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - delayedAt(r.dry, i, d)))
       expect(worst).toBeLessThan(0.003)
       const { hi, lo } = envelopeDb(r.out.subarray(4000), 440, sampleRate)
       expect(hi - lo).toBeLessThan(0.2)
@@ -22740,7 +23031,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-pitch-shifter'))('mod2-pitch
   it('passes the input with no change at mix 0, and adds half of each at mix 0.5', async () => {
     let r = (await shifter({ mode: OCT_UP, mix: 0, feedback: 7 })).run(0.5)
     expect(span(r.input)).toBeGreaterThan(1.99)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-6)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, r.dry)).toBeLessThan(1e-6)
     const { run } = await shifter({ mode: OCT_UP, mix: 0.5 })
     run(0.5)
     r = run(1)
@@ -23525,9 +23817,12 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     function run(seconds) {
       const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
       const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      // The input as the core gets it, after the input DC blocker.
+      r.dry = new Float32Array(blocks * BLOCK)
       for (let b = 0; b < blocks; b++) {
         r.out.set(engine.process()[0].buf, b * BLOCK)
         r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dcOf(engine).see(engine.inputs[CV].buf), b * BLOCK)
         r.lights.push(engine.lights()[0])
       }
       return r
@@ -23597,7 +23892,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
         const r = run(0.5)
         expect(span(r.input)).toBeGreaterThan(7.9)
         let worst = 0
-        for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.input[i - N]))
+        // The input as the core gets it, after the input DC blocker.
+        for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.dry[i - N]))
         expect(worst).toBeLessThan(1e-3)
       }
     })
@@ -23759,7 +24055,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     const { engine, run, freeze } = await freezer({ source: saw(110, 4), mode: AVERAGED })
     expect(span(run(0.2).out)).toBeGreaterThan(5)
     engine.setSource(CV, 'off')
-    run(0.1)
+    // The input DC blocker's tail reaches exactly 0 about 0.65 s after the
+    // input stops (it snaps below 1e-20).
+    run(0.8)
     expect(run(1).out.every((v) => v === 0)).toBe(true)
     // The running average of Averaged has decayed to 0 by now.
     run(1)
@@ -23934,7 +24232,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     let { run } = await freezer({ mix: 0, tilt: 0, source: saw(110, 4) })
     let r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(7.9)
-    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
     const half = await freezer({ mix: 0.5, source: sine(440) })
     half.freeze()
     half.run(0.2)
@@ -24038,7 +24337,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     const r = run(0.5)
     expect(span(r.input)).toBeGreaterThan(7.9)
     let worst = 0
-    for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.input[i - N]))
+    // The input as the core gets it, after the input DC blocker.
+    for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.dry[i - N]))
     expect(worst).toBeLessThan(1e-3)
   })
 
@@ -24792,6 +25092,142 @@ describe('feedback effects block DC on the audio input as the firmware does', ()
         const got = rms(out.subarray(SR)) / rms(xs.subarray(SR)) / dryGain
         expect(Math.abs(20 * Math.log10(got)), `${bad}`).toBeLessThan(0.1)
       }
+    })
+  }
+})
+
+// The other effects put their audio input through the same DC blocker as
+// the feedback effects above, as their firmware does, at the same place:
+// before the core, so that the dry path, the bypass, the envelope follower,
+// the pitch tracker and the sidechain all get the blocked signal. Each
+// module here gives its dry signal through the IN2 bypass where it has one,
+// and at Mix 0 where it does not.
+describe('the other effects block DC on the audio input as the firmware does', () => {
+  const MIX = 2 // the mix knob on all eighteen
+  // [slug, the bypass jack, or null for Mix 0]
+  const cases = [
+    ['mod2-bitcrusher', 1],
+    ['mod2-chorus', 0],
+    ['mod2-distortion', 0],
+    ['mod2-dynamics', 1],
+    ['mod2-filter', 0],
+    ['mod2-flanger', 1],
+    ['mod2-freeze', null],
+    ['mod2-freq-shifter', 1],
+    ['mod2-glitch-delay', null],
+    ['mod2-granular', null],
+    ['mod2-phaser', 1],
+    ['mod2-pitch-shifter', null],
+    ['mod2-reverse-delay', null],
+    ['mod2-ringmod', null],
+    ['mod2-spectral-freeze', null],
+    ['mod2-stutter', null],
+    ['mod2-tremolo', null],
+    ['mod2-wavefolder', 0],
+  ]
+
+  // Play `xs` (volts) into the audio jack, the bypass jack at 5 V when
+  // `bypass` gives one, every other jack at 0 V.
+  function play(engine, jack, xs, bypass = null) {
+    const out = new Float32Array(xs.length)
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      for (const input of engine.inputs) input.buf.fill(0)
+      if (bypass !== null) engine.inputs[bypass].buf.fill(5)
+      engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const sine100 = (sampleRate, seconds, volts = 2.5) =>
+    Float32Array.from(
+      { length: seconds * sampleRate },
+      (_, i) => volts * Math.sin((2 * Math.PI * 100 * i) / sampleRate),
+    )
+
+  for (const [slug, bypass] of cases) {
+    const desc = modules.find((m) => m.slug === slug)
+    const jack = desc?.inputs.find((j) => j.kind === 'audio').index
+    async function dryEngine(sampleRate = SR) {
+      const { engine } = await load(desc, sampleRate)
+      if (bypass === null) engine.setControl(MIX, 0)
+      return engine
+    }
+
+    // At the default knobs, +2 V of DC: the step comes through, then the
+    // blocker settles in 0.1 s and the effect rings out.
+    for (const sampleRate of [SR, 96000]) {
+      it.runIf(desc)(`${slug}: +2 V of DC on the input dies away to 0 V at ${sampleRate} Hz`, async () => {
+        const { engine } = await load(desc, sampleRate)
+        const out = play(engine, jack, new Float32Array(5 * sampleRate).fill(2))
+        expect(span(out.subarray(0, sampleRate))).toBeGreaterThan(0.3)
+        const tail = out.subarray(4 * sampleRate)
+        expect(tail.every(Number.isFinite)).toBe(true)
+        expect(tail.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.003)
+      })
+    }
+
+    // A 100 Hz sine on the dry path passes as before, less the blocker's
+    // 0.05 dB (inputDcGain).
+    for (const sampleRate of [44100, SR, 96000]) {
+      it.runIf(desc)(`${slug}: a 100 Hz sine passes within 0.1 dB of before at ${sampleRate} Hz`, async () => {
+        const engine = await dryEngine(sampleRate)
+        const xs = sine100(sampleRate, 2)
+        const out = play(engine, jack, xs, bypass)
+        const got = 20 * Math.log10(rms(out.subarray(sampleRate)) / rms(xs.subarray(sampleRate)))
+        const law = 20 * Math.log10(inputDcGain(100, sampleRate))
+        expect(Math.abs(got)).toBeLessThan(0.1)
+        expect(Math.abs(got - law), `${got.toFixed(4)} dB, law ${law.toFixed(4)} dB`).toBeLessThan(0.005)
+      })
+    }
+
+    // A reset clears the blocker: after 5 ms of +2 V its output is about
+    // 1.4 V (a time constant of 13.6 ms), and would decay from there.
+    it.runIf(desc)(`${slug}: a reset clears the input DC blocker`, async () => {
+      const engine = await dryEngine()
+      play(engine, jack, new Float32Array(SR / 2), bypass)
+      const step = play(engine, jack, new Float32Array(Math.round(0.005 * SR)).fill(2), bypass)
+      expect(step[step.length - 1]).toBeGreaterThan(1)
+      engine.wm.wm_reset()
+      if (bypass === null) engine.setControl(MIX, 0)
+      const out = play(engine, jack, new Float32Array(BLOCK), bypass)
+      expect(out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.001)
+    })
+
+    // The blocker turns a bad sample into 0 before its state, so the dry
+    // signal comes back whole. A NaN in the state would stay there.
+    it.runIf(desc)(`${slug}: a NaN or a huge sample does not stay in the input DC blocker`, async () => {
+      for (const bad of [NaN, Infinity, 1e30]) {
+        const engine = await dryEngine()
+        const xs = sine100(SR, 2)
+        xs[SR / 2] = bad
+        const out = play(engine, jack, xs, bypass)
+        expect(out.every(Number.isFinite), `${bad}`).toBe(true)
+        const got = rms(out.subarray(SR)) / rms(xs.subarray(SR))
+        expect(Math.abs(20 * Math.log10(got)), `${bad}`).toBeLessThan(0.1)
+      }
+    })
+  }
+
+  // The point of the change for a waveshaper: an offset on the input used to
+  // move the sine along the curve and change its sound. Now, once the
+  // blocker settles, a sine with +1 V of DC sounds as the sine alone does.
+  for (const slug of ['mod2-wavefolder', 'mod2-distortion']) {
+    const desc = modules.find((m) => m.slug === slug)
+    it.runIf(desc)(`${slug}: a sine with +1 V of DC gives the same output as the sine alone`, async () => {
+      const jack = desc.inputs.find((j) => j.kind === 'audio').index
+      const tone = Float32Array.from({ length: 2 * SR }, (_, i) => 3 * Math.sin((2 * Math.PI * 220 * i) / SR))
+      const plain = play((await load(desc)).engine, jack, tone)
+      const offset = play(
+        (await load(desc)).engine,
+        jack,
+        tone.map((v) => v + 1),
+      )
+      const late = (xs) => xs.subarray(1.5 * SR)
+      expect(span(late(plain))).toBeGreaterThan(1)
+      expect(worstDiff(late(offset), late(plain))).toBeLessThan(1e-3)
     })
   }
 })

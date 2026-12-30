@@ -39,8 +39,8 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the drive stays at 1x; the button acts
-	when it goes down; the LED does not blink the style's number; the input
-	has no DC blocker). The web module adds these:
+	when it goes down; the LED does not blink the style's number). The web
+	module adds these:
 
 	- A web module has no "connected" state for a jack. The Rack module
 	  follows IN1 while a cable is in the jack. The web module follows IN1
@@ -84,6 +84,7 @@ enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { OUT_LIGHT, LIGHTS_LEN };
 
 sc::BitcrusherCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger modeButton;
 wm::SmoothLight outLight;
@@ -123,6 +124,7 @@ void wm_init(float sr) {
 
 void wm_reset() {
 	// The Rack module's onReset().
+	inputDc.reset();
 	core.reset();
 	core.mode = sc::BITCRUSH_TRUNCATE;
 
@@ -190,7 +192,9 @@ void wm_process(int n) {
 		const bool useExt = clockAge < fmaxf(EXT_CLOCK_SECONDS, clockPeriod * EXT_CLOCK_PERIODS);
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt, useExt, tick);
 
 		// IN2 bypass gate: above 1 V the dry input passes (firmware behavior).

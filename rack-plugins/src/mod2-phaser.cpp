@@ -41,9 +41,9 @@
 	trigger (high at 1 V, low at 0.1 V) and IN2 a voltage threshold (high
 	above 1 V); the firmware reads both as digital pins. The firmware smooths
 	its pots, but a Rack knob is not smoothed, so a jump of the Resonance
-	knob in manual mode moves the sweep at once. The firmware DC-blocks its
-	audio input to remove the ADC's bias; a Rack input is already bipolar, so
-	here the input goes to the core as it is.
+	knob in manual mode moves the sweep at once. As on the firmware, the audio
+	input goes through a DC blocker with an 11.67 Hz corner
+	(sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -78,6 +78,7 @@ struct Phaser : Mod2Module {
 
 	// Phaser state lives in the shared core (same DSP as the firmware).
 	sc::PhaserCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger retrigTrigger;
 	dsp::BooleanTrigger stagesButton;
@@ -99,6 +100,7 @@ struct Phaser : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.stageSel = sc::PHASER_4;
 	}
@@ -142,7 +144,9 @@ struct Phaser : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

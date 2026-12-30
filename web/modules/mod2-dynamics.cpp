@@ -83,6 +83,7 @@ enum LightId { GR_LIGHT, LIGHTS_LEN };
 enum SettingId { MODE_SETTING, SETTINGS_LEN };
 
 sc::DynamicsCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger duckTrigger;
 wm::BooleanTrigger modeButton;
 
@@ -105,6 +106,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	// The Rack module's onReset().
+	inputDc.reset();
 	core.reset();
 	core.mode = sc::DYN_COMPRESSOR;
 
@@ -162,7 +164,9 @@ void wm_process(int n) {
 			core.duckTrigger();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behavior).

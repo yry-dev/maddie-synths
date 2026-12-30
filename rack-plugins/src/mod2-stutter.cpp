@@ -40,9 +40,8 @@
 	(a float seconds timer was off by 31 samples a beat at 96 kHz and
 	120 BPM, so the repeats left the clock grid). IN1 and IN2 are Schmitt
 	triggers (on at 1 V, off at 0.1 V); the firmware reads them as digital
-	pins. The firmware DC-blocks its audio input to remove the ADC's bias; a
-	Rack input is already bipolar, so here the input goes to the core as it
-	is.
+	pins. As on the firmware, the audio input goes through a DC blocker with
+	an 11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -76,6 +75,7 @@ struct Stutter : Mod2Module {
 
 	// Stutter state lives in the shared core (same DSP as the firmware).
 	sc::StutterCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
@@ -115,6 +115,7 @@ struct Stutter : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::STUTTER_STRAIGHT;
 		core.probability = 1.f;
@@ -182,7 +183,9 @@ struct Stutter : Mod2Module {
 		core.engaged = gateTrigger.isHigh();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

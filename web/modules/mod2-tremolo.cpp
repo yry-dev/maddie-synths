@@ -76,6 +76,7 @@ enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { LFO_LIGHT, LIGHTS_LEN };
 
 sc::TremoloCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::SchmittTrigger resetTrigger;
 wm::BooleanTrigger shapeButton;
@@ -109,6 +110,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	// The Rack module's onReset().
+	inputDc.reset();
 	core.reset();
 	core.shape = sc::TREMOLO_SINE;
 
@@ -189,7 +191,9 @@ void wm_process(int n) {
 			core.rateHz = sc::tremoloRateHz(rateKnob);
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

@@ -47,8 +47,8 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; the
-	LED does not blink the stage count; the input has no DC blocker; the
-	knobs are not smoothed). The web module adds these:
+	LED does not blink the stage count; the knobs are not smoothed). The web
+	module adds these:
 
 	- The stage count is also a setting. In the Rack module it is button
 	  state only, and the panel does not show it. Here the button and the
@@ -95,6 +95,7 @@ constexpr int DEPTH_STEPS = 10;
 constexpr int DEPTH_DEFAULT_STEP = 8;  // 0.8, the Rack module's DEPTH_PARAM default
 
 sc::PhaserCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger retrigTrigger;
 wm::BooleanTrigger stagesButton;
 int depthStep = DEPTH_DEFAULT_STEP;
@@ -118,6 +119,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	// The Rack module's onReset(), and its DEPTH_PARAM default.
+	inputDc.reset();
 	core.reset();
 	core.stageSel = sc::PHASER_4;
 	depthStep = DEPTH_DEFAULT_STEP;
@@ -187,7 +189,9 @@ void wm_process(int n) {
 		if (retrigTrigger.process(inputs[RETRIG_INPUT][s], 0.1f, 1.f)) core.retrigger();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behavior).

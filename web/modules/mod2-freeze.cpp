@@ -55,7 +55,7 @@
 	here too (the third knob is Mix; the seam crossfade is fixed at 30 ms;
 	there is no manual freeze latch; the button acts when it goes down; the
 	LED does not blink the mode's number; IN1 and IN2 use voltage
-	thresholds; the input has no DC blocker). The web module adds these:
+	thresholds). The web module adds these:
 
 	- The playback mode is also a setting. In the Rack module the mode is
 	  button state only, and the panel does not show it. Here the button and
@@ -101,6 +101,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = (uint32_t)(sc::kFreezeBufferSec * 48000.f) + 16;
 
 sc::FreezeCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger freezeGate;
 wm::SchmittTrigger recaptureTrigger;
 wm::BooleanTrigger modeButton;
@@ -130,6 +131,7 @@ void wm_init(float sampleRate) {
 void wm_reset() {
 	// The Rack module's onReset(). init() also binds the buffer, so the core
 	// is ready even if the page resets it before wm_init().
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	core.mode = sc::FREEZE_FORWARD;
 
@@ -191,7 +193,9 @@ void wm_process(int n) {
 		if (recaptureTrigger.process(inputs[RECAPTURE_INPUT][s], 0.1f, 1.f)) core.recapture();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

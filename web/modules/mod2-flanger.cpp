@@ -52,8 +52,8 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; the
-	LED does not blink the shape's number; the input has no DC blocker; the
-	knobs are not smoothed). The web module adds these:
+	LED does not blink the shape's number; the knobs are not smoothed). The
+	web module adds these:
 
 	- The shape is also a setting. In the Rack module the shape is button
 	  state only, and the panel does not show it. Here the button and the
@@ -108,6 +108,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = (uint32_t)(sc::kFlangerBufferSec * 48000.f) + 16;
 
 sc::FlangerCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger retrigTrigger;
 wm::BooleanTrigger shapeButton;
 int depthStep = DEPTH_DEFAULT_STEP;
@@ -138,6 +139,7 @@ void wm_reset() {
 	// The Rack module's onReset(), and its DEPTH_PARAM default. init() also
 	// binds the buffer, so the core is ready even if the page resets it
 	// before wm_init().
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	core.shape = sc::FLANGER_TRI;
 	depthStep = DEPTH_DEFAULT_STEP;
@@ -209,7 +211,9 @@ void wm_process(int n) {
 		if (retrigTrigger.process(inputs[RETRIG_INPUT][s], 0.1f, 1.f)) core.retrigger();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behavior).

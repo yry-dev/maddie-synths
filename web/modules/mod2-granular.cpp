@@ -52,8 +52,7 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; the
-	LED does not blink the character's number; the input has no DC blocker).
-	The web module adds these:
+	LED does not blink the character's number). The web module adds these:
 
 	- The character is also a setting. In the Rack module the character is
 	  button state only, and the panel does not show it. Here the button and
@@ -111,6 +110,7 @@ int16_t arena[ARENA_MAX];
 uint32_t arenaLen = (uint32_t)(sc::kGranularBufferSec * 48000.f) + 16;
 
 sc::GranularCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger grainTrigger;  // IN1 external grain clock
 wm::BooleanTrigger modeButton;
 int pitchStep = PITCH_DEFAULT_STEP;
@@ -141,6 +141,7 @@ void wm_reset() {
 	// The Rack module's onReset(), and its PITCH_PARAM default. init() also
 	// binds the buffer, so the core is ready even if the page resets it
 	// before wm_init().
+	inputDc.reset();
 	core.init(arena, arenaLen);
 	core.mode = sc::GRAN_SMOOTH;
 	pitchStep = PITCH_DEFAULT_STEP;
@@ -207,7 +208,9 @@ void wm_process(int n) {
 		core.freeze = inputs[FREEZE_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

@@ -67,6 +67,7 @@ enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { FOLD_LIGHT, LIGHTS_LEN };
 
 sc::WavefolderCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::BooleanTrigger modeButton;
 
 // Defaults match the Rack module's config*() defaults. wm_set_control()
@@ -89,6 +90,7 @@ void wm_init(float sampleRate) {
 void wm_reset() {
 	// The Rack module's onReset(). The tone low-pass stays wide open, as in
 	// the Rack module's constructor.
+	inputDc.reset();
 	core.mode = sc::WAVEFOLDER_REFLECT;
 	core.toneHz = sc::wavefolderToneHz(1.f);
 	core.reset();
@@ -138,7 +140,9 @@ void wm_process(int n) {
 
 	for (int s = 0; s < n; s++) {
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt);
 
 		// IN2 bypass gate: above 1 V the dry input passes (firmware behavior).

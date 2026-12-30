@@ -42,8 +42,8 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the AM blend is a menu item; the button
-	acts when it goes down; the LED does not blink the mode's number; the
-	input has no DC blocker). The web module adds these:
+	acts when it goes down; the LED does not blink the mode's number). The web
+	module adds these:
 
 	- The AM blend is a setting with five steps. The Rack module's
 	  right-click menu has a slider that can stop anywhere from 0% to 100%,
@@ -80,6 +80,7 @@ enum LightId { CARRIER_LIGHT, LIGHTS_LEN };
 enum SettingId { BLEND_SETTING, SETTINGS_LEN };
 
 sc::RingModCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger syncTrigger;
 wm::BooleanTrigger modeButton;
 
@@ -108,6 +109,7 @@ void wm_init(float sr) {
 
 void wm_reset() {
 	// The Rack module's onReset().
+	inputDc.reset();
 	core.reset();
 	core.mode = sc::RINGMOD_FIXED;
 
@@ -172,7 +174,9 @@ void wm_process(int n) {
 		core.octaveDrop = inputs[OCTAVE_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		const float out = core.process(in, dt);
 		outputs[AUDIO_OUTPUT][s] = wm::clamp(out, -1.f, 1.f) * 5.f;
 	}

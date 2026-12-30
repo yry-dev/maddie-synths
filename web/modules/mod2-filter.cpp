@@ -37,8 +37,8 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the output trim is fixed at unity; the
-	button acts when it goes down; the LED does not blink the mode's number;
-	the input has no DC blocker). The web module adds these:
+	button acts when it goes down; the LED does not blink the mode's number).
+	The web module adds these:
 
 	- The mode is also a setting. In the Rack module the mode is button state
 	  only, and the panel does not show it. Here the button and the setting
@@ -76,6 +76,7 @@ enum LightId { LEVEL_LIGHT, LIGHTS_LEN };
 enum SettingId { MODE_SETTING, SETTINGS_LEN };
 
 sc::FilterCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::BooleanTrigger modeButton;
 
 // Defaults match the Rack module's config*() defaults. wm_set_control()
@@ -97,6 +98,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	// The Rack module's onReset().
+	inputDc.reset();
 	core.reset();
 	core.mode = sc::FILTER_TILT;
 
@@ -149,7 +151,9 @@ void wm_process(int n) {
 
 	for (int s = 0; s < n; s++) {
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behavior).

@@ -33,9 +33,9 @@
 	the output; the firmware also blinks the new style's number on it. The
 	crush follows IN1 while a cable is in the jack, so a cable with no pulses
 	holds the last sample; the firmware follows IN1 only while the last pulse
-	is less than 0.3 s old, and then goes back to the rate knob. The firmware
-	DC-blocks its audio input to remove the ADC's bias; a Rack input is
-	already bipolar, so here the input goes to the core as it is.
+	is less than 0.3 s old, and then goes back to the rate knob. As on the
+	firmware, the audio input goes through a DC blocker with an 11.67 Hz
+	corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -69,6 +69,7 @@ struct Bitcrusher : Mod2Module {
 
 	// Crush state lives in the shared core (same DSP as the firmware).
 	sc::BitcrusherCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger modeButton;
@@ -89,6 +90,7 @@ struct Bitcrusher : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::BITCRUSH_TRUNCATE;
 	}
@@ -125,7 +127,9 @@ struct Bitcrusher : Mod2Module {
 		const bool tick = clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime, useExt, tick);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

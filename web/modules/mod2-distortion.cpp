@@ -37,8 +37,7 @@
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the button acts when it goes down; the
-	LED does not blink the algorithm's number; the input has no DC blocker).
-	The web module adds these:
+	LED does not blink the algorithm's number). The web module adds these:
 
 	- The algorithm does not persist. A web module has no saved state, so
 	  every page load starts at Soft. The Rack module keeps the algorithm in
@@ -70,6 +69,7 @@ enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { OUT_LIGHT, LIGHTS_LEN };
 
 sc::DistortionCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::BooleanTrigger modeButton;
 wm::SmoothLight outLight;
 
@@ -92,6 +92,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	// The Rack module's onReset().
+	inputDc.reset();
 	core.reset();
 	core.mode = sc::DISTORTION_SOFT;
 
@@ -141,7 +142,9 @@ void wm_process(int n) {
 
 	for (int s = 0; s < n; s++) {
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt);
 
 		// IN2 bypass gate: above 1 V the dry input passes (firmware behavior).

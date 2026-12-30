@@ -39,10 +39,10 @@
 	when the cable is pulled out, and a clock that comes back takes over at
 	its second edge; the firmware takes the pause as a period at the first
 	edge.
-	The firmware DC-blocks its audio input to remove the ADC's bias; a Rack
-	input is already bipolar, so here the input goes to the core as it is.
-	The reverse buffer holds 4 s at Rack's engine rate (the firmware's holds
-	4 s at 36,621 Hz), so the full 2 s chunk is available at any sample rate.
+	As on the firmware, the audio input goes through a DC blocker with an
+	11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate). The
+	reverse buffer holds 4 s at Rack's engine rate (the firmware's holds 4 s
+	at 36,621 Hz), so the full 2 s chunk is available at any sample rate.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -76,6 +76,7 @@ struct ReverseDelay : Mod2Module {
 
 	// Reverse-delay state lives in the shared core (same DSP as the firmware).
 	sc::ReverseDelayCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
@@ -121,6 +122,7 @@ struct ReverseDelay : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		clock.reset();
 		core.mode = sc::REVDLY_REVERSE;
@@ -176,7 +178,9 @@ struct ReverseDelay : Mod2Module {
 		core.flip = inputs[FLIP_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

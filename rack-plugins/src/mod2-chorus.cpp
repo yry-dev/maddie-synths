@@ -29,9 +29,9 @@
 	firmware waits for the release of a short press, and it makes POT1 pick
 	up its old value after a shift turn. The LED only breathes with the LFO;
 	the firmware also blinks the new mode's number on it. IN2 uses a voltage
-	threshold (high above 1 V); the firmware reads it as a digital pin. The
-	firmware DC-blocks its audio input to remove the ADC's bias; a Rack input
-	is already bipolar, so here the input goes to the core as it is.
+	threshold (high above 1 V); the firmware reads it as a digital pin. As on
+	the firmware, the audio input goes through a DC blocker with an 11.67 Hz
+	corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -64,6 +64,7 @@ struct Chorus : Mod2Module {
 
 	// Chorus state lives in the shared core (same DSP as the firmware).
 	sc::ChorusCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::BooleanTrigger modeButton;
@@ -98,6 +99,7 @@ struct Chorus : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::CHORUS_I;
 	}
@@ -128,7 +130,9 @@ struct Chorus : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

@@ -30,8 +30,8 @@
 	the carrier; the firmware also blinks the new mode's number on it. IN1
 	and IN2 use Rack's voltage thresholds (IN1: rises at 1 V, falls at
 	0.1 V; IN2: high above 1 V); the firmware reads them as digital pins.
-	The firmware DC-blocks its audio input to remove the ADC's bias; a Rack
-	input is already bipolar, so here the input goes to the core as it is.
+	As on the firmware, the audio input goes through a DC blocker with an
+	11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -66,6 +66,7 @@ struct RingMod : Mod2Module {
 
 	// Ring mod state lives in the shared core (same DSP as the firmware).
 	sc::RingModCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger syncTrigger;
 	dsp::BooleanTrigger modeButton;
@@ -87,6 +88,7 @@ struct RingMod : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::RINGMOD_FIXED;
 	}
@@ -129,7 +131,9 @@ struct RingMod : Mod2Module {
 		core.octaveDrop = inputs[OCTAVE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

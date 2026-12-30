@@ -31,9 +31,8 @@
 	the gain reduction; the firmware also blinks the new mode's number on
 	it. IN1 uses a Schmitt trigger (high above 1 V, low below 0.1 V) and IN2
 	a voltage threshold (high above 1 V); the firmware reads both as digital
-	pins. The firmware DC-blocks its audio input to remove the ADC's bias; a
-	Rack input is already bipolar, so here the input goes to the core as it
-	is.
+	pins. As on the firmware, the audio input goes through a DC blocker with
+	an 11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -67,6 +66,7 @@ struct Dynamics : Mod2Module {
 
 	// Dynamics state lives in the shared core (same DSP as the firmware).
 	sc::DynamicsCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger duckTrigger;
 	dsp::BooleanTrigger modeButton;
@@ -88,6 +88,7 @@ struct Dynamics : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::DYN_COMPRESSOR;
 	}
@@ -123,7 +124,9 @@ struct Dynamics : Mod2Module {
 		core.outTrim = 1.f;  // firmware's output-trim shift layer -> unity here
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

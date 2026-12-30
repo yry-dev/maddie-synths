@@ -34,9 +34,9 @@
 	blinks the new mode's number on it. IN2 is a voltage threshold (high
 	above 1 V); the firmware reads it as a digital pin. The firmware
 	smooths its pots; a Rack knob is not smoothed, but the core glides the
-	ratio and smooths the grain. The firmware DC-blocks its audio input to
-	remove the ADC's bias; a Rack input is already bipolar, so here the
-	input goes to the core as it is.
+	ratio and smooths the grain. As on the firmware, the audio input goes
+	through a DC blocker with an 11.67 Hz corner (sc::InputDcBlocker keeps
+	that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
@@ -70,6 +70,7 @@ struct PitchShifter : Mod2Module {
 
 	// Pitch-shift state lives in the shared core (same DSP as the firmware).
 	sc::PitchShifterCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::BooleanTrigger modeButton;
@@ -105,6 +106,7 @@ struct PitchShifter : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::PITCH_FREE;
 	}
@@ -144,7 +146,9 @@ struct PitchShifter : Mod2Module {
 			core.mode = sc::PITCH_OCT_DOWN;
 
 		// ±5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		core.mode = panelMode;  // restore panel selection after the latch

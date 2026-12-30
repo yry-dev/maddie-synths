@@ -46,8 +46,7 @@
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is Mix; the sideband is a menu item; the button
 	acts when it goes down; the LED does not blink the range's number; the
-	input has no DC blocker; the knobs are not smoothed). The web module adds
-	these:
+	knobs are not smoothed). The web module adds these:
 
 	- The range is also a setting. In the Rack module the range is button
 	  state only, and the panel does not show it. Here the button and the
@@ -97,6 +96,7 @@ constexpr int SIDEBAND_STEPS = 4;
 int sidebandStep = 0;  // the Rack param's default, 0 (up)
 
 sc::FreqShifterCore core;
+sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::BooleanTrigger modeButton;
 
 // Defaults match the Rack module's config*() defaults. wm_set_control()
@@ -121,6 +121,7 @@ void wm_init(float sampleRate) {
 
 void wm_reset() {
 	// The Rack module's onReset(), and its SIDEBAND_PARAM default.
+	inputDc.reset();
 	core.reset();
 	core.range = sc::FREQSHIFT_1000;
 	sidebandStep = 0;
@@ -180,7 +181,9 @@ void wm_process(int n) {
 		core.flip = inputs[FLIP_INPUT][s] > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT][s] / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT][s] / 5.f, dt);
 		float out = core.process(in, dt);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behavior).
