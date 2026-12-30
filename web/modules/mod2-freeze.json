@@ -1,7 +1,7 @@
 {
   "slug": "mod2-freeze",
   "name": "Freeze",
-  "description": "Freeze: an always-recording 5.5 s buffer for the audio on the CV jack. A gate on IN1 freezes it and loops a slice with a crossfaded seam, for drones and held chords. The first knob sets the loop length, the second picks the slice (newest to oldest), the third the frozen/live mix, the button or the Playback setting picks Forward, Ping-pong or Half-speed (an octave down), and a trigger on IN2 grabs fresh audio without leaving freeze.",
+  "description": "Freeze: a 5.5 s buffer for the audio on the CV jack. It records while the gate on IN1 is low; while the gate is high it holds and loops a slice with a crossfaded seam, for drones and held chords. The first knob sets the loop length, the second picks the slice (newest to oldest), the third the frozen/live mix, the button or the Playback setting picks Forward, Ping-pong or Half-speed (an octave down), and a trigger on IN2 grabs fresh audio without leaving freeze (the whole loop only with the second knob at 0). A freeze soon after a release, with a loop longer than the live stretch since then, splices two stretches. Set IN1 to Off to hear the dry input.",
   "panel": { "svg": "mod2-freeze.svg", "width": 19.8, "height": 128.5 },
   "controls": [
     {

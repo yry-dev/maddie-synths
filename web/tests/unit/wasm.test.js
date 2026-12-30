@@ -21748,6 +21748,34 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behav
     expect(best).toBeLessThan(1e-6)
   }, 60_000)
 
+  it('returns to whole samples in Forward and Ping-pong after an odd number of Half-speed samples', async () => {
+    // Half-speed steps the read by half a sample. After an odd number of its
+    // samples the read sits between two samples; Forward and Ping-pong must
+    // drop that half, or they play interpolated, dull audio until the next
+    // freeze.
+    const engine = await freeze({ length: 0.5 })
+    freezeRamp(engine, SR)
+    const L = loopSamples(0.5, SR)
+    const X = seamSamples(0.5, SR)
+    const fractional = (c) => c.filter((v) => Math.abs(v - Math.round(v)) > 0.01).length
+    engine.setSetting(MODE_SETTING, HALF)
+    play(engine, silence(SR, 12345 / SR), 10)
+    engine.setSetting(MODE_SETTING, FORWARD)
+    // Forward: only the seam blends two samples, X of every L.
+    const fwd = codes(play(engine, silence(SR, (3 * L) / SR), 10))
+    expect(fractional(fwd)).toBeLessThanOrEqual(3 * X + 2)
+    expect(fractional(fwd)).toBeGreaterThan(0)
+    // Ping-pong has no seam: every sample is whole.
+    engine.setSetting(MODE_SETTING, PINGPONG)
+    const pp = codes(play(engine, silence(SR, (3 * L) / SR), 10))
+    expect(span(pp)).toBeGreaterThan(1000)
+    expect(fractional(pp)).toBe(0)
+  })
+
+  // With silence in, a released freeze must fade out and leave no residue:
+  // the output ends equal to the silent input. The old core passed this too;
+  // it guards against a fade or a loop read that never lets go, not one of
+  // the fixes.
   it('ends at exactly 0 V in silence after a freeze is released', async () => {
     const engine = await freeze()
     play(engine, sine(SR, 6, 220, 4), 0)

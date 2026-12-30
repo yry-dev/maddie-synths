@@ -2,9 +2,11 @@
 #include <FreezeCore.h>  // Shared core (also used by the firmware and the Rack module)
 
 /*
-	Freeze web module: an always-recording 5.5 s buffer for the audio on the
-	CV jack. A gate on IN1 freezes it and loops a slice of it, with a
-	crossfaded seam.
+	Freeze web module: a 5.5 s buffer for the audio on the CV jack. It
+	records while the IN1 gate is low and holds while the gate is high, and
+	then loops a slice of it, with a crossfaded seam. A freeze soon after a
+	release, with a window longer than the live stretch since then, splices
+	two stretches. A re-capture renews the whole loop only at Position 0.
 
 	This glue file mirrors rack-plugins/src/mod2-freeze.cpp. The buffer
 	logic, the loop geometry, the seam crossfade and the freeze and
@@ -45,7 +47,8 @@
 	wasm has no heap, so here the buffer is a static array sized for 192 kHz
 	(1,056,016 samples, 2.1 MB; the root Makefile gives this wasm 3 MB of
 	memory), and wm_init() gives the core only the part that the page's rate
-	needs. The buffer holds 5.5 s at every rate.
+	needs. The buffer holds 5.5 s at every rate up to 192 kHz; above that it
+	holds less (2.75 s at 384 kHz).
 
 	Divergences: the web module copies the Rack module's control set, so every
 	divergence from the firmware that the Rack module's header lists applies

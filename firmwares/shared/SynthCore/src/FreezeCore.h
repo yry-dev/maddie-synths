@@ -6,9 +6,9 @@
 //   - firmwares/hagiwo-mod2/mod2-freeze/mod2-freeze.ino
 //   - rack-plugins/src/mod2-freeze.cpp
 //
-// The simplest "deep" effect: an always-recording circular buffer captures the
-// incoming audio; FREEZE stops the write head and plays a windowed loop out of
-// the frozen buffer, so a held chord / drone survives even after the input goes
+// The simplest "deep" effect: a circular buffer records the incoming audio
+// while the freeze is off; FREEZE stops the write head and plays a windowed
+// loop out of the frozen buffer, so a held chord / drone survives even after the input goes
 // silent. POT1 sets the loop length (5 ms .. the buffer less the seam
 // crossfade — short lengths turn a tone into a pitched buzz-drone), POT2
 // scans the loop window through the captured buffer (position 0 = the
@@ -194,6 +194,20 @@ struct FreezeCore {
 
   // Grab fresh audio into the buffer without leaving freeze (IN2 on hardware).
   // ISR-safe: just latches a request the next process() consumes.
+  //
+  // The buffer holds still while frozen, so its audio is a chain of the live
+  // stretches between freezes. Two cases leave a loop that splices old audio
+  // to new, with a jump on every pass:
+  // - Freezing again soon after a release, with a window (loop + seam) longer
+  //   than the live stretch since then. Measured: a 0.71 s window 0.3 s after
+  //   a release, on a 220 Hz sine of peak 0.5, steps by up to 0.51, 27 times
+  //   the sine's own step.
+  // - A re-capture at a Position above 0. It renews the loop length plus the
+  //   seam right behind the freeze point, but the window sits further back by
+  //   the position. Measured at 36,621 Hz: a 1.5 s loop at position 0.3 gets
+  //   0.32 s of fresh audio and steps by up to 0.50 on every pass (the old
+  //   core: 0.29 s, 0.35). Only at Position 0 does a re-capture renew the
+  //   whole loop.
   void recapture() { recaptureReq = true; }
 
   // 0..1 brightness for the panel LED — solid when frozen, follows the input
@@ -334,6 +348,12 @@ struct FreezeCore {
     }
 
     // --- advance the read position -------------------------------------
+    // Half-speed steps by 0.5, so after an odd number of its samples the
+    // phase sits halfway between two samples. Forward and Ping-pong drop that
+    // half (one read moves back half a sample, no larger a step than the
+    // audio's own); without this they read interpolated, dull audio again
+    // until the next freeze.
+    if (mode != FREEZE_HALFSPEED) phase = floorf(phase);
     if (mode == FREEZE_PINGPONG) {
       phase += (float)dir;
       if (phase >= L) { phase = L - (phase - L); dir = -1; }
