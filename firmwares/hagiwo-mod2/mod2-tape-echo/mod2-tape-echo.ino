@@ -12,7 +12,10 @@ output fades) and lurches back up to re-catch the write head on release.
 Long presses (>=0.6 s) are taps — the interval between the last two long-press
 starts sets the time; a clock on IN1 does the same automatically.
 Hold BUTTON + turn POT1 for wet/dry mix, BUTTON + POT2 for feedback (both
-persisted to flash). A 220 KB SRAM arena holds 3 s of tape (2 s max delay +
+persisted to flash). The feedback is the loop gain for a quiet repeat, 0 to
+1.1 at any age: the repeats decay below about 91 % of the pot and sustain
+above it (above about 96 % on the oldest tape, where the dropouts and the
+low-pass take more). A 220 KB SRAM arena holds 3 s of tape (2 s max delay +
 stop headroom). DSP lives in the shared sc::TapeEchoCore (also used by the
 VCV Rack port).
 
@@ -49,6 +52,11 @@ Key Variables:
 
 Version History:
   - 1.0 Initial tape echo firmware (maddie synths original, shared TapeEchoCore)
+  - 1.1 The feedback is now the loop gain: the core divides it by the
+        saturator's gain for a quiet signal. Before, that gain (1.66 at age 0,
+        8.77 at age 1) multiplied the feedback, and a quiet repeat grew without
+        end from 55 % of the pot on new tape, or 10 % on the oldest. A
+        feedback saved in flash keeps its value and now means the loop gain.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication

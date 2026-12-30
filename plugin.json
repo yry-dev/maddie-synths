@@ -578,7 +578,7 @@
     {
       "slug": "mod2-tape-echo",
       "name": "Tape Echo",
-      "description": "Worn-tape delay: time changes glide with tape-speed pitch bends. One tape-age macro adds wow and flutter, saturation, high-frequency loss and, past half way, dropouts. A splice gate stops the tape, and it lurches back on release. The saturation makes the repeats sustain at moderate feedback, sooner on older tape. Port of the mod2-tape-echo firmware.",
+      "description": "Worn-tape delay: time changes glide with tape-speed pitch bends. One tape-age macro adds wow and flutter, saturation, high-frequency loss and, past half way, dropouts. A splice gate stops the tape, and it lurches back on release. The feedback knob sets the loop gain: the repeats decay below about 100 % and sustain above it. Port of the mod2-tape-echo firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",

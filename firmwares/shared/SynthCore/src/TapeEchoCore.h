@@ -50,12 +50,24 @@ inline float tapeEchoTimeSec(float pot01, float maxSec) {
   return 0.030f * powf(maxSec / 0.030f, clampf(pot01, 0.0f, 1.0f));
 }
 
-// Shift-layer pot -> feedback amount: 0 .. 1.1. This is not the loop gain:
-// the saturator in the loop has a small-signal gain of 1.65 at age 0 and 8.75
-// at age 1, so small repeats grow at any feedback above 0.61 (age 0) or 0.11
-// (age 1) until the saturators hold them (measured on the host, 100 Hz).
+// Shift-layer pot -> feedback: the small-signal loop gain, 0 .. 1.1, as in
+// mod2-delay. Repeats decay below about 91 % of the pot and sustain above it.
 inline float tapeEchoFeedback(float pot01) {
   return 1.1f * clampf(pot01, 0.0f, 1.0f);
+}
+
+// The highest loop gain the core accepts (mod2-fx goes to 1.2).
+static constexpr float kTapeEchoMaxLoopGain = 1.2f;
+
+// Small-signal gain of the loop's saturator at `age`. The saturator is
+// tanh(h * d * x) / tanh(h) with h = 1.5 + 2 age and d = 1 + 1.5 age, so its
+// slope at 0 is h * d / tanh(h): 1.66 at age 0 and 8.77 at age 1. The core
+// divides the feedback by it, so that the feedback is the loop gain at every
+// age. Before, the feedback multiplied it, and a quiet repeat grew without end
+// from a feedback of 0.61 at age 0, or 0.11 at age 1.
+inline float tapeEchoSatGain(float age) {
+  const float h = 1.5f + 2.0f * age;
+  return h * (1.0f + 1.5f * age) / tanhf(h);
 }
 
 // MOD2 audio rate (150 MHz / 4096). The cores cannot include Mod2Common, so
@@ -66,7 +78,7 @@ struct TapeEchoCore {
   // Parameters (write directly; see the mappers above).
   float timeSec = 0.4f;   // target delay time (tape speed servos toward it)
   float age = 0.3f;       // 0 new tape .. 1 dying: wow/flutter+HF loss+sat+dropouts
-  float feedback = 0.5f;  // 0 .. 1.1 (see tapeEchoFeedback for the loop gain)
+  float feedback = 0.5f;  // small-signal loop gain, 0 .. kTapeEchoMaxLoopGain
   float wet = 0.5f;       // 0 dry .. 1 fully wet
   bool splice = false;    // gate: tape-stop lurch while high
 
@@ -114,6 +126,7 @@ struct TapeEchoCore {
   float coefAge = -1.0f;      // age the two cached values below belong to
   float lpCoef = 0.99f;       // feedback low-pass coefficient
   float satNorm = 1.0f;       // 1 / tanhf(saturator hardness)
+  float fbNorm = 1.0f;        // 1 / tapeEchoSatGain(age)
 
   // `buf`/`n`: caller-owned arena. Size it beyond the max delay time — the
   // gap grows 1 sample/sample during a tape stop, and the extra room is what
@@ -154,7 +167,7 @@ struct TapeEchoCore {
     // clampNanHi: a NaN control must not reach the read index or a state.
     const float ageIn = clampNanHi(age, 0.0f, 1.0f);
     const float wetIn = clampNanHi(wet, 0.0f, 1.0f);
-    const float fbAmt = clampNanHi(feedback, 0.0f, 1.1f);
+    const float fbAmt = clampNanHi(feedback, 0.0f, kTapeEchoMaxLoopGain);
     const float maxGap = (float)(line.len - 2);
     const float targetGap = clampNanHi(timeSec / dt, 1.0f, maxGap);
     if (!primed) {
@@ -180,6 +193,7 @@ struct TapeEchoCore {
       const float aHw = onePoleCoef(fc, 1.0f / kTapeHwFs);
       lpCoef = 1.0f - powf(1.0f - aHw, kTapeHwFs * dt);
       satNorm = 1.0f / tanhf(1.5f + 2.0f * coefAge);
+      fbNorm = 1.0f / tapeEchoSatGain(coefAge);
     }
     const float a2 = ageS * ageS;  // most degradations come in quadratically
 
@@ -239,8 +253,9 @@ struct TapeEchoCore {
     fb = hp;
 
     // softSat also limits what goes on the tape, so even the first repeat is
-    // a little compressed (a 5 V peak comes back at 3.9 V).
-    line.write(softSat(in + fb * fbAmt));
+    // a little compressed (a 5 V peak comes back at 3.9 V). fbNorm cancels
+    // the saturator's small-signal gain: fbAmt is the loop gain.
+    line.write(softSat(in + fb * (fbAmt * fbNorm)));
 
     // --- LED: tape health — steady when new, flickering when worn.
     led = clampf(0.85f - 0.5f * a2 + 0.45f * a2 * flutter, 0.0f, 1.0f) *

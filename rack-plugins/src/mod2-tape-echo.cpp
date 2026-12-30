@@ -23,7 +23,8 @@
 	audio input; here the physically-present-but-dead third knob becomes a
 	proper Mix control and Feedback gets a trimmer beside the button (a spot
 	that is empty on the real panel). The patch keeps both; the firmware
-	saves them in flash.
+	saves them in flash. The feedback is the loop gain for a quiet repeat
+	(0 to 110 %) at any age: the core divides it by its saturator's gain.
 	The button is a plain tap-tempo button: every press is a tap, timed when
 	the button goes down, and taps 30 ms to 2 s apart set the time. On the
 	firmware only a press of 0.6 s or more is a tap (shorter presses belong
@@ -99,7 +100,7 @@ struct TapeEcho : Mod2Module {
 		configParam(TIME_PARAM, 0.f, 1.f, 0.5f, "Delay time (30 ms → 2 s, tape-speed glide)");
 		configParam(AGE_PARAM, 0.f, 1.f, 0.3f, "Tape age (wow/flutter, HF loss, saturation, dropouts)", "%", 0.f, 100.f);
 		configParam(MIX_PARAM, 0.f, 1.f, 0.5f, "Wet/dry mix", "%", 0.f, 100.f);
-		configParam(FEEDBACK_PARAM, 0.f, 1.f, 0.45f, "Feedback (repeats sustain well below 100%)", "%", 0.f, 110.f);
+		configParam(FEEDBACK_PARAM, 0.f, 1.f, 0.45f, "Feedback (loop gain; repeats sustain above 100%)", "%", 0.f, 110.f);
 		configButton(TAP_PARAM, "Tap tempo");
 
 		configInput(TAP_INPUT, "IN1 tap tempo / clock");

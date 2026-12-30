@@ -52,6 +52,10 @@ Key Variables:
 Version History:
   - 1.0 Initial FX platform firmware (maddie synths original, shared
         FxPlatformCore hosting all 16 sc effect cores)
+  - 1.1 Tape Echo: the character knob sets the loop gain, 0.30 + 0.90 *
+        character^2, together with the tape age. The repeats decay up to
+        about 90 % of the knob and sustain above it. Before, a quiet repeat
+        grew without end from about 20 % of the knob.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication

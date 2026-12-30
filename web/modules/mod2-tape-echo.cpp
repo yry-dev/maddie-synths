@@ -21,9 +21,10 @@
 		                               high-frequency loss, and dropouts above
 		                               half way
 		control 2  MIX_CONTROL      -> Wet/dry mix
-		control 3  FEEDBACK_CONTROL -> Feedback, 0 to 1.1. The saturator makes
-		                               the repeats sustain well below 1 (see
-		                               sc::tapeEchoFeedback).
+		control 3  FEEDBACK_CONTROL -> Feedback: the loop gain for a quiet
+		                               repeat, 0 to 1.1 at any age. The
+		                               repeats sustain above 1 (see
+		                               sc::tapeEchoSatGain).
 		control 4  TAP_CONTROL      -> Tap tempo, a momentary button: two taps
 		                               30 ms to 2 s apart set the time
 		input 0    TAP_INPUT        -> Clock: each period sets the time

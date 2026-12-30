@@ -20785,17 +20785,14 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
   const [IN1, IN2, CV] = [0, 1, 2]
 
   // The control laws, as the core's comments state them. The time is
-  // 30 ms * (2 s / 30 ms) ** knob, the feedback 1.1 * knob, and the tape
-  // servo glides the read/write gap to a new time with a 220 ms time
-  // constant: the read rate is 1 + (gap error in seconds) / 0.22 s, held to
-  // 0.3 .. 2.5. The saturator in the loop is tanh(r * d * x) / tanh(r) with
-  // d = 1 + 1.5 * age and r = 1.5 + 2 * age, so its small-signal gain is
-  // r * d / tanh(r).
+  // 30 ms * (2 s / 30 ms) ** knob, and the tape servo glides the read/write
+  // gap to a new time with a 220 ms time constant: the read rate is
+  // 1 + (gap error in seconds) / 0.22 s, held to 0.3 .. 2.5. The feedback is
+  // the small-signal loop gain, 1.1 * knob, at every age: the core divides
+  // it by the gain of its saturator, tanh(r * d * x) / tanh(r) with
+  // d = 1 + 1.5 * age and r = 1.5 + 2 * age.
   const timeSec = (knob) => 0.03 * (2 / 0.03) ** knob
-  const satGain = (age) => {
-    const r = 1.5 + 2 * age
-    return (r * (1 + 1.5 * age)) / Math.tanh(r)
-  }
+  const loopGain = (knob) => 1.1 * knob
   const TAU = 0.22
 
   async function tape({ time = 0.5, age = 0, mix = 1, feedback = 0, sampleRate = SR } = {}) {
@@ -21015,23 +21012,76 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
     for (const f of hz) expect(Math.abs(cents(f, 1000))).toBeLessThan(1)
   })
 
-  // Small repeats grow by feedback * satGain(age) per pass; big ones are
-  // held back by the saturators. Age 0.5 has no dropouts yet.
-  it('scales each small repeat by the feedback times the saturator gain', async () => {
-    for (const [age, knob] of [
-      [0, 0.2],
-      [0, 0.5],
-      [0.5, 0.1],
-    ]) {
-      const want = 1.1 * knob * satGain(age)
-      const engine = await tape({ age, feedback: knob })
-      const got = echoRatio(engine, 100, SR, 0.05)
-      expect(got / want, `age ${age} knob ${knob}`).toBeGreaterThan(0.93)
-      expect(got / want, `age ${age} knob ${knob}`).toBeLessThan(1.07)
-    }
-    const big = echoRatio(await tape({ feedback: 0.5 }), 100, SR, 2.5)
-    expect(big).toBeLessThan(0.92 * 1.1 * 0.5 * satGain(0))
-  })
+  // A small repeat comes back at loopGain(knob) times its level, at every
+  // age: the saturator's own gain (1.66 at age 0, 3.68 at age 0.5) is
+  // divided out. Before, it multiplied the feedback, and this ratio was
+  // 3.68 times too high at age 0.5. Big repeats are held back by the
+  // saturators. Age 0.5 has no dropouts yet.
+  for (const sampleRate of [SR, 44100]) {
+    it(`scales each small repeat by the loop gain, 1.1 * knob, at any age at ${sampleRate} Hz`, async () => {
+      for (const [age, knob] of [
+        [0, 0.2],
+        [0, 0.8],
+        [0.5, 0.2],
+        [0.5, 0.8],
+      ]) {
+        const want = loopGain(knob)
+        const engine = await tape({ age, feedback: knob, sampleRate })
+        const got = echoRatio(engine, 100, sampleRate, 0.05)
+        expect(got / want, `age ${age} knob ${knob}`).toBeGreaterThan(0.93)
+        expect(got / want, `age ${age} knob ${knob}`).toBeLessThan(1.07)
+      }
+      const big = echoRatio(await tape({ feedback: 0.8, sampleRate }), 100, sampleRate, 2.5)
+      expect(big).toBeLessThan(0.92 * loopGain(0.8))
+    })
+  }
+
+  // A -20 dBFS burst (0.5 V) at 50 % and 80 % of the knob: the loop gain
+  // is 0.55 and 0.88, so the repeats die away. Host measurement at
+  // 36,621 Hz, 0.11 s delay: the last repeat above -60 dBFS comes 1.0 s
+  // (50 %) and 4.1 s (80 %) after the burst at age 0, and 1.0 s and 3.3 s
+  // at age 1. 12 s is far past both.
+  for (const sampleRate of [SR, 44100]) {
+    it(`lets the repeats die away at 50 % and 80 % of the feedback knob at ${sampleRate} Hz`, async () => {
+      for (const age of [0, 1]) {
+        for (const knob of [0.5, 0.8]) {
+          const engine = await tape({ time: knobFor(0.11), age, feedback: knob, sampleRate })
+          const burst = sineWave(220, 12, sampleRate, 0.5).map((v, i) => (i < 0.1 * sampleRate ? v : 0))
+          const out = play(engine, burst)
+          // The first repeats are there...
+          expect(span(out.subarray(0.15 * sampleRate, 0.4 * sampleRate)), `age ${age} knob ${knob}`).toBeGreaterThan(
+            0.1,
+          )
+          // ... and below -60 dBFS (5 mV) by the end.
+          expect(span(out.subarray(10 * sampleRate)), `age ${age} knob ${knob}`).toBeLessThan(0.01)
+        }
+      }
+    })
+  }
+
+  // At the top of the knob (loop gain 1.1) a quiet burst grows until the
+  // saturator holds it, and the loop sustains. Host measurement, -40 dBFS
+  // burst, 60 s: a peak of 0.39 of full scale (1.9 V) at age 0 and 0.08
+  // (0.4 V) at age 1, where the saturator's drive is higher. The level is
+  // bounded and stays off the output clamp.
+  for (const sampleRate of [SR, 44100]) {
+    it(`sustains a quiet burst at a bounded level at full feedback for 30 s at ${sampleRate} Hz`, async () => {
+      for (const [age, lo, hi] of [
+        [0, 1.2, 3],
+        [1, 0.2, 1],
+      ]) {
+        const engine = await tape({ time: knobFor(0.11), age, feedback: 1, sampleRate })
+        const burst = sineWave(220, 30, sampleRate, 0.05).map((v, i) => (i < 0.1 * sampleRate ? v : 0))
+        const out = play(engine, burst)
+        expect(out.every(Number.isFinite)).toBe(true)
+        expect(shareAbove(out, 4.99)).toBe(0)
+        const last = out.subarray(29 * sampleRate)
+        const peak = last.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+        expect(peak, `age ${age}`).toBeGreaterThan(lo)
+        expect(peak, `age ${age}`).toBeLessThan(hi)
+      }
+    })
+  }
 
   // The loop's low-pass has, at every rate, the cutoff the hardware gives
   // it at 36,621 Hz. At age 0 the hardware coefficient is clamped at 0.99,
@@ -21218,7 +21268,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
 
   // Full feedback, new and worn tape: the saturators bound the loop. The
   // loop's DC blocker keeps it from settling on an offset: before it, a
-  // short DC pulse left the output at a steady 1.2 V at age 1.
+  // short DC pulse left the output at a steady 1.2 V at age 1. The pulse
+  // grows into a repeat that the saturator holds near 0.4 V at age 1.
   it('stays bounded and moving at full feedback for 10 s, with no DC offset', async () => {
     for (const age of [0, 1]) {
       const { engine } = await load(desc)
@@ -21235,8 +21286,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
       const xs = new Float32Array(30 * sampleRate)
       xs.fill(0.25, 0, Math.round(0.01 * sampleRate))
       const out = play(engine, xs).subarray(28 * sampleRate)
-      expect(span(out)).toBeGreaterThan(1)
-      expect(Math.abs(mean(out)), `${sampleRate} Hz`).toBeLessThan(0.2)
+      expect(span(out)).toBeGreaterThan(0.4)
+      expect(Math.abs(mean(out)), `${sampleRate} Hz`).toBeLessThan(0.05)
     }
   })
 
@@ -24376,33 +24427,80 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     expect(Math.abs(peakIndex(out) / SR - delaySec(0.5, SR))).toBeLessThan(0.002)
   })
 
-  // ---- the firmware's Tape Echo map (feedback = 0.3 + 0.6 * character) ----
+  // ---- Tape Echo: the character knob sets the loop gain ----
 
-  it('Tape Echo: at character 0.1 the repeats of a burst decay in about 2 s', async () => {
-    // A -20 dBFS burst of 0.1 s, then silence, at main 0.30 (an echo every
-    // 0.11 s). Host measurement at 36,621 Hz: 17 repeats, 1.99 s to -60 dBFS.
-    const engine = await fx(A['Tape Echo'], { main: 0.3, char: 0.1 })
-    const burst = sineWave(220, 4, SR, 0.5).map((v, i) => (i < SR * 0.1 ? v : 0))
-    const out = play(engine, burst)
-    alive(out.subarray(0, SR))
-    // Still above -60 dBFS (5 mV) after 1.2 s, gone after 3 s.
-    expect(span(out.subarray(SR * 1.2, SR * 1.4))).toBeGreaterThan(0.01)
-    expect(span(out.subarray(SR * 3))).toBeLessThan(0.01)
-  })
+  // The law: the character knob sets the tape age and the small-signal loop
+  // gain together, gain = 0.30 + 0.90 * character^2 (the tape core divides
+  // out its saturator's gain). The repeats decay up to about 90 % of the
+  // knob and sustain above it.
+  const tapeLoopGain = (char) => 0.3 + 0.9 * char * char
 
-  it('Tape Echo: at character 0.5 a quiet burst grows into a bounded repeat that holds 30 s', async () => {
-    // The loop's saturator has a small-signal gain above 1 / feedback from
-    // about 20 % of the knob, so a repeat grows until the saturator holds it.
-    // Host measurement at 36,621 Hz: 0.625 of full scale after 60 s.
-    const engine = await fx(A['Tape Echo'], { main: 0.3, char: 0.5 })
-    play(engine, sineWave(220, 0.1, SR, 0.5))
-    const held = play(engine, zeros(30))
-    expect(held.every(Number.isFinite)).toBe(true)
-    expect(shareAbove(held, 4.99)).toBe(0)
-    const last = held.subarray(SR * 29)
-    expect(Math.max(...last.map(Math.abs))).toBeGreaterThan(2) // 0.4 of full scale
-    expect(Math.max(...last.map(Math.abs))).toBeLessThan(4.5) // 0.9 of full scale
-  })
+  // Echo 2 over echo 1, by RMS, for a 0.2 s, 100 Hz burst of 0.25 V. The main
+  // knob puts the echo at 0.4 s. The loop's low-pass and DC blocker take
+  // less than 1 % at 100 Hz, and no dropouts come below age 0.5.
+  async function tapeEchoRatio(char, sampleRate = SR) {
+    const main = Math.log(0.4 / 0.03) / Math.log(maxSec(sampleRate) / 0.03)
+    const engine = await fx(A['Tape Echo'], { main, char, sampleRate })
+    const d = Math.round(0.4 * sampleRate)
+    const cv = sineWave(100, 3 * 0.4, sampleRate, 0.25).map((v, i) => (i < 0.2 * sampleRate ? v : 0))
+    const out = play(engine, cv)
+    const w0 = Math.round(0.05 * sampleRate)
+    const w1 = Math.round(0.15 * sampleRate)
+    const e1 = rms(out.subarray(d + w0, d + w1))
+    const e2 = rms(out.subarray(2 * d + w0, 2 * d + w1))
+    expect(e1).toBeGreaterThan(0.05)
+    return e2 / e1
+  }
+
+  // This pins the map: 0.30, 0.36 and 0.53 at character 0, 0.25 and 0.5. A
+  // map linear in the character (0.30 + 0.75 * char, whose top of 1.05
+  // sustained at some rates only) gives 0.49 and 0.68 at 0.25 and 0.5; the
+  // old map, (0.30 + 0.60 * char) times the saturator's gain, gave 0.50,
+  // 1.28 and 2.21.
+  for (const sampleRate of [SR, 44100]) {
+    it(`Tape Echo: each small repeat comes back at 0.30 + 0.90 * character^2 at ${sampleRate} Hz`, async () => {
+      for (const char of [0, 0.25, 0.5]) {
+        const got = await tapeEchoRatio(char, sampleRate)
+        const want = tapeLoopGain(char)
+        expect(got / want, `character ${char}: ${got.toFixed(3)}`).toBeGreaterThan(0.95)
+        expect(got / want, `character ${char}: ${got.toFixed(3)}`).toBeLessThan(1.05)
+      }
+    })
+  }
+
+  // A -20 dBFS burst at 50 % and 80 % of the knob: loop gain 0.53 and 0.88.
+  // Host measurement at 36,621 Hz, main 0.3 (an echo every 0.11 s): the
+  // last repeat above -60 dBFS comes 1.0 s and 3.5 s after the burst.
+  for (const sampleRate of [SR, 44100]) {
+    it(`Tape Echo: the repeats die away at 50 % and 80 % of the character knob at ${sampleRate} Hz`, async () => {
+      for (const char of [0.5, 0.8]) {
+        const engine = await fx(A['Tape Echo'], { main: 0.3, char, sampleRate })
+        const burst = sineWave(220, 12, sampleRate, 0.5).map((v, i) => (i < sampleRate * 0.1 ? v : 0))
+        const out = play(engine, burst)
+        alive(out.subarray(0, sampleRate))
+        expect(span(out.subarray(sampleRate * 0.15, sampleRate * 0.4)), `character ${char}`).toBeGreaterThan(0.1)
+        // Below -60 dBFS (5 mV) by the end.
+        expect(span(out.subarray(sampleRate * 10)), `character ${char}`).toBeLessThan(0.01)
+      }
+    })
+  }
+
+  // At the top (loop gain 1.2, age 1) a quiet burst grows until the
+  // saturator holds it, at every rate. Host measurement, -40 dBFS burst,
+  // 60 s: a peak of 0.099 to 0.107 of full scale (about 0.5 V) at 8 kHz to
+  // 192 kHz. A top of 1.05 decayed to silence at 48 kHz.
+  for (const sampleRate of [SR, 44100, 96000, 192000]) {
+    it(`Tape Echo: at the top of the character knob a quiet burst sustains, bounded, for 30 s at ${sampleRate} Hz`, async () => {
+      const engine = await fx(A['Tape Echo'], { main: 0.3, char: 1, sampleRate })
+      const burst = sineWave(220, 30, sampleRate, 0.05).map((v, i) => (i < sampleRate * 0.1 ? v : 0))
+      const out = play(engine, burst)
+      expect(out.every(Number.isFinite)).toBe(true)
+      expect(shareAbove(out, 4.99)).toBe(0)
+      const peak = out.subarray(sampleRate * 29).reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+      expect(peak).toBeGreaterThan(0.25)
+      expect(peak).toBeLessThan(1.5)
+    })
+  }
 
   // ---- fixes in FxPlatformCore ----
 

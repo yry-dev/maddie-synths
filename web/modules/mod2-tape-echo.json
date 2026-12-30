@@ -1,7 +1,7 @@
 {
   "slug": "mod2-tape-echo",
   "name": "Tape Echo",
-  "description": "Tape Echo: a worn-tape delay for the audio on the CV jack. The first knob sets the time (30 ms to 2 s); a change glides with a tape-speed pitch bend. The second knob ages the tape: wow and flutter, saturation, high-frequency loss and, past half way, dropouts. The third knob is the mix, and the small knob the feedback; the repeats sustain well below full feedback, sooner on older tape. Two taps of the button or a clock on IN1 set the time, and a gate on IN2 stops the tape until it lurches back.",
+  "description": "Tape Echo: a worn-tape delay for the audio on the CV jack. The first knob sets the time (30 ms to 2 s); a change glides with a tape-speed pitch bend. The second knob ages the tape: wow and flutter, saturation, high-frequency loss and, past half way, dropouts. The third knob is the mix, and the small knob the feedback, the loop gain from 0 to 110 %: the repeats decay below about 100 % and sustain above it (above 105 % on the oldest tape). Two taps of the button or a clock on IN1 set the time, and a gate on IN2 stops the tape until it lurches back.",
   "panel": { "svg": "mod2-tape-echo.svg", "width": 19.8, "height": 128.5 },
   "controls": [
     {
@@ -40,7 +40,7 @@
     },
     {
       "index": 3,
-      "name": "Feedback (repeats sustain well below 100%)",
+      "name": "Feedback (loop gain; repeats sustain above 100%)",
       "type": "knob",
       "x": 14.71,
       "y": 78.57,

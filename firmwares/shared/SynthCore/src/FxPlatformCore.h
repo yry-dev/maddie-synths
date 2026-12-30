@@ -514,17 +514,15 @@ struct FxPlatformCore {
                          ? clampf(clockPeriod * delayFxClockRatio(pot1), 0.010f, maxSec)
                          : tapeEchoTimeSec(pot1, maxSec);
         // Worn tape gives more repeats: the character knob raises the age and
-        // the feedback together. This is the firmware's map and its sound.
-        // The loop's saturator has a small-signal gain of (1.5 + 2 age) *
-        // (1 + 1.5 age) / tanh(1.5 + 2 age), 1.65 at age 0 and 8.75 at age 1
-        // (see tapeEchoFeedback()). So from about 20 % of the knob a quiet
-        // repeat grows until the saturator holds it, and the loop sustains
-        // (about 0.6 of full scale at 50 %, measured at 36,621 Hz); below that
-        // the repeats decay. Whether the map should keep the loop gain below 1
-        // over more of the knob is the owner's open decision; mod2-tape-echo
-        // has the same loop.
+        // the loop gain together. The core cancels its saturator's gain, so
+        // tape.feedback is the small-signal loop gain: 0.30 + 0.90 * char^2,
+        // 0.30 at the bottom and 1.2 at the top. Repeats decay up to about
+        // 90 % of the knob and sustain above it at every rate. A linear map
+        // put the top at 1.05, where the loop's own losses at age 1 (the
+        // low-pass and the dropouts) made it sustain at some rates and decay
+        // at 48 kHz.
         tape.age = pot2;
-        tape.feedback = 0.30f + 0.60f * pot2;
+        tape.feedback = 0.30f + 0.90f * pot2 * pot2;
         break;
 
       case FX_FLANGER:
