@@ -28,7 +28,9 @@
 	when it goes down; the firmware waits for the release of a short press.
 	The firmware blinks the LED to show the new curve's number after a change,
 	and it holds a pot's value after a shift layer until the pot crosses that
-	value again; the Rack port needs neither.
+	value again; the Rack port needs neither. As on the firmware, the audio
+	input goes through a DC blocker with an 11.67 Hz corner
+	(sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.

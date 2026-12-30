@@ -652,6 +652,18 @@ function dryMirror(sampleRate) {
 // state, so the rounding of the jack values does not add up. A test that
 // gives the core a click, a step or a steady level uses feed(); the input DC
 // blocker would otherwise let it decay. reset() goes with a wm_reset().
+//
+// A steady level makes the jack value ramp: about 73 V per second for each
+// volt the core gets. Nothing clamps the jack, but the glue takes a jack
+// value of 50,000 V or more as a bad sample (sc::audioIn), and the copy and
+// the wasm then go apart. A steady 5 V gets there after about 137 s.
+// inputDcJack() stops a test well before that.
+function inputDcJack(jack) {
+  if (!(Math.abs(jack) < 4e4))
+    throw new Error(`the input DC tracker's jack value ran away to ${jack} V; shorten the test`)
+  return jack
+}
+
 function inputDcTracker(sampleRate) {
   const dt = f(1 / sampleRate)
   const a = f(Math.exp(f(f(f(Math.log(f(0.998))) * f(150000000 / 4096)) * dt)))
@@ -674,7 +686,7 @@ function inputDcTracker(sampleRate) {
           step(f(v / 5))
           return v
         }
-        const jack = f((x1 + (v / 5 / g - a * y1)) * 5)
+        const jack = inputDcJack(f((x1 + (v / 5 / g - a * y1)) * 5))
         step(f(jack / 5))
         return jack
       })
@@ -719,7 +731,7 @@ function steadySource(volts, sampleRate) {
       const want = volts / 5 / g
       for (let i = 0; i < n; i++) {
         // The jack's value, and what the glue makes of it: f(volts / 5).
-        const jack = f((x1 + (want - a * y1)) * 5)
+        const jack = inputDcJack(f((x1 + (want - a * y1)) * 5))
         const x = f(jack / 5)
         const y = f(f(x - x1) + f(a * y1))
         x1 = x
@@ -24062,8 +24074,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     const { engine, run, freeze } = await freezer({ source: saw(110, 4), mode: AVERAGED })
     expect(span(run(0.2).out)).toBeGreaterThan(5)
     engine.setSource(CV, 'off')
-    // The input DC blocker's tail reaches exactly 0 about 0.65 s after the
-    // input stops (it snaps below 1e-20).
+    // The input DC blocker's tail takes about 0.65 s to fall under the level
+    // where the core's output becomes exactly 0.
     run(0.8)
     expect(run(1).out.every((v) => v === 0)).toBe(true)
     // The running average of Averaged has decayed to 0 by now.

@@ -22,7 +22,9 @@
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control, and
 	the button's long-press tap-tempo is dropped (patch a clock into IN1
-	instead). The LFO shape persists in the patch (firmware: flash).
+	instead). The LFO shape persists in the patch (firmware: flash). As on the
+	firmware, the audio input goes through a DC blocker with an 11.67 Hz corner
+	(sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.

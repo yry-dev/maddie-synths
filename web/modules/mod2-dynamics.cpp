@@ -44,8 +44,8 @@
 	divergence from the firmware that the Rack module's header lists applies
 	here too (the third knob is the dry blend; the output trim is fixed at
 	unity; the button acts when it goes down; the LED does not blink the
-	mode's number; IN1 and IN2 use voltage thresholds; the input has no DC
-	blocker). The web module adds these:
+	mode's number; IN1 and IN2 use voltage thresholds). The web module adds
+	these:
 
 	- The mode is also a setting. In the Rack module the mode is button state
 	  only, and the panel does not show it. Here the button and the setting
