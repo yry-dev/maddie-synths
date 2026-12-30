@@ -115,10 +115,14 @@ sc::TapeEchoCore core;
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger tapButton;
 
-bool clockSeen = false;    // a tick has come, so clockTimer measures a period
-float clockTimer = 0.f;    // seconds since the last IN1 edge
+// Samples since the last IN1 edge and since the last button tap, counted
+// in whole samples as the firmware and the Rack module count them. A float
+// timer that adds dt on each sample was 96 samples (2 ms) off for a 2 s
+// clock at 48 kHz. UINT32_MAX means "no edge yet".
+uint32_t clockSamples = UINT32_MAX;
+uint32_t clockLimit = (uint32_t)(TAPE_SEC * 48000.f);  // 3 s: longest period
 float clockPeriod = 0.f;   // measured IN1 period (0 = no clock)
-float tapTimer = 1e6f;     // seconds since the last button tap
+uint32_t tapSamples = UINT32_MAX;
 float tapTimeSec = 0.f;    // 0 = no tap override active
 float lastTimeKnob = -1.f; // moving the knob reclaims it from the tap
 
@@ -141,6 +145,7 @@ void wm_init(float sampleRate) {
 	// buffer length follows the rate.
 	const uint32_t n = (uint32_t)(TAPE_SEC * fs) + 16;
 	arenaLen = n < ARENA_MAX ? n : ARENA_MAX;
+	clockLimit = (uint32_t)(TAPE_SEC * fs);
 	wm_reset();
 }
 
@@ -153,9 +158,8 @@ void wm_reset() {
 
 	clockTrigger.reset();
 	tapButton.reset();
-	clockSeen = false;
-	clockTimer = 0.f;
-	tapTimer = 1e6f;
+	clockSamples = UINT32_MAX;
+	tapSamples = UINT32_MAX;
 	lastTimeKnob = -1.f;
 	lights[TAPE_LIGHT] = 0.f;
 }
@@ -194,10 +198,11 @@ void wm_process(int n) {
 	// Button tap tempo: the interval between the last two presses. Controls
 	// are constant across a block, so the edge test runs once per block.
 	if (tapButton.process(controls[TAP_CONTROL] > 0.5f)) {
-		if (tapTimer >= 0.030f && tapTimer <= MAX_DELAY_SEC) tapTimeSec = tapTimer;
-		tapTimer = 0.f;
+		const float interval = (float) tapSamples * dt;
+		if (tapSamples < UINT32_MAX && interval >= 0.030f && interval <= MAX_DELAY_SEC) tapTimeSec = interval;
+		tapSamples = 0;
 	}
-	tapTimer += (float) n * dt;
+	tapSamples = tapSamples < UINT32_MAX - (uint32_t) n ? tapSamples + (uint32_t) n : UINT32_MAX;
 
 	// Moving the time knob reclaims it from any tap override.
 	const float timeKnob = controls[TIME_CONTROL];
@@ -216,19 +221,18 @@ void wm_process(int n) {
 		// rules that replace the Rack module's isConnected(). Same
 		// thresholds as the Rack module's SchmittTrigger.
 		const bool tick = clockTrigger.process(inputs[TAP_INPUT][s], 0.1f, 1.f);
-		if (clockSeen) {
-			clockTimer += dt;
+		if (clockSamples < UINT32_MAX) {
+			clockSamples++;
 			if (tick) {
-				if (clockTimer < TAPE_SEC) clockPeriod = clockTimer;
-				clockTimer = 0.f;
-			} else if (clockTimer >= TAPE_SEC ||
-			           (clockPeriod > 0.f && clockTimer >= clockPeriod * CLOCK_LOST_PERIODS)) {
-				clockSeen = false;
+				if (clockSamples < clockLimit) clockPeriod = (float) clockSamples * dt;
+				clockSamples = 0;
+			} else if (clockSamples >= clockLimit ||
+			           (clockPeriod > 0.f && (float) clockSamples * dt >= clockPeriod * CLOCK_LOST_PERIODS)) {
+				clockSamples = UINT32_MAX;
 				clockPeriod = 0.f;
 			}
 		} else if (tick) {
-			clockSeen = true;
-			clockTimer = 0.f;
+			clockSamples = 0;
 		}
 
 		if (clockPeriod > 0.f)

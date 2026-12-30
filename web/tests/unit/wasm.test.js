@@ -20895,6 +20895,14 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
     return (2 * Math.hypot(re, im)) / ys.length
   }
 
+  // A clock of our own: a 5 V pulse of 1 ms every `period` samples.
+  function pulses(length, period, sampleRate) {
+    const xs = new Float32Array(length)
+    const width = Math.round(0.001 * sampleRate)
+    for (let i = 0; i < length; i++) if (i % period < width) xs[i] = 5
+    return xs
+  }
+
   // The knob that gives a delay of `sec`.
   const knobFor = (sec) => Math.log(sec / 0.03) / Math.log(2 / 0.03)
 
@@ -21130,8 +21138,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
 
   // A clock on IN1 sets the time to its period: 0.5 s at the bench's
   // 120 BPM. The first tick only starts the timer. Four periods with no tick
-  // give the time back to the knob. The glue adds dt to a float timer, as the
-  // Rack module does, so the period is off by up to 2 samples at 48 kHz.
+  // give the time back to the knob. The glue counts the period in whole
+  // samples, as the firmware does.
   it('follows the bench clock at 120 BPM on IN1, and lets it go when it stops', async () => {
     const { engine } = await load(desc)
     engine.setControl(AGE, 0)
@@ -21150,11 +21158,37 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo
       const out = Float32Array.from([...first.outs[0], ...rest.outs[0]])
       return out.findIndex((v) => v > 1)
     }
-    expect(Math.abs(echoStart() - 0.5 * SR)).toBeLessThan(3)
+    expect(Math.abs(echoStart() - 0.5 * SR)).toBeLessThan(2)
     engine.setSource(IN1, 'off')
     renderJacks(engine, 5)
-    expect(Math.abs(echoStart() - timeSec(0.5) * SR)).toBeLessThan(3)
+    expect(Math.abs(echoStart() - timeSec(0.5) * SR)).toBeLessThan(2)
   })
+
+  // A slow clock puts the echo on the beat to within one sample. A float
+  // timer that adds dt on each sample was off by 31 samples for a 1 s clock
+  // at 48 kHz, and by 96 samples (1 s) and 323 samples (2 s) at 96 kHz. The
+  // time is held at 2 s, which hides a long error on a 2 s clock, so 1.9 s
+  // tests a long period too.
+  for (const sampleRate of [SR, 96000]) {
+    it(`puts the echo on the beat of a 1 s, a 1.9 s and a 2 s clock at ${sampleRate} Hz`, async () => {
+      for (const sec of [1, 1.9, 2]) {
+        const period = Math.round(sec * sampleRate)
+        // Start near the clock's time, so the tape glide is short.
+        const engine = await tape({ time: knobFor(sec * 0.99), sampleRate })
+        // The first tick (at one period) starts the timer, the second sets
+        // the time; then 2 s for the glide, and the click on a beat.
+        const at = 3 * period + Math.round(2 * sampleRate)
+        const length = at + period + Math.round(0.01 * sampleRate)
+        const cv = new Float32Array(length)
+        cv[at] = 2.5
+        const out = play(engine, cv, { in1: pulses(length, period, sampleRate) })
+        const echo = out.subarray(at + Math.round(period / 2))
+        const got = peakIndex(echo) + at + Math.round(period / 2) - at
+        expect(Math.abs(echo[peakIndex(echo)]), `${sec} s`).toBeGreaterThan(1)
+        expect(Math.abs(got - period), `${sec} s: ${got - period} samples`).toBeLessThanOrEqual(1)
+      }
+    })
+  }
 
   // Two taps set the time to their interval; a move of the Time knob gives
   // it back. The glue reads the button once per block, so the interval is a

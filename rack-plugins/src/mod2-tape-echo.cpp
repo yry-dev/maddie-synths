@@ -82,12 +82,15 @@ struct TapeEcho : Mod2Module {
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger tapButton;
-	// Seconds since the last IN1 edge. It starts at TAPE_SEC, so the first
-	// edge after a cable goes in only starts the measurement (the firmware
-	// does the same).
-	float clockTimer = TAPE_SEC;
+	// Samples since the last IN1 edge and since the last button tap, counted
+	// in whole samples as the firmware counts them. A float timer that adds
+	// the sample time on each sample was 96 samples (2 ms) off for a 2 s
+	// clock at 48 kHz. UINT32_MAX means "no edge yet", so the first edge
+	// after a cable goes in only starts the measurement (the firmware does
+	// the same).
+	uint32_t clockSamples = UINT32_MAX;
+	uint32_t tapSamples = UINT32_MAX;
 	float clockPeriod = 0.f;   // measured IN1 period (0 = none yet)
-	float tapTimer = 1e6f;     // seconds since the last button tap
 	float tapTimeSec = 0.f;    // 0 = no tap override active
 	float lastTimeKnob = -1.f; // moving the knob reclaims it from the tap
 
@@ -126,29 +129,33 @@ struct TapeEcho : Mod2Module {
 		core.reset();
 		tapTimeSec = 0.f;
 		clockPeriod = 0.f;
-		clockTimer = TAPE_SEC;
+		clockSamples = UINT32_MAX;
 	}
 
 	void process(const ProcessArgs& args) override {
 		// Button tap tempo: the interval between the last two presses.
-		tapTimer += args.sampleTime;
+		if (tapSamples < UINT32_MAX)
+			tapSamples++;
 		if (tapButton.process(params[TAP_PARAM].getValue() > 0.5f)) {
-			if (tapTimer >= 0.030f && tapTimer <= MAX_DELAY_SEC)
-				tapTimeSec = tapTimer;
-			tapTimer = 0.f;
+			const float interval = tapSamples * args.sampleTime;
+			if (tapSamples < UINT32_MAX && interval >= 0.030f && interval <= MAX_DELAY_SEC)
+				tapTimeSec = interval;
+			tapSamples = 0;
 		}
 
 		// IN1 tap/clock: each measured period sets the time directly.
 		if (inputs[TAP_INPUT].isConnected()) {
-			clockTimer += args.sampleTime;
+			const uint32_t clockLimit = (uint32_t)(TAPE_SEC * args.sampleRate);
+			if (clockSamples < clockLimit)
+				clockSamples++;
 			if (clockTrigger.process(inputs[TAP_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockTimer < TAPE_SEC)
-					clockPeriod = clockTimer;
-				clockTimer = 0.f;
+				if (clockSamples < clockLimit)
+					clockPeriod = clockSamples * args.sampleTime;
+				clockSamples = 0;
 			}
 		}
 		else {
-			clockTimer = TAPE_SEC;
+			clockSamples = UINT32_MAX;
 			clockPeriod = 0.f;
 		}
 

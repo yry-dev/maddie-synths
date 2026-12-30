@@ -81,7 +81,8 @@ struct TapeEchoCore {
   static constexpr float kCtrlSmoothHz = 25.0f;
   // Feedback DC blocker corner: the 11.66 Hz of sc::DcBlocker at kTapeHwFs.
   // Without it the loop held a DC offset of up to 3.3 V after a burst, once
-  // the loop gain passed 1 (see tapeEchoFeedback).
+  // the loop gain passed 1 (see tapeEchoFeedback). On each pass it takes
+  // 0.35 dB and 16 degrees at 40 Hz: the bass of the repeats thins a little.
   static constexpr float kLoopHpHz = 11.66f;
   // The feedback low-pass coefficient is computed again only when the
   // smoothed age has moved this far (0.4 % of the cutoff), so that pot noise
@@ -173,7 +174,7 @@ struct TapeEchoCore {
       // gives at kTapeHwFs (clamped at 0.99 below age 0.17, where the filter
       // is almost open), turned into the cutoff that coefficient really has,
       // then into the coefficient for this rate. The hardware keeps its
-      // value to within 1.5e-5 of output; at 96 kHz the loop at age 0 lost
+      // value to within 2e-4 of output; at 96 kHz the loop at age 0 lost
       // 3 dB at 12 kHz per pass before this rule and now loses 0.4 dB.
       const float fc = 8000.0f * powf(1200.0f / 8000.0f, coefAge);
       const float aHw = onePoleCoef(fc, 1.0f / kTapeHwFs);
