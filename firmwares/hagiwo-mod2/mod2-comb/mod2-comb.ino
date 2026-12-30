@@ -7,7 +7,8 @@ firmwares/mod2-fx/README.md). POT1 tunes the comb frequency (20 Hz - 2 kHz,
 semitone-quantized by default), POT2 sets a bipolar feedback: CCW is a negative
 comb (odd harmonics, hollow / square-ish), centre is none, CW is a positive
 comb (full harmonic series). Push the feedback to the extremes and the comb
-rings, then self-oscillates into a soft-limited sine-ish drone. Short button
+rings for seconds; it does not self-oscillate (the loop gain stops at 0.998).
+Short button
 presses cycle the mode: Feedback (resonant) / Feedforward (non-resonant notches)
 / Both (nested all-pass shimmer). A long press toggles semitone-quantize vs
 free-tune. Hold BUTTON + turn POT1 for wet/dry mix, hold BUTTON + turn POT2 for

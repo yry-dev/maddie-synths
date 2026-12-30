@@ -12,12 +12,16 @@
 // one, tuned, playable comb.) Three modes:
 //   FEEDBACK    — y = in + g·y[n-N]: resonant peaks at every harmonic of the
 //                 tuned frequency; positive g = full harmonic series, negative
-//                 g = odd-only (hollow, square-ish). At |g|→1 it self-oscillates
-//                 into a sine-ish drone (soft-limited, never clips).
+//                 g = odd-only (hollow, square-ish), an octave lower. |g| stops
+//                 at 0.998 and the in-loop limiter has a gain of at most 1, so
+//                 the loop never self-oscillates: at the extremes a low note
+//                 rings for many seconds, and loud input stays soft-limited.
 //   FEEDFORWARD — y = in + g·x[n-N]: non-resonant comb (flanger-like notches),
 //                 always stable regardless of g.
 //   BOTH        — a Schroeder all-pass (feedforward + feedback nested on one
-//                 delay): flat magnitude, dispersive "shimmer" ring.
+//                 delay): flat magnitude except for a narrow notch at the
+//                 tuned note and its harmonics (the loop is not lossless),
+//                 dispersive "shimmer" ring.
 // A one-pole low-pass in the feedback path (damping) rolls off the ring's high
 // end so high feedback settles into a rounded, sine-ish tone instead of a buzz.
 // Pitch is expected pre-quantized when the caller wants it — see combFreqHz().
@@ -27,6 +31,9 @@
 // lowest tuned frequency (combArenaSamples()). The fractional (interpolated)
 // read keeps the tuning in-tune between integer sample steps, and the delay
 // length is one-pole smoothed so sweeping the tune knob glides without clicks.
+// The damping low-pass delays the loop too, so the line is shortened by the
+// low-pass's phase delay at the fundamental (dampDelay()); without that, full
+// damping rang 17 cents flat at 20 Hz and 140 cents flat at 200 Hz.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -44,7 +51,7 @@ namespace sc {
 
 // Comb topology (BUTTON short-press cycles these on hardware).
 enum CombMode : uint8_t {
-  COMB_FEEDBACK = 0,     // resonant comb (rings / self-oscillates)
+  COMB_FEEDBACK = 0,     // resonant comb (rings, never self-oscillates)
   COMB_FEEDFORWARD = 1,  // non-resonant comb (notches, always stable)
   COMB_BOTH = 2,         // nested all-pass (dispersive shimmer)
   COMB_MODE_COUNT = 3
@@ -54,8 +61,9 @@ enum CombMode : uint8_t {
 constexpr float kCombMinFreq = 20.0f;
 constexpr float kCombMaxFreq = 2000.0f;
 
-// Near-unity so the feedback extremes ring/self-oscillate; the in-loop
-// soft-limiter (softSat) keeps that bounded rather than clipping.
+// Near unity, so the feedback extremes ring for seconds. Below 1, so the
+// loop never self-oscillates; the in-loop soft-limiter (softSat) keeps a
+// loud ring bounded rather than clipping.
 constexpr float kCombMaxFeedback = 0.998f;
 
 // POT1 -> tuned frequency (Hz). `quantize` snaps to the nearest equal-tempered
@@ -100,6 +108,9 @@ struct CombCore {
   float wetSmooth = 0.5f;            // smoothed wet/dry
   float loopLp = 0.0f;               // one-pole LP state in the feedback path
   float energy = 0.0f;               // smoothed |wet| for the LED
+  float dampCoef = 0.99f;            // loop low-pass coefficient (cached)
+  float dampCoefFor = -1.0f;         // dampSmooth that dampCoef was made for
+  float dampCoefDt = 0.0f;           // dt that dampCoef was made for
   bool primed = false;               // first-sample smoother snap
 
   // `buf`/`n`: caller-owned arena (combArenaSamples() long).
@@ -116,6 +127,7 @@ struct CombCore {
     wetSmooth = wet;
     loopLp = 0.0f;
     energy = 0.0f;
+    dampCoefFor = -1.0f;
     primed = false;
   }
 
@@ -128,39 +140,98 @@ struct CombCore {
     return (x < 1e-15f && x > -1e-15f) ? 0.0f : x;
   }
 
+  // Phase delay, in samples, of the loop low-pass y += a (x - y) at `w`
+  // radians per sample. The loop rings where the line plus this delay is one
+  // period, so the line is this much shorter than fs / f. No trig call: the
+  // sine and cosine are Taylor series (w stays below about 0.6 here, where
+  // they are exact to float precision), and the arctangent is the
+  // Abramowitz & Stegun 4.4.49 polynomial (error below 1e-5 rad).
+  static float dampDelay(float a, float w) {
+    const float w2 = w * w;
+    const float sinW =
+        w * (1.0f - w2 * (1.0f / 6.0f) *
+                        (1.0f - w2 * (1.0f / 20.0f) * (1.0f - w2 * (1.0f / 42.0f))));
+    const float oneMinusCos =
+        w2 * 0.5f *
+        (1.0f - w2 * (1.0f / 12.0f) * (1.0f - w2 * (1.0f / 30.0f) * (1.0f - w2 * (1.0f / 56.0f))));
+    const float b = 1.0f - a;
+    const float y = b * sinW;               // >= 0
+    const float x = a + b * oneMinusCos;    // > 0, so the angle is 0 .. pi/2
+    const bool swap = y > x;
+    const float t = swap ? x / y : y / x;   // 0 .. 1
+    const float t2 = t * t;
+    float ang = t * (0.9998660f +
+                     t2 * (-0.3302995f +
+                           t2 * (0.1801410f + t2 * (-0.0851330f + t2 * 0.0208351f))));
+    if (swap) ang = 0.5f * kPi - ang;
+    return ang / w;
+  }
+
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
-    // Target delay length for the tuned frequency (samples).
-    const float dTarget =
-        clampf((1.0f / dt) / freqHz, 2.0f, (float)(line.len - 2));
+    // A NaN or an infinity has no int16 value for the line, and with feedback
+    // it would circulate for good.
+    in = audioIn(in);
 
     if (!primed) {  // snap the smoothers so startup doesn't chirp/zip
-      delaySmooth = dTarget;
       fbSmooth = feedback;
       dampSmooth = damping;
       wetSmooth = wet;
-      primed = true;
     }
 
-    // One-pole smooth every user param (no zipper) and the delay time (glide,
-    // click-free tune sweeps).
-    delaySmooth += (dTarget - delaySmooth) * onePoleCoef(20.0f, dt);
+    // One-pole smooth every user param (no zipper). Near its target each
+    // smoother snaps to it: a smoother whose target is 0 (feedback at the
+    // center, mix or damping at 0) would otherwise decay into the subnormal
+    // range and stay there. The error is below 1e-6.
     fbSmooth += (feedback - fbSmooth) * onePoleCoef(30.0f, dt);
+    if (fabsf(feedback - fbSmooth) < 1e-6f) fbSmooth = feedback;
     dampSmooth += (damping - dampSmooth) * onePoleCoef(30.0f, dt);
+    if (fabsf(damping - dampSmooth) < 1e-6f) dampSmooth = damping;
     wetSmooth += (wet - wetSmooth) * onePoleCoef(30.0f, dt);
-
-    const float fb = fbKill ? 0.0f : fbSmooth;
+    if (fabsf(wet - wetSmooth) < 1e-6f) wetSmooth = wet;
 
     // Damping = a one-pole low-pass in the loop; more damping -> lower cutoff.
-    const float cutoff = mapClampf(dampSmooth, 0.0f, 1.0f, 14000.0f, 300.0f);
-    const float dampCoef = onePoleCoef(cutoff, dt);
+    // onePoleCoef() is 2 pi fc dt clamped at 0.99, which reaches the clamp
+    // below 5.8 kHz at 36,621 Hz: the first 60 % of the damping travel did
+    // nothing on the hardware, and the cutoff moved with the sample rate.
+    // 1 - exp(-2 pi fc dt) puts the pole where the cutoff says at any rate.
+    // expf() runs only while the damping moves (the snap above stops it).
+    if (dampSmooth != dampCoefFor || dt != dampCoefDt) {
+      const float cutoff = mapClampf(dampSmooth, 0.0f, 1.0f, 14000.0f, 300.0f);
+      dampCoef = 1.0f - expf(-kTwoPi * cutoff * dt);
+      dampCoefFor = dampSmooth;
+      dampCoefDt = dt;
+    }
+
+    // Target delay length for the tuned frequency (samples), less the phase
+    // delay of the low-pass at the fundamental. Negative feedback rings an
+    // octave lower, so its fundamental is half the tuned frequency.
+    // clampNanHi: a NaN frequency must not reach the read index.
+    // Only the Feedback ring drops an octave with negative feedback. In
+    // Feedforward and Both the notch stays at the tuned note.
+    const float fund =
+        (mode == COMB_FEEDBACK && feedback < 0.0f) ? 0.5f * freqHz : freqHz;
+    const float dTarget =
+        clampNanHi((1.0f / dt) / freqHz - dampDelay(dampCoef, kTwoPi * fund * dt),
+                   2.0f, (float)(line.len - 2));
+
+    // The delay time glides (click-free tune sweeps).
+    if (!primed) {
+      delaySmooth = dTarget;
+      primed = true;
+    }
+    delaySmooth += (dTarget - delaySmooth) * onePoleCoef(20.0f, dt);
+
+    const float fb = fbKill ? 0.0f : fbSmooth;
 
     float wetSig;
     switch (mode) {
       case COMB_FEEDFORWARD: {
-        // Non-resonant: delay a copy of the dry input and mix it back.
-        line.write(in);
+        // Non-resonant: delay a copy of the dry input and mix it back. Read
+        // before write, as the other modes do: read(1) is the last sample
+        // written, so a read after the write was one sample short.
         const float delayed = line.read(delaySmooth);
+        line.write(in);
         loopLp += (delayed - loopLp) * dampCoef;
         loopLp = fdenorm(loopLp);
         wetSig = softSat(in + fb * loopLp);
@@ -188,7 +259,11 @@ struct CombCore {
       }
     }
 
-    energy += (fabsf(wetSig) - energy) * onePoleCoef(6.0f, dt);
+    const float mag = fabsf(wetSig);
+    energy += (mag - energy) * onePoleCoef(6.0f, dt);
+    // In silence the LED level would decay into the subnormal range and stay
+    // there. Near its input it snaps to it; the error is below 1e-6.
+    if (fabsf(mag - energy) < 1e-6f) energy = mag;
 
     return in + (wetSig - in) * wetSmooth;
   }

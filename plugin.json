@@ -489,6 +489,17 @@
         "Effect",
         "Phaser"
       ]
+    },
+    {
+      "slug": "mod2-comb",
+      "name": "Comb",
+      "description": "Tuned comb filter: a single precise, playable feedforward/feedback comb with bipolar feedback (positive = full harmonic series, negative = hollow odd-only) that rings for seconds at the extremes, soft-limited, plus a nested all-pass mode and feedback-path damping. Port of the mod2-comb firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Filter",
+        "Physical modeling"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -523,17 +534,6 @@
         "Effect",
         "Physical modeling",
         "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-comb",
-      "name": "Comb",
-      "description": "Tuned comb filter: a single precise, playable feedforward/feedback comb with bipolar feedback (positive = full harmonic series, negative = hollow odd-only) that rings and self-oscillates into a soft-limited drone, plus a nested all-pass mode and feedback-path damping. Port of the mod2-comb firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Filter",
-        "Physical modeling"
       ]
     },
     {

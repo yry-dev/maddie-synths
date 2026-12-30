@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <CombCore.h>  // Shared comb DSP (also used by mod2-comb firmware)
 
 /*
 	Comb — tuned feedforward / feedback comb filter.
 
-	Port of firmwares/mod2-comb/mod2-comb.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-comb/mod2-comb.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Comb firmware:
@@ -27,11 +24,25 @@
 	second shift layer (hold BUTTON + turn POT2 = damping) has no spare knob on
 	the 4 HP panel, so Damping lives in the context menu, as does the firmware's
 	long-press semitone-quantize toggle. The mode + quantize flag persist in the
-	patch (firmware: flash).
+	patch (firmware: flash, with the mix and the damping).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press (under 600 ms), toggles
+	the quantize on a long press, and makes POT1 and POT2 pick up their old
+	values after a shift turn. The LED only follows the resonant energy; the
+	firmware also blinks the new mode's number on it, and two flashes for a
+	quantize toggle. IN2 uses a voltage threshold (high above 1 V); the
+	firmware reads it as a digital pin. The firmware DC-blocks its audio
+	input to remove the ADC's bias; a Rack input is already bipolar, so here
+	the input goes to the core as it is. That matters with positive feedback:
+	at full feedback, a 50 mV offset on the input gives about 1.5 V of offset
+	at the output.
+	The delay arena is sized for Rack's engine rate; the firmware runs at
+	36,621 Hz. The core sets the tuning and the damping cutoff in hertz, so
+	they are the same at any rate.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-comb/mod2-comb.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-comb/mod2-comb.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

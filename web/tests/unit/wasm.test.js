@@ -17042,6 +17042,457 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behav
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-comb')
+  const [TUNE, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [MODE_SETTING, QUANTIZE_SETTING, DAMP_SETTING] = [0, 1, 2]
+  const [FB, FF, BOTH] = [0, 1, 2]
+  const noise = (level = 5) => ['audio', { wave: 3, pitch: 110, level, mode: 0 }]
+
+  // The mappings, as the core's comments state them. With Quantize off the
+  // tune is 20 * 100 ** knob Hz, and the feedback is linear from -0.998 to
+  // +0.998.
+  const tuneHz = (knob) => 20 * 100 ** knob
+  const knobFor = (hz) => Math.log(hz / 20) / Math.log(100)
+  const feedbackOf = (pot) => (pot - 0.5) * 2 * 0.998
+
+  // damp is the Damping setting's step: 0 to 10, each 10 %.
+  async function comb({ tune = 0.5, feedback = 1, mix = 1, mode = FB, quantize = 0, damp = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TUNE, tune)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(QUANTIZE_SETTING, quantize)
+    engine.setSetting(DAMP_SETTING, damp)
+    return engine
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN2 low unless `in2` gives it. Returns the output and the
+  // LED after each block.
+  function play(engine, xs, in2 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      if (in2) engine.inputs[IN2].buf.set(in2.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the Mode button. The bench holds a press for one
+  // block of its own process(), so the press goes through it.
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  // One click of `volts` at sample 0, then silence.
+  function click(sampleRate, seconds, volts = 2.5) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    xs[0] = volts
+    return xs
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  // The signal under a Hann window, so that a strong partial does not leak
+  // onto its neighbors.
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+
+  // The ring that one click makes: the output from 3 periods after the
+  // click, at least 40 periods or 0.5 s long.
+  function ring(engine, fundHz, sampleRate) {
+    const period = sampleRate / fundHz
+    const out = play(engine, click(sampleRate, Math.max(0.5, 40 / fundHz) + 3 / fundHz))
+    return out.subarray(Math.round(3 * period))
+  }
+
+  // Output power over input power at `freq`, in dB, for a sine of our own
+  // after 0.3 s to settle.
+  function toneGainDb(engine, freq, sampleRate = SR, volts = 1) {
+    const xs = sineWave(freq, 0.8, sampleRate, volts)
+    const out = play(engine, xs)
+    const from = Math.round(0.3 * sampleRate)
+    expect(span(xs.subarray(from))).toBeGreaterThan(1.9 * volts)
+    return 10 * Math.log10(powerAt(out.subarray(from), freq, sampleRate) / powerAt(xs.subarray(from), freq, sampleRate))
+  }
+
+  it('starts with the audio source on the CV jack, at Feedback, Quantize on and 30 % damping', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([FB, 1, 3])
+  })
+
+  // A click at full feedback rings at the tuned pitch. The damping low-pass
+  // in the loop delays the ring; the core shortens the line by that delay.
+  // Without that, full damping rang 17 cents flat at 20 Hz and 140 cents
+  // flat at 200 Hz. Full damping kills a high note in a few periods, so it
+  // has no pitch to measure there.
+  for (const sampleRate of [SR, 44100]) {
+    it(`rings at 20 * 100 ** knob Hz after a click, with no damping and with full damping, at ${sampleRate} Hz`, async () => {
+      for (const [damp, knobs, tol] of [
+        [0, [0, 0.25, 0.5, 0.75, 1], 3],
+        [10, [0, 0.25, 0.5], 6],
+      ]) {
+        for (const knob of knobs) {
+          const want = tuneHz(knob)
+          const engine = await comb({ tune: knob, damp, sampleRate })
+          const r = ring(engine, want, sampleRate)
+          expect(span(r), `damp ${damp} knob ${knob}`).toBeGreaterThan(0.01)
+          const c = cents(peakHz(r, want, sampleRate), want)
+          expect(Math.abs(c), `damp ${damp} knob ${knob}: ${c.toFixed(2)} cents`).toBeLessThan(tol)
+        }
+      }
+    })
+  }
+
+  it('rings an octave lower with negative feedback, with full damping too', async () => {
+    for (const damp of [0, 10]) {
+      for (const knob of [0.25, 0.5]) {
+        const want = tuneHz(knob) / 2
+        const engine = await comb({ tune: knob, feedback: 0, damp })
+        const r = ring(engine, want, SR)
+        expect(span(r)).toBeGreaterThan(0.01)
+        const c = cents(peakHz(r, want, SR), want)
+        expect(Math.abs(c), `damp ${damp} knob ${knob}: ${c.toFixed(2)} cents`).toBeLessThan(6)
+      }
+    }
+  })
+
+  it('snaps the tune to semitones above 20 Hz while Quantize is on', async () => {
+    // Knob 0.51 is 210.9 Hz free: 41 semitones above 20 Hz, 211.9 Hz, is
+    // the nearest.
+    const want = 20 * 2 ** (41 / 12)
+    const free = tuneHz(0.51)
+    const on = ring(await comb({ tune: 0.51, quantize: 1 }), want, SR)
+    expect(Math.abs(cents(peakHz(on, want, SR), want))).toBeLessThan(2)
+    const off = ring(await comb({ tune: 0.51, quantize: 0 }), free, SR)
+    expect(Math.abs(cents(peakHz(off, free, SR), free))).toBeLessThan(2)
+  })
+
+  it('rings every harmonic with positive feedback, and only the odd ones of half the pitch with negative', async () => {
+    const f0 = 220
+    const tune = knobFor(f0)
+    const db = (r, hz) => 10 * Math.log10(powerAt(hann(r), hz, SR))
+    const pos = ring(await comb({ tune }), f0, SR)
+    const neg = ring(await comb({ tune, feedback: 0 }), f0 / 2, SR)
+    expect(span(pos)).toBeGreaterThan(0.05)
+    expect(span(neg)).toBeGreaterThan(0.05)
+    // Positive: 220, 440, 660, 880 Hz all ring, and the odd multiples of
+    // 110 Hz between them do not.
+    const posHarm = [1, 2, 3, 4].map((k) => db(pos, k * f0))
+    const posGaps = [1, 3, 5, 7].map((k) => db(pos, (k * f0) / 2))
+    expect(Math.min(...posHarm) - Math.max(...posGaps)).toBeGreaterThan(30)
+    // Negative: 110, 330, 550, 770 Hz ring, and 220, 440, 660 Hz do not.
+    const negOdd = [1, 3, 5, 7].map((k) => db(neg, (k * f0) / 2))
+    const negEven = [2, 4, 6].map((k) => db(neg, (k * f0) / 2))
+    expect(Math.min(...negOdd) - Math.max(...negEven)).toBeGreaterThan(30)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`gives each pass around the loop the feedback times the last, at ${sampleRate} Hz`, async () => {
+      // The sum of the samples in one pass is the click times the loop's
+      // gain at DC, which is the feedback: the damping low-pass and the
+      // interpolation pass DC at a gain of 1. So the ring decays by the
+      // feedback each period, and T60 is -3 / log10(|feedback|) periods. A
+      // quiet click keeps the soft limiter in the loop out of the way.
+      const f0 = 220
+      const d = sampleRate / f0
+      const pass = (out, k) =>
+        out.subarray(Math.round((k - 0.5) * d), Math.round((k + 0.5) * d)).reduce((a, v) => a + v, 0)
+      for (const pot of [0, 0.1, 0.25, 0.4, 0.6, 0.75, 0.9, 1]) {
+        const fb = feedbackOf(pot)
+        const engine = await comb({ tune: knobFor(f0), feedback: pot, sampleRate })
+        const out = play(engine, click(sampleRate, 0.05, 0.5))
+        const first = pass(out, 1)
+        const second = pass(out, 2)
+        expect(Math.abs(first), `pot ${pot}`).toBeGreaterThan(0.4 * Math.abs(fb))
+        expect(Math.abs(first / 0.5 - fb), `pot ${pot}`).toBeLessThan(0.01 * Math.abs(fb) + 0.002)
+        expect(Math.abs(second / first - fb), `pot ${pot}`).toBeLessThan(0.01 * Math.abs(fb) + 0.002)
+      }
+    })
+  }
+
+  it('gives no ring with the Feedback knob at its center, or while IN2 is above 1 V', async () => {
+    const d = SR / 220
+    const after = (out) => out.subarray(Math.round(0.5 * d)).reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+    const center = play(await comb({ tune: knobFor(220), feedback: 0.5 }), click(SR, 0.05))
+    expect(center[0]).toBeGreaterThan(2)
+    expect(after(center)).toBe(0)
+    const open = play(await comb({ tune: knobFor(220) }), click(SR, 0.05))
+    expect(after(open)).toBeGreaterThan(1)
+    // The core smooths the feedback, so the gate takes hold at once but
+    // the knob would glide.
+    const kill = play(
+      await comb({ tune: knobFor(220) }),
+      click(SR, 0.05),
+      new Float32Array(Math.round(0.05 * SR)).fill(1.1),
+    )
+    expect(kill[0]).toBeGreaterThan(2)
+    expect(after(kill)).toBe(0)
+  })
+
+  it('shortens the ring of the high harmonics with damping, and barely the fundamental, at 48 and 96 kHz', async () => {
+    // The 13th harmonic of 220 Hz and the fundamental, from 0.05 to 0.35 s
+    // after the click. 30 % damping is a 9.9 kHz cutoff. The core used to
+    // clamp the low-pass coefficient at 0.99, so at 48 kHz any cutoff above
+    // 7.6 kHz did nothing. The interpolation in the line also damps the high
+    // harmonics, by an amount that moves with the fraction of the delay, so
+    // the two rates do not give the same drop.
+    const f0 = 220
+    async function drop(damp, sampleRate, k) {
+      const r = play(await comb({ tune: knobFor(f0), damp, sampleRate }), click(sampleRate, 0.4))
+      const part = (a, b) => hann(r.subarray(Math.round(a * sampleRate), Math.round(b * sampleRate)))
+      const early = powerAt(part(0.05, 0.15), k * f0, sampleRate)
+      const late = powerAt(part(0.25, 0.35), k * f0, sampleRate)
+      expect(early).toBeGreaterThan(0)
+      return 10 * Math.log10(early / late)
+    }
+    for (const sampleRate of [SR, 96000]) {
+      const high = (await drop(3, sampleRate, 13)) - (await drop(0, sampleRate, 13))
+      const low = (await drop(3, sampleRate, 1)) - (await drop(0, sampleRate, 1))
+      expect(high, `${sampleRate} Hz`).toBeGreaterThan(5)
+      expect(Math.abs(low), `${sampleRate} Hz`).toBeLessThan(1)
+    }
+  })
+
+  it('stays bounded at full feedback of either sign, still moves after 10 s, and dies to exactly 0 V in silence', async () => {
+    // The feedback stops at 0.998 and the soft limiter in the loop has a
+    // gain of at most 1, so the comb never self-oscillates: with no input
+    // the ring ends. The int16 line ends it at exactly 0.
+    for (const pot of [0, 1]) {
+      const engine = await comb({ tune: knobFor(220), feedback: pot })
+      engine.setSource(CV, ...noise())
+      const r = renderJacks(engine, 10)
+      expect(span(r.ins[CV])).toBeGreaterThan(9)
+      expect(r.outs[0].every(Number.isFinite)).toBe(true)
+      expect(shareAbove(r.outs[0], 4.99), `pot ${pot}`).toBeLessThan(0.01)
+      const tail = r.outs[0].subarray(r.outs[0].length - SR / 2)
+      expect(span(tail), `pot ${pot}`).toBeGreaterThan(4)
+      expect(Math.abs(mean(tail)), `pot ${pot}`).toBeLessThan(0.1)
+      const quiet = play(engine, new Float32Array(12 * SR))
+      expect(span(quiet.subarray(0, SR)), `pot ${pot}`).toBeGreaterThan(0.1)
+      expect(
+        quiet.slice(-BLOCK).every((v) => v === 0),
+        `pot ${pot}`,
+      ).toBe(true)
+    }
+  })
+
+  it('stays silent from silence at full feedback', async () => {
+    for (const pot of [0, 1]) {
+      const out = play(await comb({ feedback: pot }), new Float32Array(2 * SR))
+      expect(out.every((v) => v === 0)).toBe(true)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`cuts notches at odd multiples of half the pitch in Feedforward, at ${sampleRate} Hz`, async () => {
+      // y = x + 0.998 x[n - d]: a notch where the delayed copy is half a
+      // period late, and +6 dB where it is a whole period late. The read
+      // used to come after the write, a sample short: at 2 kHz the notch sat
+      // 73 cents sharp at 48 kHz.
+      for (const knob of [0.5, 0.75, 1]) {
+        const f0 = tuneHz(knob)
+        const engine = await comb({ tune: knob, mode: FF, sampleRate })
+        expect(toneGainDb(engine, f0 / 2, sampleRate), `knob ${knob}`).toBeLessThan(-25)
+        expect(toneGainDb(engine, (3 * f0) / 2, sampleRate), `knob ${knob}`).toBeLessThan(-20)
+        expect(toneGainDb(engine, f0, sampleRate), `knob ${knob}`).toBeGreaterThan(5)
+      }
+    })
+  }
+
+  it('keeps the Feedforward notch on the tuned note with negative feedback and damping', async () => {
+    // With negative feedback the notch is at the tuned note. The Feedback
+    // ring drops an octave there, and the damping compensation used that
+    // lower note for every mode: the notch sat 13 cents sharp at 80% damping.
+    // A notch on the note is as deep 30 cents below it as 30 cents above.
+    const f0 = tuneHz(1)
+    const engine = await comb({ tune: 1, feedback: 0, mode: FF, damp: 8 })
+    const below = toneGainDb(engine, f0 * 2 ** (-30 / 1200), SR)
+    const above = toneGainDb(engine, f0 * 2 ** (30 / 1200), SR)
+    const on = toneGainDb(engine, f0, SR)
+    expect(on).toBeLessThan(Math.min(below, above))
+    // 0.35 dB apart with the notch on the note; 1.8 dB with the old rule.
+    expect(Math.abs(below - above)).toBeLessThan(1)
+  })
+
+  it('passes noise at an even level in Both, the nested all-pass, where Feedback peaks by tens of dB', async () => {
+    // A quiet input keeps the soft limiter out of the way. The damping
+    // low-pass in the loop would make Both a notch comb, so damping is 0.
+    const f0 = 220
+    const freqs = []
+    for (let f = 60; f < 8000; f *= 1.07) freqs.push(f)
+    for (const f of [1, 2, 3, 5].map((k) => k * f0)) freqs.push(f, f * 1.5)
+    async function spread(mode, pot) {
+      const engine = await comb({ tune: knobFor(f0), feedback: pot, mode })
+      engine.setSource(CV, ...noise(0.05))
+      renderJacks(engine, 0.5)
+      const r = renderJacks(engine, 4)
+      expect(span(r.ins[CV])).toBeGreaterThan(0.09)
+      const gains = freqs.map((f) => {
+        let pin = 0
+        let pout = 0
+        for (let a = 0; a + 8192 <= r.ins[CV].length; a += 8192) {
+          pin += powerAt(hann(r.ins[CV].subarray(a, a + 8192)), f, SR)
+          pout += powerAt(hann(r.outs[0].subarray(a, a + 8192)), f, SR)
+        }
+        return 10 * Math.log10(pout / pin)
+      })
+      return [Math.min(...gains), Math.max(...gains)]
+    }
+    for (const pot of [0, 0.75, 1]) {
+      const [lo, hi] = await spread(BOTH, pot)
+      expect(lo, `pot ${pot}`).toBeGreaterThan(-3)
+      expect(hi, `pot ${pot}`).toBeLessThan(3)
+    }
+    const [lo, hi] = await spread(FB, 1)
+    expect(hi - lo).toBeGreaterThan(20)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    for (const mode of [FB, FF, BOTH]) {
+      const engine = await comb({ mix: 0, mode })
+      engine.setSource(CV, ...noise())
+      const r = renderJacks(engine, 0.3)
+      expect(span(r.ins[CV])).toBeGreaterThan(9)
+      expect(worstDiff(r.outs[0], r.ins[CV]), `mode ${mode}`).toBeLessThan(1e-5)
+    }
+  })
+
+  it('lights the LED with the ring, and puts it at exactly 0 after 10 s of silence', async () => {
+    // The LED level must reach 0, not stop on a subnormal number. The
+    // feedback, mix and damping smoothers snap the same way, but they do not
+    // reach the output when they are near 0, so no test here can see them.
+    const engine = await comb({ tune: knobFor(220) })
+    const loud = play(engine, sineWave(220, 0.5, SR, 1))
+    expect(loud.lights.at(-1)).toBeGreaterThan(0.9)
+    play(engine, new Float32Array(BLOCK))
+    runSilent(engine, 10)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('plays on after a NaN on the audio input in Feedforward and in Both', async () => {
+    // The shared NaN test runs Feedback, the default mode. A NaN used to
+    // reach the line as a full-scale int16 value and stay in the LED level
+    // for good.
+    for (const mode of [FF, BOTH]) {
+      const engine = await comb({ tune: knobFor(220), feedback: 0.75, mode })
+      engine.setSource(CV, 'voltage', { volts: NaN })
+      const bad = renderJacks(engine, 0.1)
+      expect(bad.outs[0].every(Number.isFinite)).toBe(true)
+      expect(shareAbove(bad.outs[0], 4.9), `mode ${mode}`).toBe(0)
+      engine.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 2, mode: 0 })
+      renderJacks(engine, 0.3)
+      const r = renderJacks(engine, 0.3)
+      expect(span(r.outs[0]), `mode ${mode}`).toBeGreaterThan(1)
+      expect(shareAbove(r.outs[0], 4.9), `mode ${mode}`).toBe(0)
+      expect(Number.isFinite(engine.lights()[0]), `mode ${mode}`).toBe(true)
+    }
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Feedback, Feedforward, Both, Feedback', async () => {
+    const engine = await comb({ damp: 5 })
+    // The button's trigger starts uninitialized: one block with it up first.
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [FF, BOTH, FB]) {
+      press(engine)
+      expect(engine.settings()).toEqual([want, 0, 5])
+    }
+  })
+
+  it('sounds the mode that the button picked, and steps on from the mode that the setting picked', async () => {
+    // Negative feedback tuned to 400 Hz: at 400 Hz, Feedforward cuts a deep
+    // notch, Feedback dips by 1 / (1 + 0.998), about -6 dB, and Both passes
+    // it at 0 dB.
+    const engine = await comb({ tune: knobFor(400), feedback: 0 })
+    renderJacks(engine, BLOCK / SR)
+    press(engine)
+    expect(engine.settings()[0]).toBe(FF)
+    expect(toneGainDb(engine, 400)).toBeLessThan(-25)
+    engine.setSetting(MODE_SETTING, BOTH)
+    press(engine)
+    expect(engine.settings()[0]).toBe(FB)
+    expect(Math.abs(toneGainDb(engine, 400, SR, 0.5) - 20 * Math.log10(1 / 1.998))).toBeLessThan(0.5)
+  })
+
+  it('ignores a mode outside 0 to 2 and a damping outside 0 to 10', async () => {
+    const engine = await comb({ mode: BOTH, damp: 4 })
+    for (const v of [-1, 3]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DAMP_SETTING, v)
+    expect(engine.settings()).toEqual([BOTH, 0, 4])
+  })
+
+  it('clears the delay line and goes back to Feedback, Quantize on and 30 % damping on reset', async () => {
+    const engine = await comb({ mode: FF, damp: 8 })
+    engine.setSource(CV, ...noise())
+    expect(span(renderJacks(engine, 0.2).outs[0])).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([FB, 1, 3])
+    // A line that kept its audio would ring on in silence.
+    const out = play(engine, new Float32Array(4096))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // The tune and the mix have defaults above 0 (200 Hz and 0.5). A NaN
+    // clamped to 0 would give 20 Hz and a dry output. The core also keeps a
+    // NaN frequency out of the delay index, but the glue never passes it
+    // one, so no test here can see that.
+    const nan = await comb({ tune: 1, feedback: 1, mix: 1, quantize: 1, damp: 3 })
+    for (const c of [TUNE, FEEDBACK, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await comb({ tune: 0.5, feedback: 0.5, mix: 0.5, quantize: 1, damp: 3 })
+    nan.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 5, mode: 0 })
+    ref.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 5, mode: 0 })
+    const a = renderJacks(nan, 0.5)
+    const b = renderJacks(ref, 0.5)
+    expect(span(a.ins[CV])).toBeGreaterThan(9)
+    expect(worstDiff(a.outs[0], a.ins[CV])).toBeGreaterThan(0.5)
+    expect(worstDiff(a.outs[0], b.outs[0])).toBe(0)
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.
