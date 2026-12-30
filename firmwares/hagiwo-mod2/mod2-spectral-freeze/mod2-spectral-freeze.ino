@@ -74,6 +74,18 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include <Mod2Common.h>           // Shared MOD2 pin map, PWM-audio setup, helpers
 #include <SpectralFreezeCore.h>   // Shared DSP (also used by rack-plugins/src/mod2-spectral-freeze.cpp)
 
+/* Timing switch. Set it to 1 (here, or with -DMOD2_TIMING_DEBUG=1) to print
+   the worst and the average time of one frame (one FFT + IFFT hop) and the
+   ring-buffer faults over USB serial, once a second; see README.md. Off by
+   default: with 0 the compiler leaves out every line of it, and the
+   firmware is the same as without it. */
+#ifndef MOD2_TIMING_DEBUG
+#define MOD2_TIMING_DEBUG 0
+#endif
+#if MOD2_TIMING_DEBUG
+#include "hardware/timer.h"  // time_us_32()
+#endif
+
 /* ============================== constants ============================== */
 constexpr float POT_MOVE_THRESHOLD = 0.04f;   // pot travel that counts as "moved"
 constexpr uint32_t SHORT_PRESS_MS  = 600;     // max length of a mode-cycle press
@@ -109,6 +121,13 @@ volatile float   g_outRing[RING];
 volatile uint32_t g_inHead = 0, g_inTail = 0;    // ISR writes head, loop reads tail
 volatile uint32_t g_outHead = 0, g_outTail = 0;  // loop writes head, ISR reads tail
 
+#if MOD2_TIMING_DEBUG
+/* ISR -> loop: ring faults since boot. Only the ISR writes them; loop()
+   reads each one whole and prints the change since its last print. */
+volatile uint32_t g_outUnderruns = 0;  // the output ring was empty: a 0 went out
+volatile uint32_t g_inDrops = 0;       // the input ring was full: a sample was lost
+#endif
+
 /* Volatile shadows: loop() writes, ISR/loop read. */
 volatile float   g_wet = 1.0f;
 volatile uint8_t g_mode = sc::SPFREEZE_SINGLE;
@@ -135,6 +154,11 @@ void __isr onPwmWrap()
     g_inRing[g_inHead] = in;
     g_inHead = inNext;
   }
+#if MOD2_TIMING_DEBUG
+  else {
+    g_inDrops++;
+  }
+#endif
 
   /* --- IN1 rising edge -> request a fresh spectrum capture ------------ */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
@@ -150,6 +174,11 @@ void __isr onPwmWrap()
     out = g_outRing[g_outTail];
     g_outTail = (g_outTail + 1) & RING_MASK;
   }
+#if MOD2_TIMING_DEBUG
+  else {
+    g_outUnderruns++;
+  }
+#endif
   out = sc::clampf(out, -1.0f, 1.0f);
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
                      (uint16_t)((out + 1.0f) * mod2::PWM_MID + 0.5f));
@@ -179,6 +208,9 @@ static float readPotGuarded(uint8_t pin)
  * ==================================================================== */
 void setup()
 {
+#if MOD2_TIMING_DEBUG
+  Serial.begin(115200);
+#endif
   pinMode(A0, INPUT);                       // shimmer / wet-dry (shifted)
   pinMode(A1, INPUT);                       // tilt
   pinMode(A2, INPUT);                       // audio input
@@ -322,6 +354,40 @@ static void scanPanel()
  *  input/output rings decouple this from the audio ISR. loop() runs on
  *  core 0 with the ISR; the README plans to move it to core 1.
  * ==================================================================== */
+#if MOD2_TIMING_DEBUG
+/* Frame times in microseconds since the last print; loop() alone writes
+   them. A frame includes the time the audio ISR takes from it. */
+static uint32_t frameWorstUs = 0, frameSumUs = 0, frameCount = 0;
+
+/* Once a second: the worst and the average frame time since the last print
+   (then both start again), and the ring faults since the last print. One
+   hop of 256 samples is 6.99 ms. */
+static void printTiming()
+{
+  static uint32_t lastPrintMs = 0;
+  static uint32_t lastUnderruns = 0, lastDrops = 0;
+  const uint32_t now = millis();
+  if (now - lastPrintMs < 1000) return;
+  lastPrintMs = now;
+
+  const uint32_t underruns = g_outUnderruns;
+  const uint32_t drops = g_inDrops;
+  Serial.print("frame us: worst ");
+  Serial.print(frameWorstUs);
+  Serial.print(" avg ");
+  Serial.print(frameCount ? (float)frameSumUs / (float)frameCount : 0.0f, 1);
+  Serial.print(" (budget 6991) frames ");
+  Serial.print(frameCount);
+  Serial.print(" | underruns ");
+  Serial.print(underruns - lastUnderruns);
+  Serial.print(" dropped ");
+  Serial.println(drops - lastDrops);
+  lastUnderruns = underruns;
+  lastDrops = drops;
+  frameWorstUs = frameSumUs = frameCount = 0;
+}
+#endif
+
 void loop()
 {
   const float dt = 1.0f / mod2::AUDIO_FS;
@@ -337,7 +403,18 @@ void loop()
     const float in = g_inRing[g_inTail];
     g_inTail = (g_inTail + 1) & RING_MASK;
 
+#if MOD2_TIMING_DEBUG
+    const uint32_t t0 = time_us_32();
+#endif
     const float out = core.process(in, dt);
+#if MOD2_TIMING_DEBUG
+    if (core.rover == 0) {  // this sample ran a frame: one FFT + one IFFT
+      const uint32_t us = time_us_32() - t0;
+      if (us > frameWorstUs) frameWorstUs = us;
+      frameSumUs += us;
+      frameCount++;
+    }
+#endif
 
     const uint32_t outNext = (g_outHead + 1) & RING_MASK;
     if (outNext != g_outTail) {       // push if the output ring has room
@@ -348,4 +425,8 @@ void loop()
 
   /* --- panel / LED / flash (cheap, runs between pumps) ---------------- */
   scanPanel();
+
+#if MOD2_TIMING_DEBUG
+  printTiming();
+#endif
 }

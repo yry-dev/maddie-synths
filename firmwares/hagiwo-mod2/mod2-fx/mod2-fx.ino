@@ -89,6 +89,17 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include <Mod2Common.h>      // Shared MOD2 pin map, PWM-audio setup and helpers
 #include <FxPlatformCore.h>  // Shared FX platform (also used by rack-plugins/src/mod2-fx.cpp)
 
+/* Timing switch. Set it to 1 (here, or with -DMOD2_TIMING_DEBUG=1) to print
+   the worst and the average time of one audio interrupt over USB serial,
+   once a second; see README.md. Off by default: with 0 the compiler leaves
+   out every line of it, and the firmware is the same as without it. */
+#ifndef MOD2_TIMING_DEBUG
+#define MOD2_TIMING_DEBUG 0
+#endif
+#if MOD2_TIMING_DEBUG
+#include "hardware/timer.h"  // time_us_32()
+#endif
+
 /* ============================== constants ============================== */
 constexpr float POT_MOVE_THRESHOLD = 0.04f;   // pot travel that counts as "moved"
 constexpr uint32_t SHORT_PRESS_MS  = 350;     // <= this = "next algorithm"
@@ -133,6 +144,16 @@ volatile bool    g_algoReq   = false;
 volatile uint8_t g_algoReqTo = 0;
 volatile bool    g_actionReq = false;
 
+#if MOD2_TIMING_DEBUG
+/* ISR -> loop: interrupt times in microseconds. The ISR runs on the same
+   core as loop(), so loop() reads and clears the first three with
+   interrupts off. The worst time of each algorithm counts from boot. */
+volatile uint32_t g_isrWorstUs = 0;
+volatile uint32_t g_isrSumUs   = 0;
+volatile uint32_t g_isrCount   = 0;
+volatile uint32_t g_isrWorstUsOf[sc::FX_ALGO_COUNT] = {0};
+#endif
+
 /* =======================================================================
  *  PWM interrupt service routine (~36.6 kHz)
  *  All DSP + core-state mutation happens here so loop() only ever writes the
@@ -141,6 +162,9 @@ volatile bool    g_actionReq = false;
  * ==================================================================== */
 void __isr onPwmWrap()
 {
+#if MOD2_TIMING_DEBUG
+  const uint32_t t0 = time_us_32();
+#endif
   /* --- audio input: sample the CV jack at the audio rate ------------- */
   const int raw = analogRead(mod2::CV_PIN);
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
@@ -172,8 +196,55 @@ void __isr onPwmWrap()
                      force >= 0 ? (uint16_t)force
                                 : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
+#if MOD2_TIMING_DEBUG
+  /* The sample that swaps the algorithm clears the arena: it counts for
+     the incoming algorithm. */
+  const uint32_t us = time_us_32() - t0;
+  if (us > g_isrWorstUs) g_isrWorstUs = us;
+  const uint8_t a = core.algorithm();
+  if (us > g_isrWorstUsOf[a]) g_isrWorstUsOf[a] = us;
+  g_isrSumUs += us;
+  g_isrCount++;
+#endif
+
   pwm_clear_irq(sliceIRQ);
 }
+
+#if MOD2_TIMING_DEBUG
+/* Once a second: the worst and the average interrupt time since the last
+   print (then both start again), the algorithm that runs now (its blink
+   code, index + 1), and the worst time of each algorithm since boot. One
+   audio period is 27.3 us. */
+static void printTiming()
+{
+  static uint32_t lastPrintMs = 0;
+  const uint32_t now = millis();
+  if (now - lastPrintMs < 1000) return;
+  lastPrintMs = now;
+
+  noInterrupts();
+  const uint32_t worst = g_isrWorstUs;
+  const uint32_t sum = g_isrSumUs;
+  const uint32_t count = g_isrCount;
+  g_isrWorstUs = 0;
+  g_isrSumUs = 0;
+  g_isrCount = 0;
+  interrupts();
+
+  Serial.print("isr us: worst ");
+  Serial.print(worst);
+  Serial.print(" avg ");
+  Serial.print(count ? (float)sum / (float)count : 0.0f, 2);
+  Serial.print(" (budget 27.3) algo ");
+  Serial.print(core.algorithm() + 1);
+  Serial.print(" | worst by algo since boot:");
+  for (uint8_t i = 0; i < sc::FX_ALGO_COUNT; i++) {
+    Serial.print(' ');
+    Serial.print(g_isrWorstUsOf[i]);
+  }
+  Serial.println();
+}
+#endif
 
 /* =======================================================================
  *  Guarded pot read — the ISR reads A2 through the same ADC mux (see the
@@ -193,6 +264,9 @@ static float readPotGuarded(uint8_t pin)
  * ==================================================================== */
 void setup()
 {
+#if MOD2_TIMING_DEBUG
+  Serial.begin(115200);
+#endif
   pinMode(A0, INPUT);                       // main / wet-dry (shifted)
   pinMode(A1, INPUT);                       // character
   pinMode(A2, INPUT);                       // audio input
@@ -335,4 +409,8 @@ void loop()
     EEPROM.commit();
     dirty = false;
   }
+
+#if MOD2_TIMING_DEBUG
+  printTiming();
+#endif
 }
