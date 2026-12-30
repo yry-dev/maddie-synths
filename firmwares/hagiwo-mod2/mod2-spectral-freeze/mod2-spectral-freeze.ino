@@ -16,9 +16,10 @@ while frozen and breathes at the shimmer rate.
 
 Because a 1024-pt FFT cannot run inside the audio ISR, the ISR only samples the
 ADC into a lock-free input ring and streams the output ring to the PWM DAC; the
-heavy phase-vocoder frames run in loop() (on hardware this belongs on core 1,
-per the README) with the two rings acting as the ping-pong hop buffers. DSP
-lives in the shared sc::SpectralFreezeCore (also used by the VCV Rack port).
+heavy phase-vocoder frames run in loop(), on core 0 with the ISR (the README
+plans to move them to core 1), with the two rings acting as the ping-pong hop
+buffers. DSP lives in the shared sc::SpectralFreezeCore (also used by the VCV
+Rack port).
 
 Key Variables:
   A0 -> Shimmer (phase-randomisation depth) (BTN held: wet/dry mix)
@@ -93,13 +94,14 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-sc::SpectralFreezeCore core;   // ~49 KB of tables + STFT buffers
+sc::SpectralFreezeCore core;   // ~38 KB of tables + STFT buffers
 sc::DcBlocker dcBlock;               // removes the ADC's unipolar bias
 
 /* Lock-free SPSC rings decouple the audio ISR (core 0) from the heavy FFT
-   frame work in loop() (also on core 0 for now): the ISR fills g_inRing and drains
-   g_outRing; loop() drains g_inRing through the core and fills g_outRing. Sized
-   well past one FFT frame so the periodic 1024-pt burst never underruns. */
+   frame work in loop() (also on core 0; the README plans core 1): the ISR
+   fills g_inRing and drains g_outRing; loop() drains g_inRing through the
+   core and fills g_outRing. Sized well past one FFT frame so the periodic
+   1024-pt burst never underruns. */
 constexpr uint32_t RING = 4096;      // power of two, > 2 * FFT frame
 constexpr uint32_t RING_MASK = RING - 1;
 volatile float   g_inRing[RING];
@@ -317,8 +319,8 @@ static void scanPanel()
 
 /* =======================================================================
  *  Main loop — pump the STFT (heavy FFT frames) and scan the panel. The
- *  input/output rings decouple this from the audio ISR (this belongs on
- *  core 1 on hardware, per the README).
+ *  input/output rings decouple this from the audio ISR. loop() runs on
+ *  core 0 with the ISR; the README plans to move it to core 1.
  * ==================================================================== */
 void loop()
 {

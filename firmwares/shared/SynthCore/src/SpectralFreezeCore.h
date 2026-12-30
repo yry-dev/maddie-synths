@@ -8,21 +8,21 @@
 //
 // Freeze the *spectrum* rather than the waveform: an STFT analyses the input,
 // and on freeze the per-bin magnitudes are held while each bin's phase keeps
-// advancing (by the frequency the bin measured before the freeze, plus optional
-// random jitter). The result is an endless, motionless-yet-alive pad captured
-// from any instant of sound. Resynthesis is an inverse FFT + windowed
-// 75%-overlap-add, so the unfrozen path reconstructs the input to unity, and
-// the freeze engages with a click-free Cartesian-domain crossfade.
+// advancing (by its nominal centre-bin rate + optional random jitter). The
+// result is an endless, motionless-yet-alive pad captured from any instant of
+// sound. Resynthesis is an inverse FFT + windowed 75%-overlap-add, so the
+// unfrozen path reconstructs the input to unity, and the freeze engages with a
+// click-free Cartesian-domain crossfade.
 //
-// Each spectral peak advances by its measured frequency (its phase change over
-// one hop), and the bins around it keep their phase offset to it (identity
-// phase locking). The old centre-frequency advance put a frozen 440 Hz sine on
-// the nearest bin centres: -43 cents at 36,621 Hz, -73 cents at 48 kHz, +110
-// cents at 96 kHz, 4 dB quieter, with the bins beating 22 dB deep. Now a frozen
-// sine holds its level and its pitch: within 0.01 cent from 440 Hz up at 36,621
-// to 48 kHz, 0.2 cent at 110 Hz on the hardware (2 cents at 48 kHz, where
-// 110 Hz is only 2.3 bins from DC), with a level ripple under 0.5 dB, and no
-// change in level after 10 minutes.
+// Because each bin plays at its centre frequency, a frozen tone moves to the
+// bin centres nearest to it (each bin is fs/1024 wide: 35.8 Hz on the hardware,
+// 46.9 Hz at 48 kHz), weighted by the window: a 440 Hz sine freezes at 429 and
+// 465 Hz on the hardware, and those bins beat 22 dB deep at the bin spacing.
+// That beating is the "alive" motion of the freeze; it is the sound of the
+// firmware, so keep it. With no shimmer every bin advances k * pi/2 per hop,
+// so the frozen sound is an exact loop of 1024 samples. The DC bin does not
+// move, so a tone under about one bin wide freezes partly as an offset: a
+// frozen 20 Hz sine of 0.5 sits at -0.26 on average on the hardware.
 //
 // Signal flow (classic phase vocoder):
 //   input --window--> FFT --[hold mag / advance phase]--> IFFT --window--> OLA
@@ -33,19 +33,20 @@
 //   - Hop H = 256 samples. Latency = N = 1024 samples (28.0 ms at 36,621 Hz,
 //     21.3 ms at 48 kHz, 10.7 ms at 96 kHz): the unfrozen output is the input
 //     delayed by exactly N samples, to -132 dB.
-//   - The frame is set in samples, so the frame length in ms and the bin width
-//     in Hz move with the sample rate (35.8 Hz bins at 36,621 Hz, 46.9 Hz at
-//     48 kHz, 93.8 Hz at 96 kHz). Every time and rate that the hop sets (the
-//     freeze attack, the AVG smoothing, the DRIFT walk, the capture crossfade,
-//     the shimmer and the LED) scales with the hop length, so it keeps its
-//     value in seconds; the tilt keeps its pivot and slope in Hz. At
-//     kSpectralHwRate all of them are exactly the old per-hop constants.
+//   - The frame is 1024 samples at every rate, so the frame length and the
+//     latency in ms and the bin width in Hz change with the sample rate
+//     (35.8 Hz bins at 36,621 Hz, 46.9 Hz at 48 kHz, 93.8 Hz at 96 kHz).
+//     Every time and rate that the hop sets (the freeze attack, the AVG
+//     smoothing, the DRIFT walk, the capture crossfade, the shimmer and the
+//     LED) scales with the hop length, so it keeps its value in seconds; the
+//     tilt keeps its pivot and slope in Hz. At kSpectralHwRate all of them
+//     are exactly the old per-hop constants.
 //   - Per-hop cost (one FFT + one IFFT + per-bin mag/phase) lands in one
 //     sample, every 256 samples. The firmware runs it in loop() behind ring
 //     buffers (see the .ino), so the audio interrupt never waits for it; loop()
 //     runs on core 0 with the interrupt, not on the second core. In VCV Rack
 //     and in the web module, process() runs the whole frame inline at the hop
-//     boundary: 12 to 18 us on a desktop CPU, in one sample.
+//     boundary: 10 to 16 us on a desktop CPU, in one sample.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL. (This is a
@@ -131,12 +132,6 @@ struct SpectralFreezeCore {
   float frozenMag[NB];    // held magnitude spectrum
   float capturedMag[NB];  // reference for DRIFT mean-reversion
   float phaseAcc[NB];     // running synthesis phase per bin
-  float prevPhase[NB];    // live phase of each bin in the previous frame
-  float omega[NB];        // measured phase advance per hop of each bin
-  float basePhase[NB];    // frozen phase before shimmer (peaks advance it)
-  float refPhase[NB];     // live phase at the freeze or capture (locking)
-  float jitter[NB];       // each bin's shimmer random walk (radians)
-  uint16_t peakOf[NB];    // the spectral peak each bin is locked to
   float freezeMix = 0.0f; // 0 live .. 1 frozen (smoothed per hop, anti-click)
   int rover = 0;          // sample cursor within the current hop (0..H-1)
   bool prevFreeze = false;
@@ -193,9 +188,6 @@ struct SpectralFreezeCore {
     for (int i = 0; i < H; i++) gOutHop[i] = 0.0f;
     for (int k = 0; k < NB; k++) {
       frozenMag[k] = 0.0f; capturedMag[k] = 0.0f; phaseAcc[k] = 0.0f;
-      prevPhase[k] = 0.0f; omega[k] = nomOmega[k];
-      basePhase[k] = 0.0f; refPhase[k] = 0.0f; jitter[k] = 0.0f;
-      peakOf[k] = (uint16_t)k;
     }
     freezeMix = 0.0f;
     rover = 0;
@@ -233,46 +225,6 @@ struct SpectralFreezeCore {
       const float nf = (float)k / (float)HALF / hopScale;
       normFreq[k] = nf < 1.0f ? nf : 1.0f;
     }
-  }
-
-  // Wrap a phase into (-pi, pi]. The inputs here are finite and within a
-  // few turns, so the loops run at most twice.
-  static float wrapPi(float x) {
-    while (x > kPi) x -= kTwoPi;
-    while (x <= -kPi) x += kTwoPi;
-    return x;
-  }
-
-  // Lock each bin to its nearest spectral peak of capturedMag (identity phase
-  // locking, Laroche and Dolson 1999). A peak is larger than the two bins on
-  // each side. The DC and Nyquist bins are never peaks and are not compared:
-  // a low tone whose energy sat mostly in the DC bin froze as a steady DC
-  // offset (-2.1 V for a 110 Hz sine at 192 kHz). Without the lock, each bin of one sine advances at its own
-  // slightly different measured rate, and over 10 minutes a frozen 440 Hz
-  // sine lost 3.9 dB as the bins drifted out of phase.
-  void findPeaks() {
-    int last = -1;
-    for (int k = 0; k < NB; k++) {
-      if (isPeak(k)) last = k;
-      peakOf[k] = (uint16_t)(last < 0 ? k : last);
-    }
-    int next = -1;
-    for (int k = NB - 1; k >= 0; k--) {
-      if (isPeak(k)) next = k;
-      if (next < 0) continue;
-      const int prev = isPeak(peakOf[k]) ? peakOf[k] : -1;
-      if (prev < 0 || next - k < k - prev) peakOf[k] = (uint16_t)next;
-    }
-  }
-  bool isPeak(int k) const {
-    if (k <= 0 || k >= HALF) return false;
-    const float m = capturedMag[k];
-    if (m <= 0.0f) return false;
-    if (k >= 2 && !(m > capturedMag[k - 1])) return false;
-    if (k >= 3 && !(m > capturedMag[k - 2])) return false;
-    if (k + 1 < HALF && !(m >= capturedMag[k + 1])) return false;
-    if (k + 2 < HALF && !(m >= capturedMag[k + 2])) return false;
-    return true;
   }
 
   // Request a fresh spectrum grab (IN1, "capture"): crossfades the held
@@ -329,8 +281,7 @@ struct SpectralFreezeCore {
     cfft(re, im, false);
 
     // --- freeze engage edge: snapshot the reference for DRIFT --------------
-    const bool engage = freeze && !prevFreeze;
-    if (engage) {
+    if (freeze && !prevFreeze) {
       for (int k = 0; k < NB; k++) capturedMag[k] = frozenMag[k];
     }
     const bool doCapture = pendingCapture;
@@ -346,19 +297,16 @@ struct SpectralFreezeCore {
     if (coef > 1.0f) coef = 1.0f;
 
     const float xfadeStep = (captureXfade > 0) ? (1.0f / (float)captureXfade) : 0.0f;
+    // Shimmer jitter per hop. sqrt(hopScale) keeps the random walk's rate in
+    // seconds. The bound (never reached by the pot's 0.6 rad at 5.3 kHz and
+    // up) keeps one hop's advance within a turn, so the single wrap below
+    // holds the phase bounded even for an infinite control.
+    float jit = shimmer * jitterScale;
+    if (jit > 1.5f) jit = 1.5f;
 
     for (int k = 0; k < NB; k++) {
       const float liveMag = sqrtf(re[k] * re[k] + im[k] * im[k]);
       const float livePhase = atan2f(im[k], re[k]);
-      // The bin's measured frequency: its phase change over one hop. The
-      // change beyond the centre-bin advance is the offset from the bin
-      // centre; with H = N/4 it is unambiguous up to +/-2 bins.
-      // The DC and Nyquist bins are real, so their phase is 0 or pi: keep
-      // their centre advance.
-      const float liveOmega = (k == 0 || k == HALF)
-          ? nomOmega[k]
-          : wrapPi(nomOmega[k] + wrapPi(livePhase - prevPhase[k] - nomOmega[k]));
-      prevPhase[k] = livePhase;
 
       if (!freeze) {
         // Track the live spectrum so a freeze always holds the latest sound.
@@ -370,17 +318,11 @@ struct SpectralFreezeCore {
         }
         capturedMag[k] = frozenMag[k];
         phaseAcc[k] = livePhase;  // keep phase locked to live (identity resynth)
-        basePhase[k] = livePhase;
-        refPhase[k] = livePhase;
-        jitter[k] = 0.0f;
-        omega[k] = liveOmega;
       } else {
         // Optional IN1 capture: crossfade the held magnitude toward live.
-        // The phases jump to the live frame at once.
-        if (doCapture) { basePhase[k] = livePhase; refPhase[k] = livePhase; }
+        if (doCapture) phaseAcc[k] = livePhase;
         if (captureXfade > 0) {
           frozenMag[k] += (liveMag - frozenMag[k]) * xfadeStep;
-          omega[k] = liveOmega;
           // DRIFT walks around the new spectrum, not back to the old one.
           capturedMag[k] = frozenMag[k];
         }
@@ -393,27 +335,13 @@ struct SpectralFreezeCore {
           const float hi = capturedMag[k] * 1.6f;
           if (frozenMag[k] > hi) frozenMag[k] = hi;
         }
-      }
-    }
-
-    if (freeze) {
-      if (engage || captureXfade > 0) findPeaks();
-      // Each peak advances at its measured rate. In the capture hop the
-      // phases already are the live frame's, so they do not advance.
-      if (!doCapture) {
-        for (int k = 0; k < NB; k++)
-          if (peakOf[k] == k) basePhase[k] = wrapPi(basePhase[k] + omega[k]);
-      }
-      // Every other bin keeps the phase offset to its peak that it had at
-      // the freeze, so the bins of one partial stay coherent. The shimmer
-      // adds a random walk to each bin on top of the lock.
-      for (int k = 0; k < NB; k++) {
-        const int p = peakOf[k];
-        if (p != k)
-          basePhase[k] = wrapPi(basePhase[p] + refPhase[k] - refPhase[p]);
+        // Advance the synthesis phase: nominal centre rate + shimmer jitter.
+        float adv = nomOmega[k];
         if (shimmer > 0.0f && k != 0 && k != HALF)
-          jitter[k] = wrapPi(jitter[k] + shimmer * jitterScale * noise1f(rng));
-        phaseAcc[k] = wrapPi(basePhase[k] + jitter[k]);
+          adv += jit * noise1f(rng);
+        phaseAcc[k] += adv;
+        if (phaseAcc[k] > kPi) phaseAcc[k] -= kTwoPi;
+        else if (phaseAcc[k] < -kPi) phaseAcc[k] += kTwoPi;
       }
     }
     if (captureXfade > 0) captureXfade--;
@@ -422,15 +350,24 @@ struct SpectralFreezeCore {
     // We ramp a member so successive hops step smoothly.
     const float mixTarget = freeze ? 1.0f : 0.0f;
     freezeMix += (mixTarget - freezeMix) * coef;
-    if (fabsf(mixTarget - freezeMix) < 1e-6f) freezeMix = mixTarget;  // no subnormal tail
+    if (!freeze && freezeMix < 1e-6f) freezeMix = 0.0f;  // no subnormal tail
 
     // --- build the synthesis spectrum (DC..Nyquist), tilt-shaped -----------
+    // Two exact shortcuts: exp(0) is 1, and at freezeMix 0 the blend gives
+    // the live bin (frozenMag is finite, so (f - live) * 0 adds a zero).
+    const bool tilted = tiltSlope != 0.0f;
+    const bool blend = freezeMix != 0.0f;
     for (int k = 0; k < NB; k++) {
-      const float g = expf(tiltSlope * (normFreq[k] - 0.5f));  // spectral tilt
-      const float fr = frozenMag[k] * cosf(phaseAcc[k]);
-      const float fi = frozenMag[k] * sinf(phaseAcc[k]);
-      float sr = (re[k] + (fr - re[k]) * freezeMix) * g;
-      float si = (im[k] + (fi - im[k]) * freezeMix) * g;
+      const float g = tilted ? expf(tiltSlope * (normFreq[k] - 0.5f)) : 1.0f;  // spectral tilt
+      float sr = re[k], si = im[k];
+      if (blend) {
+        const float fr = frozenMag[k] * cosf(phaseAcc[k]);
+        const float fi = frozenMag[k] * sinf(phaseAcc[k]);
+        sr += (fr - re[k]) * freezeMix;
+        si += (fi - im[k]) * freezeMix;
+      }
+      sr *= g;
+      si *= g;
       if (k == 0 || k == HALF) si = 0.0f;  // keep DC/Nyquist real
       re[k] = sr; im[k] = si;
     }
@@ -468,7 +405,10 @@ struct SpectralFreezeCore {
     const float a = fabsf(in);
     ledEnv += (a - ledEnv) * ledCoef;
     if (ledEnv < 1e-20f) ledEnv = 0.0f;  // no subnormal tail
-    shimmerLfo += (0.15f + shimmer) * 0.0007f * hopScale;
+    // The pot gives at most 0.6 rad; the bound keeps a NaN or infinite
+    // control out of the LED phase.
+    const float shimLed = shimmer < 0.6f ? shimmer : 0.6f;
+    shimmerLfo += (0.15f + shimLed) * 0.0007f * hopScale;
     if (shimmerLfo >= 1.0f) shimmerLfo -= 1.0f;
 
     gInFIFO[rover + (N - H)] = in;   // write into the newest hop region

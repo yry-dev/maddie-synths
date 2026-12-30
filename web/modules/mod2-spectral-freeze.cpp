@@ -3,8 +3,10 @@
 
 /*
 	Spectral Freeze web module: holds the spectrum of the audio on the CV jack
-	while the gate on IN2 is high, as an endless pad at the same pitch and
-	level, with a shimmer of random phase and a spectral tilt.
+	while the gate on IN2 is high, as an endless pad, with a shimmer of random
+	phase and a spectral tilt. Each frequency bin plays at its centre, so a
+	frozen tone moves to the nearest bins (within one bin: 46.9 Hz at 48 kHz,
+	35.8 Hz on the hardware), and the bins beat, which gives the motion.
 
 	This glue file mirrors rack-plugins/src/mod2-spectral-freeze.cpp. The
 	STFT, the freeze, the tilt and the shimmer live in

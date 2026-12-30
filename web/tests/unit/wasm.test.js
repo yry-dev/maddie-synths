@@ -23493,67 +23493,154 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     })
   }
 
-  // The frozen sound holds the pitch and the level of the sine it froze.
-  // Before the fix each bin advanced at its centre frequency, and a frozen
-  // 440 Hz sine played at 421.9 Hz at 48 kHz (-73 cents), 4 dB quieter, with
-  // the bins beating 22 dB deep.
-  for (const [sampleRate, pitches] of [
-    [SR, [220, 440, 1000, 3000]],
-    [44100, [220, 440, 1000, 3000]],
-    [96000, [440, 1000, 3000]],
-    [192000, [1000, 3000]],
-  ]) {
-    it(`holds a frozen sine at its pitch and level after the input stops, at ${sampleRate} Hz`, async () => {
-      for (const f of pitches) {
+  // The old firmware's freeze, which the core keeps: each bin plays at its
+  // centre frequency k * fs / N with the magnitude it held. The bin
+  // magnitude of a sine of amplitude A, a fraction d of a bin from bin k, is
+  // (A / 4) * N * H(d), where H is the Hann window's normalized spectrum,
+  // sinc(d) / (1 - d^2). The synthesis window sums to 2 over the hop grid and
+  // the core divides by 1.5, so bin k plays a sine of amplitude
+  // (2 / 3) * A * H(d). A frozen sine therefore moves to the bin centres
+  // nearest to it: 440 Hz at 48 kHz plays at 421.9 Hz (1.21 V for 2 V in)
+  // and 468.8 Hz (1.04 V), with smaller lines at 375 and 515.6 Hz, and the
+  // bins beat at the bin spacing.
+  // H(0) = 1 and H(+/-1) = 1/2 are the limits of the formula.
+  const hann = (d) => {
+    if (Math.abs(d) < 1e-9) return 1
+    if (Math.abs(Math.abs(d) - 1) < 1e-9) return 0.5
+    return Math.sin(Math.PI * d) / (Math.PI * d) / (1 - d * d)
+  }
+  const binAmp = (level, f, k, sampleRate) => (2 / 3) * level * Math.abs(hann((f * N) / sampleRate - k))
+  // The amplitude at bin centre k, over a whole number of frames, so that
+  // every bin centre falls on a Goertzel bin.
+  const atBin = (xs, k, sampleRate) => {
+    const len = N * Math.floor(sampleRate / N)
+    return 2 * Math.sqrt(powerAt(xs.subarray(0, len), (k * sampleRate) / N, sampleRate))
+  }
+  // Every line of a frozen tone: the root of the summed squares of the bins
+  // from 3 below to 4 above it. The squares of H over all bins sum to 1.5,
+  // so a frozen sine of amplitude A gives (2 / 3) * sqrt(1.5) * A = 0.816 A.
+  const FROZEN_SHARE = (2 / 3) * Math.sqrt(1.5)
+  const bandAmp = (xs, f, sampleRate = SR) => {
+    const k0 = Math.floor((f * N) / sampleRate)
+    let p = 0
+    for (let k = k0 - 3; k <= k0 + 4; k++) p += atBin(xs, k, sampleRate) ** 2
+    return Math.sqrt(p)
+  }
+
+  // Drive the wasm with any signal: fn(t) gives [IN1, IN2, CV] in volts.
+  // The bench sources give one tone only, and a chord needs three.
+  function drive(engine, seconds, fn, sampleRate = SR) {
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const wm = engine.wm
+    for (let b = 0; b < blocks; b++) {
+      const jack = (i) => new Float32Array(wm.memory.buffer, wm.wm_input(i), BLOCK)
+      const [in1, in2, cv] = [jack(IN1), jack(IN2), jack(CV)]
+      for (let s = 0; s < BLOCK; s++) {
+        const v = fn((b * BLOCK + s) / sampleRate)
+        in1[s] = v[0]
+        in2[s] = v[1]
+        cv[s] = v[2]
+      }
+      wm.wm_process(BLOCK)
+      out.set(new Float32Array(wm.memory.buffer, wm.wm_output(0), BLOCK), b * BLOCK)
+    }
+    return out
+  }
+  // Play `signal` for 1 s, freeze it, stop the input, and return 1.1 s of
+  // the frozen output.
+  async function frozenOf(signal, sampleRate = SR) {
+    const { engine } = await freezer({ source: ['off'], sampleRate })
+    drive(engine, 1, (t) => [0, 0, signal(t)], sampleRate)
+    drive(engine, 0.3, (t) => [0, 5, signal(t + 1)], sampleRate)
+    drive(engine, 0.2, () => [0, 5, 0], sampleRate)
+    return drive(engine, 1.1, () => [0, 5, 0], sampleRate)
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`freezes a sine at the bin centres nearest to it, by the window, at ${sampleRate} Hz`, async () => {
+      for (const f of [220, 440, 1000, 3000]) {
         const { engine, run, freeze } = await freezer({ source: sine(f), sampleRate })
-        const live = run(1)
-        const level = amplitudeAt(live.input, f, sampleRate)
-        expect(level, `${f} Hz`).toBeGreaterThan(1.99)
+        expect(amplitudeAt(run(1).input, f, sampleRate), `${f} Hz`).toBeGreaterThan(1.99)
         freeze()
         run(0.2)
         engine.setSource(CV, 'off')
         run(0.2)
-        const r = run(1)
+        const r = run(1.1)
         expect(span(r.input), `${f} Hz`).toBe(0)
-        expect(Math.abs(amplitudeAt(r.out, f, sampleRate) / level - 1), `${f} Hz`).toBeLessThan(0.03)
-        // The level of the frozen tone, in 5 ms windows, stays within 1.5 dB.
-        const w = Math.round(0.005 * sampleRate)
+        const k0 = Math.floor((f * N) / sampleRate)
+        for (let k = k0 - 1; k <= k0 + 2; k++) {
+          const want = binAmp(2, f, k, sampleRate)
+          expect(Math.abs(atBin(r.out, k, sampleRate) - want), `${f} Hz, bin ${k}`).toBeLessThan(0.03 * want + 0.005)
+        }
+        expect(Math.abs(bandAmp(r.out, f, sampleRate) / (2 * FROZEN_SHARE) - 1), `${f} Hz`).toBeLessThan(0.03)
+        // The two nearest bins beat: for 440 Hz at 48 kHz, 1.21 V and 1.04 V
+        // give an envelope from 0.17 to 2.25 V, 22 dB. Measure it in 2 ms
+        // windows, under a quarter of the 21 ms beat period.
+        const w = Math.round(0.002 * sampleRate)
         const levels = []
         for (let i = 0; i + w <= sampleRate; i += w) levels.push(rms(r.out.subarray(i, i + w)))
-        expect(dB(Math.max(...levels), Math.min(...levels)), `${f} Hz`).toBeLessThan(1.5)
+        expect(dB(Math.max(...levels), Math.min(...levels)), `${f} Hz`).toBeGreaterThan(6)
       }
     })
   }
 
-  // At 192 kHz a bin is 187.5 Hz wide, so most of a 110 Hz sine lands in
-  // the DC bin. Before the fix that bin could be the peak the others locked
-  // to, and the frozen sine became a steady -2.1 V.
-  it('freezes a 110 Hz sine at 192 kHz as a tone, not a DC offset', async () => {
-    const { engine, run, freeze } = await freezer({ source: sine(110), sampleRate: 192000 })
-    freeze()
-    run(0.2)
-    engine.setSource(CV, 'off')
-    run(0.2)
-    const r = run(1)
-    expect(Math.abs(mean(r.out))).toBeLessThan(0.05)
-    expect(rms(r.out)).toBeGreaterThan(1)
-    expect(risingZeroCrossings(r.out)).toBeGreaterThan(90)
+  // Each bin keeps its own line, so every partial of a sound survives the
+  // freeze, near its own frequency. (A peak-locking freeze, tried once,
+  // dropped a partial near a stronger one and played wrong notes.)
+  it('keeps all three notes of a frozen chord, each within a bin of its input', async () => {
+    const notes = [220, 277.18, 329.63]
+    const out = await frozenOf((t) => notes.reduce((a, f) => a + 1.2 * Math.sin(2 * Math.PI * f * t), 0))
+    for (const f of notes) {
+      const k = Math.round((f * N) / SR)
+      const near = Math.max(atBin(out, Math.floor((f * N) / SR), SR), atBin(out, Math.ceil((f * N) / SR), SR))
+      // Alone, the nearest bin would play binAmp(); the neighbours' lines
+      // add to it or take from it by a few dB.
+      expect(dB(near, binAmp(1.2, f, k, SR)), `${f} Hz`).toBeGreaterThan(-4)
+    }
   })
 
-  it('holds the frozen level for 10 minutes', async () => {
-    const { engine, run, freeze } = await freezer({ source: sine(440) })
+  it("keeps a frozen 110 Hz saw's 2nd, 5th and 6th harmonics", async () => {
+    const out = await frozenOf((t) => 2 * (2 * ((110 * t) % 1) - 1))
+    for (const n of [2, 5, 6]) {
+      const f = 110 * n
+      const k = Math.round((f * N) / SR)
+      const near = Math.max(atBin(out, Math.floor((f * N) / SR), SR), atBin(out, Math.ceil((f * N) / SR), SR))
+      // A saw's harmonic n has amplitude 2 * 2 / (pi * n) for 2 V.
+      expect(dB(near, binAmp(4 / (Math.PI * n), f, k, SR)), `harmonic ${n}`).toBeGreaterThan(-4)
+    }
+  })
+
+  it('keeps both of two frozen tones two bins apart', async () => {
+    const pair = [1000, 1000 + (2 * SR) / N]
+    const out = await frozenOf((t) => pair.reduce((a, f) => a + 1.5 * Math.sin(2 * Math.PI * f * t), 0))
+    for (const f of pair) {
+      const k = Math.round((f * N) / SR)
+      const near = Math.max(atBin(out, Math.floor((f * N) / SR), SR), atBin(out, Math.ceil((f * N) / SR), SR))
+      expect(dB(near, binAmp(1.5, f, k, SR)), `${f} Hz`).toBeGreaterThan(-3)
+    }
+  })
+
+  // With no shimmer each bin advances k * pi / 2 per 256-sample hop, so every
+  // phase comes back after four hops: the frozen sound is an exact loop of
+  // 1024 samples, and it holds for good.
+  it('holds the frozen sound as an exact 1024-sample loop for 10 minutes', async () => {
+    const { engine, run, freeze } = await freezer({ source: saw(110) })
     freeze()
     run(0.2)
     engine.setSource(CV, 'off')
     run(0.2)
     const before = run(1)
-    expect(amplitudeAt(before.out, 440)).toBeGreaterThan(1.9)
+    expect(rms(before.out)).toBeGreaterThan(0.5)
+    let worst = 0
+    for (let i = 0; i + N < before.out.length; i++) worst = Math.max(worst, Math.abs(before.out[i + N] - before.out[i]))
+    expect(worst).toBeLessThan(1e-4)
     // runSilent() keeps the last block's inputs: IN2 high and the CV jack
     // at 0 V.
     runSilent(engine, 600)
     const after = run(1)
-    expect(Math.abs(dB(amplitudeAt(after.out, 440), amplitudeAt(before.out, 440)))).toBeLessThan(0.1)
     expect(Math.abs(dB(rms(after.out), rms(before.out)))).toBeLessThan(0.1)
+    expect(Math.abs(dB(bandAmp(after.out, 110), bandAmp(before.out, 110)))).toBeLessThan(0.1)
   })
 
   it('ends at exactly 0 V when the input stops, live and frozen on silence', async () => {
@@ -23613,8 +23700,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     run(0.2)
     let r = run(1)
     expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(1.99)
-    expect(amplitudeAt(r.out, 440)).toBeGreaterThan(1.9)
-    expect(amplitudeAt(r.out, 1000)).toBeLessThan(0.05)
+    expect(bandAmp(r.out, 440)).toBeGreaterThan(0.95 * 2 * FROZEN_SHARE)
+    expect(bandAmp(r.out, 1000)).toBeLessThan(0.05)
     expect(Math.min(...r.lights)).toBeGreaterThanOrEqual(0.6)
     engine.setSource(IN2, 'voltage', { volts: 1 })
     run(0.2)
@@ -23634,8 +23721,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     engine.setSource(CV, 'off')
     run(0.2)
     const r = run(1)
-    expect(Math.abs(amplitudeAt(r.out, 1000) / 2 - 1)).toBeLessThan(0.05)
-    expect(amplitudeAt(r.out, 440)).toBeLessThan(0.05)
+    expect(Math.abs(bandAmp(r.out, 1000) / (2 * FROZEN_SHARE) - 1)).toBeLessThan(0.05)
+    expect(bandAmp(r.out, 440)).toBeLessThan(0.05)
   })
 
   // DRIFTING walks each bin around the spectrum it holds. Before the fix a
@@ -23652,8 +23739,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     engine.setSource(CV, 'off')
     run(10)
     const r = run(1)
-    expect(amplitudeAt(r.out, 1000)).toBeGreaterThan(1)
-    expect(amplitudeAt(r.out, 440)).toBeLessThan(0.1)
+    expect(bandAmp(r.out, 1000)).toBeGreaterThan(1)
+    expect(bandAmp(r.out, 440)).toBeLessThan(0.1)
   })
 
   // SINGLE freezes the last frame. AVERAGED freezes a running average with a
@@ -23670,7 +23757,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
       run(0.2)
       engine.setSource(CV, 'off')
       run(0.2)
-      held.push(amplitudeAt(run(1).out, 1000) / 2)
+      held.push(bandAmp(run(1).out, 1000) / (2 * FROZEN_SHARE))
     }
     expect(held[0]).toBeGreaterThan(0.95)
     expect(held[1]).toBeGreaterThan(0.2)
@@ -23695,22 +23782,26 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     expect(changes[1]).toBeGreaterThan(1.02)
   })
 
-  it('spreads a frozen sine into a band with the shimmer, and keeps it pure at 0', async () => {
-    const pure = []
+  // With no shimmer the frozen sound is an exact 1024-sample loop (see
+  // above). The shimmer adds a random walk to each bin's phase, so the loop
+  // no longer repeats, while the level stays.
+  it('breaks the frozen loop with the shimmer, and keeps the level', async () => {
+    const repeat = []
     for (const shimmer of [0, 0.5, 1]) {
-      const { engine, run, freeze } = await freezer({ shimmer, source: sine(440) })
+      const { engine, run, freeze } = await freezer({ shimmer, source: saw(110) })
       freeze()
       run(0.2)
       engine.setSource(CV, 'off')
       run(0.2)
       const r = run(1)
-      // The share of the frozen sound that stays a steady 440 Hz tone.
-      pure.push(amplitudeAt(r.out, 440) / (Math.SQRT2 * rms(r.out)))
-      expect(rms(r.out), `shimmer ${shimmer}`).toBeGreaterThan(0.4)
+      let worst = 0
+      for (let i = 0; i + N < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i + N] - r.out[i]))
+      repeat.push(worst)
+      expect(rms(r.out), `shimmer ${shimmer}`).toBeGreaterThan(0.5)
     }
-    expect(pure[0]).toBeGreaterThan(0.99)
-    expect(pure[1]).toBeLessThan(0.9)
-    expect(pure[2]).toBeLessThan(pure[1])
+    expect(repeat[0]).toBeLessThan(1e-4)
+    expect(repeat[1]).toBeGreaterThan(0.2)
+    expect(repeat[2]).toBeGreaterThan(0.2)
   })
 
   for (const sampleRate of [SR, 96000]) {
@@ -23738,7 +23829,7 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
     half.engine.setSource(CV, ...sine(1000))
     half.run(0.2)
     r = half.run(1)
-    expect(Math.abs(amplitudeAt(r.out, 440) - 1)).toBeLessThan(0.05)
+    expect(Math.abs(bandAmp(r.out, 440) / FROZEN_SHARE - 1)).toBeLessThan(0.05)
     expect(Math.abs(amplitudeAt(r.out, 1000) - 1)).toBeLessThan(0.05)
   })
 

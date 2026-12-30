@@ -37,7 +37,7 @@
 
 	The firmware runs the FFT frames in loop() behind ring buffers; here the
 	whole frame runs inline in process() at each 256-sample hop, so one sample
-	in 256 costs about 12 to 18 us. The frame is 1024 samples at any rate, so
+	in 256 costs about 10 to 16 us. The frame is 1024 samples at any rate, so
 	the latency (exactly 1024 samples: 28 ms on the hardware, 21 ms at 48 kHz)
 	and the bin width (35.8 Hz on the hardware, 46.9 Hz at 48 kHz) move with
 	the sample rate. The core keeps every time in seconds and the tilt in Hz.
