@@ -21,6 +21,9 @@
 //     damp / bypass — see setGate()).
 //   - A per-algorithm long-press "action" that cycles that effect's own
 //     sub-mode (Clean/Dirty, Hall/Plate, the distortion flavours, ...).
+//   - A fixed trim on each algorithm's wet signal, so that the algorithms
+//     play at about the same level (see kFxWetTrim). The single modules
+//     have no trim.
 //
 // Memory strategy — ONE shared arena, reused by whichever algorithm runs (only
 // one runs at a time). All 16 cores are held as plain members; their *state*
@@ -183,6 +186,75 @@ inline bool fxGateIsBypass(uint8_t algo) {
   }
 }
 
+// --------------------------------------------------------------------------
+// Wet trim: one fixed gain per algorithm (per sub-mode where the sub-modes
+// differ by more than 3 dB), on the wet signal only, so that the algorithms
+// play at about the same level. The single modules do not use it.
+//
+// Method (host, 36,621.09 Hz and 48 kHz): both knobs at the center, mix 1.
+// The level is the wet RMS against the input RMS, in dB, averaged over a
+// 220 Hz sine and a 220 Hz saw at half scale and white noise at the sine's
+// RMS; the delays after 4 s of repeats; Freeze while frozen. The trim
+// brings the average at 36,621 Hz to 0 dB, in steps of 0.5 dB; an average
+// within 0.5 dB keeps 1. A trim above 1 stops where a peak of the three
+// signals (or of a strike) would pass 0.95 at either rate. Resonator and
+// Karplus Pluck and Drone ring on their own: their trim raises the level
+// of a strike (4 a second, no input) as far as the peaks allow and the
+// three-signal average stays within 2.5 dB. Karplus Bow plays the input
+// and takes the three-signal trim. The trim sits after the core, so the
+// repeats of a delay and the decay of a loop do not change.
+//
+// Average level before the trim, dB at 36,621 Hz (48 kHz where it differs
+// by more than 0.2 dB), the trim, and why a level stays off 0 dB:
+//   Delay        -2.2 -2.4 (-2.6 -2.8)  +2.0  (noise peak 0.75 -> 0.94)
+//   Distortion   +0.1 +0.6 +2.9 -3.9 -0.7   0 -0.5 -3.0 +4.0 +0.5
+//   Bitcrusher    0.0 0.0 0.0               0
+//   Chorus       -4.5 -5.5 -7.2             +1.5  (saw peak 0.76 -> 0.90;
+//                                                  stays at -3.0 -4.0 -5.7)
+//   Resonator    -5.5 -5.6 +2.1             0 +1.5 0  (sine on the ring
+//                                                  peaks at 0.91, noise in
+//                                                  the comb at 0.78)
+//   Tape Echo    -0.8                       +1.0
+//   Flanger      -1.1 -1.1 -1.0             +1.0
+//   Phaser       +1.1 +0.4 +0.4             -0.5  (a saw or noise peaks at
+//                                                  1.2 to 1.6 before the
+//                                                  trim; the clamp cuts it)
+//   Ring Mod     -5.5 -4.9 -5.5 (-5.2)      +3.5  (noise peak 0.61 -> 0.92)
+//   Wavefolder   +0.9 +0.9 +0.3             -0.5
+//   Reverb       -1.6 -2.0 (-1.4 -1.9)      0  (a saw peaks at 1.15)
+//   Freeze       -0.3 0.0 -0.8              0
+//   Glitch Delay -0.3 -0.3 -0.4 -0.3        0  (-1.0 to -1.2 at 48 kHz)
+//   Karplus      -2.3 +2.6 -1.8             +2.0 -2.5 +2.0
+//   Comb         -0.5 -0.5 -1.4 (-0.8)      +1.0
+//   Pitch Shift  +0.2 +0.2 -0.7 -2.9        0 0 +0.5 +2.5
+// A strike, against the sine's RMS, before the trim: Resonator -5.9 -18.3
+// -17.5 dB, Karplus -18.0 -18.0 -14.8 dB. A strike has a crest factor near
+// 23 dB, so at the sine's RMS its peaks would pass full scale.
+// --------------------------------------------------------------------------
+constexpr uint8_t kFxMaxModes = 5;
+constexpr float kFxWetTrim[FX_ALGO_COUNT][kFxMaxModes] = {
+    {1.2589254f, 1.2589254f, 1, 1, 1},                     // Delay +2.0
+    {1.0f, 0.9440609f, 0.7079458f, 1.5848932f, 1.0592537f},  // Distortion
+    {1, 1, 1, 1, 1},                                       // Bitcrusher
+    {1.1885022f, 1.1885022f, 1.1885022f, 1, 1},            // Chorus +1.5
+    {1.0f, 1.1885022f, 1.0f, 1, 1},                        // Resonator
+    {1.1220185f, 1, 1, 1, 1},                              // Tape Echo +1.0
+    {1.1220185f, 1.1220185f, 1.1220185f, 1, 1},            // Flanger +1.0
+    {0.9440609f, 0.9440609f, 0.9440609f, 1, 1},            // Phaser -0.5
+    {1.4962357f, 1.4962357f, 1.4962357f, 1, 1},            // Ring Mod +3.5
+    {0.9440609f, 0.9440609f, 0.9440609f, 1, 1},            // Wavefolder -0.5
+    {1, 1, 1, 1, 1},                                       // Reverb
+    {1, 1, 1, 1, 1},                                       // Freeze
+    {1, 1, 1, 1, 1},                                       // Glitch Delay
+    {1.2589254f, 0.7498942f, 1.2589254f, 1, 1},            // Karplus
+    {1.1220185f, 1.1220185f, 1.1220185f, 1, 1},            // Comb +1.0
+    {1.0f, 1.0f, 1.0592537f, 1.3335214f, 1},               // Pitch Shift
+};
+
+inline float fxWetTrim(uint8_t algo, uint8_t mode) {
+  return (algo < FX_ALGO_COUNT && mode < kFxMaxModes) ? kFxWetTrim[algo][mode] : 1.0f;
+}
+
 struct FxPlatformCore {
   // ---- hosted cores (all state lives here; big buffers share the arena) ----
   DelayFxCore      delay;
@@ -256,6 +328,12 @@ struct FxPlatformCore {
 
   // ---- LED activity follower (uniform across every algorithm) ----
   float ledEnv = 0.0f;
+
+  // ---- wet trim (see kFxWetTrim) ----
+  // It takes a new algorithm's trim at the swap, while the output is muted,
+  // and glides to a new sub-mode's trim over about 10 ms.
+  float trimS = 1.0f;
+  static constexpr float kTrimSec = 0.010f;
 
   // -----------------------------------------------------------------------
   // Lifecycle
@@ -397,6 +475,7 @@ struct FxPlatformCore {
   // -----------------------------------------------------------------------
   void initActive() {
     paramsDirty = true;  // the incoming core takes the mapped knobs at once
+    trimS = fxWetTrim(algo, modeOf[algo]);
     switch (algo) {
       case FX_DELAY:       delay.init(arena, arenaLen); break;
       case FX_CHORUS:      chorus.init(arena, arenaLen); break;
@@ -656,6 +735,37 @@ struct FxPlatformCore {
     }
   }
 
+  // The wet part of the active core's output on this sample. Each core
+  // returns dry + (wet - dry) * w, with its own mix w (some cores smooth
+  // it) and the dry input after audioIn(). The wet part is that output less
+  // the dry part, (1 - w) * dry. Karplus is the one core whose dry signal is
+  // not the input but its excitation (the pluck burst and a part of the
+  // input), which it does not keep; there the wet part is w times the
+  // string, read again from the line: the core read the string at d
+  // samples, wrote one sample, and so finds it now at d + 1.
+  float wetPart(float in, float out, float dt) const {
+    float w;
+    switch (algo) {
+      case FX_TAPE:    w = tape.wetS; break;
+      case FX_WAVEFOLDER: w = wavefolder.wetS; break;
+      case FX_REVERB:  w = reverb.wetS; break;
+      case FX_FREEZE:  w = clampf(freezeC.wetS, 0.0f, 1.0f) * freezeC.freezeMix; break;
+      case FX_GLITCH:  w = glitch.wetS; break;
+      case FX_COMB:    w = comb.wetSmooth; break;
+      case FX_PITCH:   w = pitch.wetS; break;
+      case FX_KARPLUS: {
+        w = clampf(karplus.sWet, 0.0f, 1.0f);
+        if (!(w > 0.0f)) return 0.0f;
+        const float d = clampNanHi((1.0f / dt) / karplus.sPitchHz - karplus.loopDelay, 2.0f,
+                                   (float)(karplus.line.len - 2));
+        return w * karplus.line.read(d + 1.0f);
+      }
+      default:         w = wet; break;  // the cores that mix with `wet` as it is
+    }
+    if (!(w > 0.0f)) return 0.0f;
+    return out - (1.0f - w) * audioIn(in);
+  }
+
   // -----------------------------------------------------------------------
   // Main entry — advance one sample of `dt` seconds; returns the mixed output.
   // -----------------------------------------------------------------------
@@ -696,6 +806,19 @@ struct FxPlatformCore {
     // --- map controls + run the active algorithm ---------------------------
     applyParams(dt);
     float wetOut = processActive(in, dt);
+
+    // --- wet trim: after the core, so no loop inside it sees the trim ------
+    // A trim of 1 leaves the output as the core gave it, bit for bit; so
+    // does a mix of 0 (the wet part is 0).
+    const float trimT = fxWetTrim(algo, modeOf[algo]);
+    if (trimS != trimT) {
+      trimS += (trimT - trimS) * clampf(dt / kTrimSec, 0.0f, 1.0f);
+      if (fabsf(trimT - trimS) < 1e-6f) trimS = trimT;
+    }
+    if (trimS != 1.0f) {
+      const float wp = wetPart(in, wetOut, dt);
+      if (wp != 0.0f) wetOut += (trimS - 1.0f) * wp;
+    }
 
     // IN2 as a plain bypass for algorithms with no specific gate action.
     // audioIn() keeps a NaN or a huge input out of the output.

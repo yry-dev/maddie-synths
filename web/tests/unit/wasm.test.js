@@ -25019,6 +25019,145 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     }
   }
 
+  // ---- even levels: the wet trim ----
+
+  // The law: a fixed trim per algorithm (per sub-mode where the sub-modes
+  // differ by more than 3 dB) scales the wet signal, so that with both knobs
+  // at the center and mix 1 the level against the input, in dB averaged over
+  // a 220 Hz sine, a 220 Hz saw (both at half scale, 2.5 V) and noise at the
+  // sine's RMS, is within 3 dB of 0 dB. The delays are measured after their
+  // repeats settle, Freeze while frozen. Without the trims, Chorus sat at
+  // -4.5 to -7.2 dB, Ring Mod at -4.9 to -5.5 dB and Distortion's fourth
+  // flavor at -3.9 dB. The trim above 1 stops where a peak would pass 0.95
+  // of full scale, so four levels stay outside 3 dB: Chorus (the saw peaks at
+  // 0.9), and Resonator Modal and Comb (a sine on the ring peaks at 0.91, and
+  // noise in the comb at 0.92). This table holds their host levels at
+  // 36,621 Hz in dB.
+  const sawWave = (hz, seconds, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * (2 * (((hz * i) / sampleRate) % 1) - 1),
+    )
+  // The sub-modes of each algorithm (fxModeCount()).
+  const SUBMODES = Object.fromEntries(NAMES.map((n, i) => [n, [2, 5, 3, 3, 3, 1, 3, 3, 3, 3, 2, 3, 4, 3, 3, 4][i]]))
+  const OFF_LEVEL = { 'Chorus 0': -3.0, 'Chorus 1': -4.0, 'Chorus 2': -5.7, 'Resonator 0': -5.5, 'Resonator 1': -4.1 }
+  // Phaser and Reverb peak above full scale at the center knobs with a saw
+  // or noise, before the trim and after it (their trims are 0.94 and 1).
+  const LOUD_PEAKS = ['Phaser', 'Reverb']
+  const SETTLE = { Delay: 3, 'Tape Echo': 3, 'Glitch Delay': 3, Reverb: 2, Freeze: 3 }
+  async function levelDb(name, sub, sampleRate) {
+    const settle = SETTLE[name] ?? 1
+    const from = Math.round(settle * sampleRate)
+    const dbs = []
+    let peak = 0
+    for (const input of [
+      sineWave(220, settle + 1, sampleRate),
+      sawWave(220, settle + 1, sampleRate),
+      noise(settle + 1, sampleRate, 2.5 * Math.sqrt(1.5)),
+    ]) {
+      const x = input.subarray(from)
+      expect(rms(x)).toBeGreaterThan(1.4)
+      const engine = await fx(A[name], { sub, sampleRate })
+      // Freeze: the gate freezes the loop from 2 s, when the buffer is full
+      // of the signal.
+      const in2 = name === 'Freeze' ? zeros(settle + 1, sampleRate).fill(10, 2 * sampleRate) : null
+      const out = play(engine, input, { in2 }).subarray(from)
+      dbs.push(20 * Math.log10(rms(out) / rms(x)))
+      peak = out.reduce((m, v) => Math.max(m, Math.abs(v)), peak)
+    }
+    return { db: (dbs[0] + dbs[1] + dbs[2]) / 3, peak }
+  }
+  for (const sampleRate of [36621, SR]) {
+    for (const name of NAMES) {
+      it(`${name}: at the center knobs the wet level is within 3 dB of the input at ${sampleRate} Hz`, async () => {
+        for (let sub = 0; sub < SUBMODES[name]; sub++) {
+          const { db, peak } = await levelDb(name, sub, sampleRate)
+          const want = OFF_LEVEL[`${name} ${sub}`]
+          if (want === undefined) expect(Math.abs(db), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(3)
+          else expect(Math.abs(db - want), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(1)
+          // Headroom: a half-scale signal peaks under full scale (5 V).
+          if (!LOUD_PEAKS.includes(name)) expect(peak, `sub-mode ${sub}`).toBeLessThan(5)
+        }
+      })
+    }
+  }
+
+  // A strike, 4 a second with no input, against the half-scale sine's RMS.
+  // A strike's peaks stand about 23 dB above its RMS, so at the sine's RMS
+  // they would pass full scale: the trim raises Resonator Comb by 1.5 dB and
+  // Karplus Pluck and Drone by 2 dB, as far as the peaks allow, and lowers
+  // Karplus Bow, which plays the input, by 2.5 dB. The table holds the
+  // levels in dB that this test measured with the trims; without them, the
+  // three trimmed sub-modes measure 1.5 to 2.5 dB away.
+  const STRUCK = {
+    36621: { Resonator: [-5.0, -16.6, -17.2], Karplus: [-15.7, -20.2, -12.8] },
+    [SR]: { Resonator: [-4.8, -15.6, -16.1], Karplus: [-16.6, -21.1, -15.1] },
+  }
+  for (const sampleRate of [36621, SR]) {
+    for (const name of ['Resonator', 'Karplus']) {
+      it(`${name}: a strike plays at its trimmed level at ${sampleRate} Hz`, async () => {
+        for (let sub = 0; sub < 3; sub++) {
+          const engine = await fx(A[name], { sub, sampleRate })
+          const at = Array.from({ length: 12 }, (_, k) => 0.01 + k / 4)
+          const out = play(engine, zeros(3, sampleRate), { in1: pulses(3, at, sampleRate) }).subarray(sampleRate)
+          alive(out)
+          const db = 20 * Math.log10(rms(out) / (2.5 / Math.SQRT2))
+          expect(Math.abs(db - STRUCK[sampleRate][name][sub]), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(1)
+        }
+      })
+    }
+  }
+
+  // The trim scales only the wet signal: at mix 0 every algorithm passes the
+  // input as it was, after the input DC blocker. Karplus's dry signal is its
+  // excitation, 0.15 times the input in Pluck.
+  it('at mix 0 every algorithm passes the input unchanged', async () => {
+    const input = sineWave(220, 0.5)
+    const want = inputDcBlock(input, SR)
+    for (const name of NAMES) {
+      const engine = await fx(A[name], { mix: 0 })
+      const out = play(engine, input).subarray(SR * 0.3)
+      const gain = name === 'Karplus' ? 0.15 : 1
+      expect(span(out), name).toBeGreaterThan(gain * 4)
+      expect(
+        worstDiff(
+          out,
+          want.subarray(SR * 0.3).map((v) => v * gain),
+        ),
+        name,
+      ).toBeLessThan(1e-4)
+    }
+  })
+
+  // Each core returns dry + (wet - dry) * mix, and its wet signal does not
+  // depend on the mix, so the output at mix 0.5 is the mean of the outputs
+  // at mix 0 and mix 1. A trim on the whole output would break that wherever
+  // the trim is not 1. (Karplus finds its string again in the line to trim
+  // it; that the read is the core's own, sample for sample, was checked on
+  // the host and does not show here.)
+  it('the trim scales the wet signal only: mix 0.5 is the mean of mix 0 and mix 1', async () => {
+    const hiss = noise(0.6)
+    const input = sineWave(220, 0.6).map((v, i) => v + hiss[i] * 0.2)
+    for (const name of NAMES) {
+      const outs = []
+      // Freeze holds its newest audio from 0.2 s.
+      const freeze = name === 'Freeze'
+      const in2 = freeze ? zeros(0.6).fill(10, SR * 0.2) : null
+      for (const mix of [0, 0.5, 1]) {
+        const engine = await fx(A[name], { mix, char: freeze ? 0 : 0.5 })
+        outs.push(play(engine, input, { in1: pulses(0.6, [0.1]), in2 }).subarray(SR * 0.3))
+      }
+      expect(worstDiff(outs[0], outs[2]), name).toBeGreaterThan(0.1)
+      expect(
+        worstDiff(
+          outs[1],
+          outs[0].map((v, i) => (v + outs[2][i]) / 2),
+        ),
+        name,
+      ).toBeLessThan(1e-3)
+    }
+  })
+
   // ---- the arena at 192 kHz ----
 
   it('at 192 kHz the delay and the glitch delay reach 2.3 s, and the freeze holds a long loop', async () => {

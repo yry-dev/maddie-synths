@@ -53,6 +53,12 @@ spectral, which need block processing and careful memory layout (see those plans
 | BUTTON long | Per-algorithm action |
 | LED | Algorithm ID blink code; activity while running |
 
+**Levels.** Each algorithm's wet signal goes through a fixed trim (firmware 1.3),
+so that with both knobs at the center and full wet most algorithms play within
+3 dB of the input. Chorus and Resonator Modal and Comb stay 3 to 6 dB below,
+where a louder trim would clip. The table, the method and the measured numbers
+are in `kFxWetTrim` in `FxPlatformCore.h`.
+
 **Clock on IN1.** Delay, Tape Echo and Glitch Delay take their time from a clock
 on IN1, by the rule of the single delay firmwares: the clock sets the time while
 its last edge is less than four periods old, then POT1 takes over. A clock that
