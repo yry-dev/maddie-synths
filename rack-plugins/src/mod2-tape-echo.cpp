@@ -33,16 +33,12 @@
 	firmware makes the knob pick up its old value first.
 	IN1 uses a Schmitt trigger (high at 1 V, low at 0.1 V) and IN2 a voltage
 	threshold (high above 1 V); the firmware reads both as digital pins. The
-	clock follows the firmware's rule: it sets the time until its last edge
-	is four periods old (or 3 s old), then the knob or the last tap takes
-	over again. On both, the first edge only starts the measurement. Here
-	the clock also lets go at once when the cable is pulled out, and a clock
-	that comes back takes over at its second edge; the firmware takes the
-	pause as a period at the first edge. Rack counts a period from edge to
-	edge; the firmware's interrupt does not count the sample of the edge,
-	so its periods are one sample (27 µs at 36,621 Hz) shorter. After a
-	pause of 3 s or more, the next edge only starts a new count here; the
-	firmware's old period leads again.
+	clock follows the firmware's rule, with the same clock follower
+	(sc::ClockFollower): it sets the time until its last edge is four
+	periods old (or 3 s old), then the knob or the last tap takes over
+	again. On both, the first edge only starts the measurement, so a clock
+	that comes back takes over at its second edge. Here the clock also lets
+	go at once when the cable is pulled out (isConnected()).
 	The tape arena is sized for Rack's engine rate (3 s); the firmware has
 	3 s at 36,621 Hz. The core sets its times in seconds and gives its
 	feedback low-pass the hardware's cutoff, so the sound is the same at any

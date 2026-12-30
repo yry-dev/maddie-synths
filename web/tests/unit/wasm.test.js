@@ -25317,8 +25317,9 @@ describe('the other effects block DC on the audio input as the firmware does', (
 // 0.25 s (0.3 s for the reverse delay) and eight edges; it stops for six
 // periods (ten for the tape echo, whose tape glides back to the knob's
 // time) and comes back. Each pause is shorter than the longest period the
-// module takes. The firmware took the pause as a period at the first edge
-// of a clock that came back.
+// module takes. The firmwares now count with the same follower; before
+// (delay, glitch and reverse 1.0, tape echo 1.1), they took the pause as a
+// period at the first edge of a clock that came back.
 describe('clocked delays follow one clock rule', () => {
   // The hardware's rate and the bench's.
   const RATES = [150e6 / 4096, SR]

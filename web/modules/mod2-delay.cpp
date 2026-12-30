@@ -64,13 +64,8 @@
 	  that is 2 s after the last edge. The first edge only starts the
 	  measurement, so the time follows the clock from the second edge, and
 	  a clock that comes back takes over again at its second edge. The
-	  firmware takes the pause as a period at the first edge of a clock
-	  that comes back, if the pause is under 5 s.
-	- The web module counts a period from edge to edge, as the Rack module
-	  does; the firmware's interrupt does not count the sample of the edge,
-	  so its periods are one sample (27 µs at 36,621 Hz) shorter. After a
-	  pause of 5 s or more, the next edge only starts a new count; the
-	  firmware's old period leads again.
+	  firmware and the Rack module count with the same clock follower
+	  (sc::ClockFollower).
 	- The colour is also a setting. In the Rack module the colour is button
 	  state only, and the panel does not show it. Here the button and the
 	  setting change the same core.mode.

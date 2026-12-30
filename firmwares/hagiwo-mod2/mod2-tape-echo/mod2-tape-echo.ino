@@ -57,6 +57,12 @@ Version History:
         8.77 at age 1) multiplied the feedback, and a quiet repeat grew without
         end from 55 % of the pot on new tape, or 10 % on the oldest. A
         feedback saved in flash keeps its value and now means the loop gain.
+  - 1.2 The IN1 clock uses sc::ClockFollower, as the Rack and web modules do.
+        A period now counts from edge to edge (it was one sample short). A
+        clock that comes back after a pause takes over at its second edge.
+        Before, its first edge took the pause as the period, or, after a
+        pause of 3 s or more, gave the old period back. The clock still
+        lets go four periods after its last edge, or 3 s after it.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -82,6 +88,9 @@ constexpr uint32_t SAVE_DELAY_MS   = 1500;    // settle time before a flash save
 constexpr float MAX_DELAY_SEC      = 2.0f;    // README cap; glides feel right here
 constexpr float TAPE_SEC           = 3.0f;    // arena: max delay + tape-stop headroom
 constexpr uint32_t TAP_MAX_MS      = 2200;    // longest usable tap interval
+// The limit of the IN1 clock follower (sc::ClockFollower): two edges this
+// many samples apart or more are no period. The clock leads while its last
+// edge is younger than four periods and younger than this.
 constexpr uint32_t CLOCK_MAX_PERIOD = (uint32_t)(TAPE_SEC * mod2::AUDIO_FS);
 
 /* ------------------------- persisted settings ------------------------- */
@@ -110,13 +119,19 @@ volatile float g_age      = 0.3f;
 volatile float g_feedback = 0.5f;
 volatile float g_wet      = 0.5f;
 
-/* ISR -> loop: IN1 tap/clock measurement + LED level from the core. */
+/* ISR -> loop: the IN1 clock period in samples, 0 while there is no clock.
+   The ISR runs on the same core as loop() and preempts it. The value is one
+   aligned 32-bit word, which the ISR writes and loop() reads in one access,
+   so loop() never sees half of an update and needs no lock. (The two words
+   that this replaced needed noInterrupts() to stay a pair.) */
 volatile uint32_t g_clockPeriod = 0;
-volatile uint32_t g_samplesSinceTick = CLOCK_MAX_PERIOD;
+
+/* ISR -> loop: LED level from the core. */
 volatile float g_ledLevel = 0.0f;
 
 /* ISR-only state. */
 static bool isrLastIn1 = false;
+static sc::ClockFollower isrClock;  // IN1, by the rule of the Rack and web modules
 
 /* =======================================================================
  *  PWM interrupt service routine (~36.6 kHz)
@@ -129,14 +144,9 @@ void __isr onPwmWrap()
 
   /* --- IN1: tap/clock period measurement ------------------------------ */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
-  if (in1 && !isrLastIn1) {
-    if (g_samplesSinceTick < CLOCK_MAX_PERIOD)
-      g_clockPeriod = g_samplesSinceTick;
-    g_samplesSinceTick = 0;
-  } else if (g_samplesSinceTick < 0xFFFFFFF0u) {
-    g_samplesSinceTick++;
-  }
+  const bool clocked = isrClock.process(in1 && !isrLastIn1, CLOCK_MAX_PERIOD);
   isrLastIn1 = in1;
+  g_clockPeriod = clocked ? isrClock.period : 0;
 
   /* --- tape ------------------------------------------------------------ */
   core.timeSec  = g_timeSec;
@@ -288,12 +298,8 @@ void loop()
   lastPressed = pressed;
 
   /* --- IN1 tap/clock: each measured period sets the time directly ----- */
-  noInterrupts();
-  const uint32_t clockPeriod = g_clockPeriod;
-  const uint32_t sinceTick = g_samplesSinceTick;
-  interrupts();
-  const bool clocked = clockPeriod > 0 && sinceTick < clockPeriod * 4 &&
-                       sinceTick < CLOCK_MAX_PERIOD;
+  const uint32_t clockPeriod = g_clockPeriod;  // one word: see its declaration
+  const bool clocked = clockPeriod > 0;
 
   if (!pressed) {
     if (mod2::checkPickup(timePickup, pot1))

@@ -33,16 +33,12 @@
 	(1 to 3 flashes) on it.
 	IN1 and IN2 are digital pins on the hardware. Here IN1 is a Schmitt
 	trigger (high above 1 V, low below 0.1 V) and IN2 is high above 1 V.
-	The chunk follows the IN1 clock by the firmware's rule: two edges less
-	than 2 s apart give a period, and POT1 takes over again when the last
-	edge is 4 periods old or 2 s old. Here the clock also lets go at once
-	when the cable is pulled out, and a clock that comes back takes over at
-	its second edge; the firmware takes the pause as a period at the first
-	edge. Rack counts a period from edge to edge; the firmware's interrupt
-	does not count the sample of the edge, so its periods are one sample
-	(27 µs at 36,621 Hz) shorter. After a pause of 2 s or more, the next
-	edge only starts a new count here; the firmware's old period leads
-	again.
+	The chunk follows the IN1 clock by the firmware's rule, with the same
+	clock follower (sc::ClockFollower): two edges less than 2 s apart give
+	a period, POT1 takes over again when the last edge is 4 periods old or
+	2 s old, and a clock that comes back takes over at its second edge.
+	Here the clock also lets go at once when the cable is pulled out
+	(isConnected()).
 	As on the firmware, the audio input goes through a DC blocker with an
 	11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate). The
 	reverse buffer holds 4 s at Rack's engine rate (the firmware's holds 4 s

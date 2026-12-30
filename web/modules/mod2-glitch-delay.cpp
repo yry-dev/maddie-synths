@@ -68,15 +68,9 @@
 	  knob takes over again, and at most 4 s after the last edge. Four
 	  periods of the bench clock (2 Hz at 120 BPM) are 2 s. As in the
 	  firmware, two edges further apart than 4 s are not a clock, and the
-	  first edge only starts the measurement. As in the Rack module, a
-	  clock that comes back takes over again at its second edge; the
-	  firmware takes the pause as a period at the first edge, if the pause
-	  is under 4 s.
-	- The web module counts a period from edge to edge, as the Rack module
-	  does; the firmware's interrupt does not count the sample of the edge,
-	  so its periods are one sample (27 µs at 36,621 Hz) shorter. After a
-	  pause of 4 s or more, the next edge only starts a new count; the
-	  firmware's old period leads again.
+	  first edge only starts the measurement, so a clock that comes back
+	  takes over again at its second edge. The firmware and the Rack module
+	  count with the same clock follower (sc::ClockFollower).
 	- The palette is also a setting. In the Rack module the palette is
 	  button state only, and the panel does not show it. Here the button and
 	  the setting change the same core.palette, so the page shows the active
@@ -144,9 +138,7 @@ int feedbackStep = FEEDBACK_DEFAULT_STEP;
 // IN1 clock, the firmware's rule (see the header comment), measured in
 // whole samples as the Rack module measures it (see sc::ClockFollower).
 // Two edges further apart than MAX_DELAY_SEC are not a clock; clockLimit
-// is that time at the page's rate. The old count, a float sum of dt, did
-// not count the sample of the edge, so each period was one sample shorter
-// than the Rack module's.
+// is that time at the page's rate.
 sc::ClockFollower clock;
 uint32_t clockLimit = (uint32_t)(MAX_DELAY_SEC * 48000.f);
 

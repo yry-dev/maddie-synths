@@ -64,14 +64,9 @@
 	  is in: the clock is present while the last tick is less than four
 	  clock periods old and less than 3 s old.
 	- The first clock tick only starts the timer, as in the firmware and the
-	  Rack module. A clock that comes back takes over again at its second
-	  tick, as in the Rack module; the firmware takes the pause as a period
-	  at the first tick, if the pause is under 3 s.
-	- The web module counts a period from edge to edge, as the Rack module
-	  does; the firmware's interrupt does not count the sample of the edge,
-	  so its periods are one sample (27 µs at 36,621 Hz) shorter. After a
-	  pause of 3 s or more, the next edge only starts a new count; the
-	  firmware's old period leads again.
+	  Rack module, so a clock that comes back takes over again at its second
+	  tick. The firmware and the Rack module count with the same clock
+	  follower (sc::ClockFollower).
 	- The web module shows the labeled panel only.
 	- wm_reset() also clears the triggers, the tap and the LED.
 	- Controls change once per block (128 samples, about 3 ms at 48 kHz), not
