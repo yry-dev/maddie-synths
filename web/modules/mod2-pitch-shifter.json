@@ -1,0 +1,90 @@
+{
+  "slug": "mod2-pitch-shifter",
+  "name": "Pitch Shifter",
+  "description": "Pitch shifter: two read taps sweep a short delay line to move the audio on the CV jack up or down in pitch. The button or the Mode setting picks an octave up, an octave down, Free (the first knob sets -12 to +12 semitones) or Detune (two voices 18 cents up and down). The second knob sets the grain, 10 to 100 ms: short for drums, long for pads. The third knob sets the mix, and the Feedback setting sends the shifted sound back in for rising or falling cascades. A gate on IN2 forces an octave down.",
+  "panel": { "svg": "mod2-pitch-shifter.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Pitch (±12 st, semitone-detented)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Grain size (10 → 100 ms)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Mode (Oct-up / Oct-down / Free / Detune)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    { "index": 0, "name": "Mode", "default": 2, "choices": ["Octave up", "Octave down", "Free", "Detune"] },
+    {
+      "index": 1,
+      "name": "Feedback",
+      "default": 0,
+      "choices": ["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"]
+    }
+  ],
+  "lights": [
+    { "index": 0, "name": "Shift (pulses faster with a larger shift)", "x": 5.34, "y": 87.92, "color": "#4cff4c" }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Octave-down latch (>1 V = -1 oct)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 1,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Pitch Shifter by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

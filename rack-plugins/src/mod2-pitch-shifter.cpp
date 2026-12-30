@@ -1,17 +1,14 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <PitchShifterCore.h>  // Shared pitch-shift DSP (also used by mod2-pitch-shifter firmware)
 
 /*
 	Pitch Shifter — octave & granular shift (delay-line harmonizer).
 
-	Port of firmwares/mod2-pitch-shifter/mod2-pitch-shifter.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-pitch-shifter/mod2-pitch-shifter.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Pitch Shifter firmware:
-		POT1 (A0) -> Pitch (+/-12 st, semitone-detented in Free mode)
+		POT1 (A0) -> Pitch (+/-12 st in semitone steps; Free mode only)
 		POT2 (A1) -> Grain size (10 - 100 ms)
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> mode: Octave-up / Octave-down / Free / Detune
@@ -25,12 +22,25 @@
 	layers (hold BUTTON + turn POT1 / POT2) because POT3's pin is the audio
 	input; here the physically-present-but-dead third knob becomes a proper Mix
 	control, and feedback (the "shimmer-lite" cascades) is a context-menu
-	slider (same pattern as mod2-granular's grain pitch). The delay arena is
-	sized for Rack's engine rate. Mode persists in the patch (firmware: flash).
+	slider (same pattern as mod2-granular's grain pitch). Mode persists in
+	the patch (firmware: flash; it also stores the mix and the feedback).
+	The delay arena is sized for Rack's engine rate; the firmware runs at
+	36,621 Hz. The core sets the grain in seconds and keeps the feedback
+	filters where the hardware has them, so the sound is the same at any
+	rate. With no shift layer, the button changes the mode when it goes
+	down; the firmware waits for the release of a short press (under
+	600 ms), and it makes POT1 and POT2 pick up their old values after a
+	shift turn. The LED only pulses with the shift; the firmware also
+	blinks the new mode's number on it. IN2 is a voltage threshold (high
+	above 1 V); the firmware reads it as a digital pin. The firmware
+	smooths its pots; a Rack knob is not smoothed, but the core glides the
+	ratio and smooths the grain. The firmware DC-blocks its audio input to
+	remove the ADC's bias; a Rack input is already bipolar, so here the
+	input goes to the core as it is.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-pitch-shifter/mod2-pitch-shifter.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-pitch-shifter/mod2-pitch-shifter.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

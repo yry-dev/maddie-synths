@@ -607,6 +607,16 @@
         "Effect",
         "Granular"
       ]
+    },
+    {
+      "slug": "mod2-pitch-shifter",
+      "name": "Pitch Shifter",
+      "description": "Octave & granular pitch shifter \u2014 two-tap delay-line harmonizer with octave, free (semitone-detented) and detune modes. Port of the mod2-pitch-shifter firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Granular"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -620,16 +630,6 @@
         "Effect",
         "Physical modeling",
         "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-pitch-shifter",
-      "name": "Pitch Shifter",
-      "description": "Octave & granular pitch shifter \u2014 two-tap delay-line harmonizer with octave, free (semitone-detented) and detune modes. Port of the mod2-pitch-shifter firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Granular"
       ]
     },
     {

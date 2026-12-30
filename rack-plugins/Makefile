@@ -54,7 +54,6 @@ WIP_SOURCES := \
 	src/mod2-breakbeats.cpp \
 	src/mod2-sample.cpp \
 	src/mod2-fx.cpp \
-	src/mod2-pitch-shifter.cpp \
 	src/mod2-resonator.cpp \
 	src/mod2-spectral-freeze.cpp
 

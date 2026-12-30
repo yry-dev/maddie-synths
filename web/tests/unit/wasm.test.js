@@ -22394,6 +22394,422 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-reverse-delay'))('mod2-rever
   // back to its default).
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-pitch-shifter'))('mod2-pitch-shifter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-pitch-shifter')
+  const [PITCH, GRAIN, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [MODE_SETTING, FEEDBACK_SETTING] = [0, 1]
+  const [OCT_UP, OCT_DOWN, FREE, DETUNE] = [0, 1, 2, 3]
+  const MODE_NAME = ['octave up', 'octave down', 'free', 'detune']
+  const sine = (pitch = 440, level = 1) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+
+  // The control laws, from the core's mappers. Pitch: round(24 * knob - 12)
+  // semitones, so the knob for a step is (st + 12) / 24. Grain: 10 + 90 *
+  // knob ms. The ratio is 2 ** (st / 12); Detune puts two voices at
+  // 2 ** (+/-18 / 1200).
+  const pitchKnob = (st) => (st + 12) / 24
+  const grainKnob = (ms) => (ms - 10) / 90
+  const cents = (a, b) => 1200 * Math.log2(a / b)
+
+  // A delay-line shifter only bends the pitch inside each grain: its delay
+  // is bounded, so the output's lines sit at f + n * (tap rate), and the
+  // tap rate is |1 - ratio| / grain. A line falls exactly on ratio * f only
+  // when f * grain is a whole number, and the two taps (half a grain apart)
+  // add in phase only when it is even. 440 Hz with a 50 ms grain gives 22:
+  // the shifted tone is a clean line at every step.
+  const GRAIN_50 = grainKnob(50)
+
+  async function shifter({
+    pitch = 0.5,
+    grain = GRAIN_50,
+    mix = 1,
+    mode = FREE,
+    feedback = 0,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    // Play a signal of our own (volts) into the CV jack, past the bench
+    // sources, with IN2 low.
+    function play(xs) {
+      const out = new Float32Array(xs.length)
+      for (let i = 0; i < xs.length; i += BLOCK) {
+        const n = Math.min(BLOCK, xs.length - i)
+        engine.inputs[CV].buf.fill(0)
+        engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+        engine.inputs[IN2].buf.fill(0)
+        engine.wm.wm_process(n)
+        out.set(engine.outputs[0].buf.subarray(0, n), i)
+      }
+      return out
+    }
+    engine.setControl(PITCH, pitch)
+    engine.setControl(GRAIN, grain)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(FEEDBACK_SETTING, feedback)
+    engine.setSource(CV, ...source)
+    return { engine, run, play }
+  }
+
+  // The frequency of the strongest line within +/-`span` cents of `guess`:
+  // a grid of powerAt, then a parabola through the best three points.
+  function peakHz(xs, guess, sampleRate, span = 30, step = 0.5) {
+    const grid = []
+    for (let c = -span; c <= span + 1e-9; c += step) grid.push(c)
+    const pows = grid.map((c) => powerAt(xs, guess * 2 ** (c / 1200), sampleRate))
+    let k = 0
+    for (let i = 1; i < pows.length; i++) if (pows[i] > pows[k]) k = i
+    let c = grid[k]
+    if (k > 0 && k < pows.length - 1) {
+      const [a, b, d] = [pows[k - 1], pows[k], pows[k + 1]]
+      c += (0.5 * step * (a - d)) / (a - 2 * b + d)
+    }
+    return guess * 2 ** (c / 1200)
+  }
+
+  // The amplitude of one frequency, in volts. A window of whole seconds
+  // puts every whole-hertz frequency on a Goertzel bin.
+  const amplitudeAt = (xs, freq, sampleRate = SR) =>
+    2 * Math.sqrt(powerAt(xs.subarray(0, sampleRate), freq, sampleRate))
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // The highest and the lowest level of a steady tone, in dB: the RMS over a
+  // window of four periods of `freq`, moved an eighth of a window at a time.
+  function envelopeDb(xs, freq, sampleRate) {
+    const w = Math.round((4 * sampleRate) / freq)
+    let hi = 0
+    let lo = Infinity
+    for (let i = 0; i + w <= xs.length; i += w >> 3) {
+      const r = rms(xs.subarray(i, i + w))
+      hi = Math.max(hi, r)
+      lo = Math.min(lo, r)
+    }
+    return { hi: 20 * Math.log10(hi), lo: 20 * Math.log10(lo) }
+  }
+
+  // The input as it was `d` samples ago, read between samples with a
+  // straight line, as the core's delay line reads it.
+  const delayedAt = (xs, i, d) => {
+    const i0 = Math.floor(i - d)
+    const fr = i - d - i0
+    return xs[i0] * (1 - fr) + xs[i0 + 1] * fr
+  }
+
+  it('starts with the audio source on the CV jack, in Free mode with no feedback', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([FREE, 0])
+  })
+
+  // The host measurement found the pitch within 0.2 cents of the ratio at 44.1
+  // and 48 kHz (the float phase of the read tap rounds).
+  for (const sampleRate of [SR, 44100]) {
+    it(`moves a sine by 2 ** (st / 12) at every step of the Pitch knob in Free mode, at ${sampleRate} Hz`, async () => {
+      for (let st = -12; st <= 12; st++) {
+        const { run } = await shifter({ pitch: pitchKnob(st), sampleRate })
+        run(0.5)
+        const r = run(2)
+        expect(amplitudeAt(r.input, 440, sampleRate), `${st} st`).toBeGreaterThan(0.99)
+        const want = 440 * 2 ** (st / 12)
+        expect(Math.abs(cents(peakHz(r.out, want, sampleRate), want)), `${st} st`).toBeLessThan(1)
+        // The shifted tone is the main line, at about the input's level.
+        expect(amplitudeAt(r.out, Math.round(want), sampleRate), `${st} st`).toBeGreaterThan(st === 0 ? 0.9 : 0.5)
+      }
+    })
+
+    it(`plays an octave up and an octave down in the octave modes, at ${sampleRate} Hz`, async () => {
+      for (const [mode, ratio] of [
+        [OCT_UP, 2],
+        [OCT_DOWN, 0.5],
+      ]) {
+        // The Pitch knob does nothing in the octave modes.
+        const { run } = await shifter({ mode, pitch: 1, sampleRate })
+        run(0.5)
+        const r = run(2)
+        expect(amplitudeAt(r.input, 440, sampleRate)).toBeGreaterThan(0.99)
+        const want = 440 * ratio
+        expect(Math.abs(cents(peakHz(r.out, want, sampleRate), want)), MODE_NAME[mode]).toBeLessThan(1)
+        expect(amplitudeAt(r.out, want, sampleRate), MODE_NAME[mode]).toBeGreaterThan(0.9)
+      }
+    })
+
+    it(`splits a sine into two voices 18 cents up and down in Detune mode, at ${sampleRate} Hz`, async () => {
+      // A 10 ms grain at 400 Hz gives f * grain = 4: each voice is a clean
+      // line, with its neighbors |1 - ratio| / grain = 1 Hz away, so a 4 s
+      // window resolves it.
+      const { run } = await shifter({ mode: DETUNE, grain: 0, pitch: 1, source: sine(400), sampleRate })
+      run(0.5)
+      const r = run(4)
+      expect(amplitudeAt(r.input, 400, sampleRate)).toBeGreaterThan(0.99)
+      for (const c of [18, -18]) {
+        const want = 400 * 2 ** (c / 1200)
+        expect(Math.abs(cents(peakHz(r.out, want, sampleRate, 6, 0.1), want)), `${c} cents`).toBeLessThan(1)
+      }
+    })
+  }
+
+  // The equal-power window adds the two taps of a steady tone with a phase
+  // of pi * f * grain. In phase (f * grain even) the level swings from 0 to
+  // +3 dB at the tap rate; the host measured 2.4 to 3.0 dB. In quadrature
+  // (f * grain a whole number and a half) it is steady: 0.1 dB measured. In
+  // antiphase (odd) the taps cancel twice per grain, 18 to 30 dB deep, so
+  // no small bound holds there.
+  for (const sampleRate of [SR, 44100]) {
+    it(`keeps the swing of a steady tone under 4 dB in phase and 1 dB in quadrature, at ${sampleRate} Hz`, async () => {
+      for (const [mode, pitch, ratio] of [
+        [OCT_UP, 0.5, 2],
+        [FREE, pitchKnob(-5), 2 ** (-5 / 12)],
+      ]) {
+        for (const [f, bound] of [
+          [440, 4],
+          [1000, 4],
+          [450, 1],
+        ]) {
+          const label = `${MODE_NAME[mode]}, ${f} Hz`
+          const { run } = await shifter({ mode, pitch, source: sine(f), sampleRate })
+          run(0.5)
+          const r = run(1)
+          expect(span(r.input), label).toBeGreaterThan(1.99)
+          const { hi, lo } = envelopeDb(r.out, f * ratio, sampleRate)
+          expect(hi - lo, label).toBeLessThan(bound)
+          // The swing must come from the taps, not from a silent output.
+          expect(hi, label).toBeGreaterThan(-6)
+        }
+      }
+    })
+  }
+
+  // At no shift the phase of a fresh start stays at 0: one tap reads the
+  // line 1 + grain / 2 samples behind the sample just written (read(1) is
+  // that sample). The soft limiter on the write takes 0.3 % off a 0.5 V
+  // input; the int16 line rounds by 1.5e-4 V.
+  for (const sampleRate of [SR, 44100]) {
+    it(`passes a clean copy 1 + grain / 2 samples late at no shift, at ${sampleRate} Hz`, async () => {
+      const { run } = await shifter({ source: sine(440, 0.5), sampleRate })
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(0.99)
+      const d = 1 + (0.05 * sampleRate) / 2
+      let worst = 0
+      for (let i = 4000; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - delayedAt(r.input, i, d)))
+      expect(worst).toBeLessThan(0.003)
+      const { hi, lo } = envelopeDb(r.out.subarray(4000), 440, sampleRate)
+      expect(hi - lo).toBeLessThan(0.2)
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`delays a click by 1 + grain / 2 samples at no shift, for 10, 50 and 100 ms grains, at ${sampleRate} Hz`, async () => {
+      for (const ms of [10, 50, 100]) {
+        const { play } = await shifter({ grain: grainKnob(ms), sampleRate })
+        const xs = new Float32Array(Math.round(0.2 * sampleRate))
+        xs[0] = 2
+        const out = play(xs)
+        // The centroid of the click: a delay between two samples splits it.
+        let s = 0
+        let w = 0
+        out.forEach((v, i) => {
+          if (v > 0.05) {
+            s += i * v
+            w += v
+          }
+        })
+        expect(Math.abs(s / w - (1 + (ms / 1000) * sampleRate * 0.5)), `${ms} ms`).toBeLessThan(0.01)
+      }
+    })
+  }
+
+  it('passes the input with no change at mix 0, and adds half of each at mix 0.5', async () => {
+    let r = (await shifter({ mode: OCT_UP, mix: 0, feedback: 7 })).run(0.5)
+    expect(span(r.input)).toBeGreaterThan(1.99)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-6)
+    const { run } = await shifter({ mode: OCT_UP, mix: 0.5 })
+    run(0.5)
+    r = run(1)
+    expect(Math.abs(amplitudeAt(r.out, 440) - 0.5)).toBeLessThan(0.01)
+    // The shifted half: the in-phase taps average 4 / pi of the input's
+    // level over a grain, less about 1 % that the soft limiter takes off a
+    // 1 V tone.
+    expect(Math.abs(amplitudeAt(r.out, 880) / (0.5 * (4 / Math.PI)) - 1)).toBeLessThan(0.05)
+  })
+
+  it('plays an octave down while IN2 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await shifter({ mode: OCT_UP })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.5)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 440)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 220)).toBeGreaterThan(0.9)
+    expect(amplitudeAt(r.out, 880)).toBeLessThan(0.05)
+    // The latch leaves the panel's mode alone.
+    expect(engine.settings()[MODE_SETTING]).toBe(OCT_UP)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.5)
+    r = run(1)
+    expect(amplitudeAt(r.out, 880)).toBeGreaterThan(0.9)
+    expect(amplitudeAt(r.out, 220)).toBeLessThan(0.05)
+  })
+
+  it('steps the mode with the button, and the button and the setting share it', async () => {
+    const { engine, run } = await shifter({ mode: DETUNE })
+    // The button's trigger must see the button up for one block first.
+    run(BLOCK / SR)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    expect(engine.settings()[MODE_SETTING]).toBe(OCT_UP)
+    run(0.5)
+    let r = run(1)
+    expect(amplitudeAt(r.out, 880)).toBeGreaterThan(0.9)
+    engine.setSetting(MODE_SETTING, OCT_UP)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    expect(engine.settings()[MODE_SETTING]).toBe(OCT_DOWN)
+    run(0.5)
+    r = run(1)
+    expect(amplitudeAt(r.out, 220)).toBeGreaterThan(0.9)
+  })
+
+  it('ignores a Mode or Feedback setting outside its list, and goes back to Free and 0 % on reset', async () => {
+    const { engine } = await shifter({ mode: DETUNE, feedback: 4 })
+    for (const v of [-1, 4]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(FEEDBACK_SETTING, v)
+    expect(engine.settings()).toEqual([DETUNE, 4])
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([FREE, 0])
+  })
+
+  // With no shift and the feedback at 100 %, a click comes back every
+  // 1 + grain / 2 samples. Between the two passes the loop gain is 0.92
+  // times the feedback low-pass's first step a. The core puts that pole
+  // where the hardware has it at 36,621 Hz: a = 1 - (1 - 2 pi 4000 /
+  // 36621.09375) ** (36621.09375 / fs). Before the fix, a was 2 pi 4000 / fs:
+  // 11 % lower at 48 kHz, 8 % lower at 44.1 kHz.
+  for (const sampleRate of [SR, 44100]) {
+    it(`brings a click back at 0.92 times the hardware's feedback low-pass step, at ${sampleRate} Hz`, async () => {
+      const { play } = await shifter({ feedback: 10, grain: grainKnob(20), sampleRate })
+      const xs = new Float32Array(Math.round(0.05 * sampleRate))
+      xs[0] = 0.5
+      const out = play(xs)
+      const hw = 150000000 / 4096
+      const a = 1 - (1 - (2 * Math.PI * 4000) / hw) ** (hw / sampleRate)
+      const loop = 1 + (0.02 * sampleRate) / 2
+      const first = Math.round(loop)
+      const second = Math.round(2 * loop + 1)
+      expect(out[first]).toBeGreaterThan(0.49)
+      expect(Math.abs(out[second] / out[first] / (0.92 * a) - 1)).toBeLessThan(0.01)
+    })
+  }
+
+  // On DC or a low tone the two windows add to 4 / pi on average, so the
+  // loop gain there was 0.92 * 4 / pi = 1.17 at full feedback: the loop held
+  // a DC level of up to 4.5 V for good after the input stopped. A DC blocker
+  // in the loop ends it.
+  for (const mode of [OCT_UP, OCT_DOWN, FREE, DETUNE]) {
+    it(`stays bounded at full feedback in ${MODE_NAME[mode]} mode, and ends at exactly 0 V after the input stops`, async () => {
+      const { engine, run } = await shifter({ mode, pitch: pitchKnob(-5), feedback: 10, source: sine(220, 5) })
+      run(10)
+      const playing = run(1)
+      expect(span(playing.input)).toBeGreaterThan(9.9)
+      expect(playing.out.every(Number.isFinite)).toBe(true)
+      expect(span(playing.out)).toBeGreaterThan(1)
+      expect(shareAbove(playing.out, 4.99)).toBeLessThan(0.01)
+      engine.setSource(CV, 'off')
+      run(5)
+      const after = run(1)
+      expect(after.out.every((v) => v === 0)).toBe(true)
+    })
+  }
+
+  // Voice B reads only in Detune. Before the fix it came back on the phase
+  // it had when Detune last ended, so the output stepped by half the gap
+  // between the two voices. Now it starts on voice A's phase.
+  it('does not step when Detune comes back after another mode', async () => {
+    const { engine, run } = await shifter({ mode: DETUNE, pitch: pitchKnob(7) })
+    run(0.5)
+    engine.setSetting(MODE_SETTING, FREE)
+    run(0.537)
+    const before = run(0.2)
+    engine.setSetting(MODE_SETTING, DETUNE)
+    const after = run(0.01)
+    let own = 0
+    for (let i = 1; i < before.out.length; i++) own = Math.max(own, Math.abs(before.out[i] - before.out[i - 1]))
+    let jump = Math.abs(after.out[0] - before.out[before.out.length - 1])
+    for (let i = 1; i < after.out.length; i++) jump = Math.max(jump, Math.abs(after.out[i] - after.out[i - 1]))
+    expect(own).toBeGreaterThan(0.05)
+    expect(jump).toBeLessThan(1.5 * own)
+  })
+
+  it('pulses the LED at 1 Hz with no shift, 7 Hz an octave up and 4 Hz an octave down', async () => {
+    // 1 + 6 * |ratio - 1| Hz, around 0.65 for an up shift and 0.35 for down.
+    for (const [mode, hz, mid] of [
+      [FREE, 1, 0.65],
+      [OCT_UP, 7, 0.65],
+      [OCT_DOWN, 4, 0.35],
+    ]) {
+      const { run } = await shifter({ mode })
+      const lights = run(4).lights
+      expect(Math.max(...lights) - Math.min(...lights), MODE_NAME[mode]).toBeGreaterThan(0.6)
+      expect(Math.abs(risingEdges(lights, mid).length - hz * 4), MODE_NAME[mode]).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Pitch +12 and mix 0 (dry). The defaults are no shift and full mix: a
+    // tone at 450 Hz, 27.5 ms late, so not the input. A NaN clamped to 0
+    // would give -12 st and a dry output, and one clamped to 1 +12 st.
+    const { engine, run } = await shifter({ pitch: 1, mix: 0, source: sine(450) })
+    engine.wm.wm_set_control(PITCH, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.5)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 450)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 450)).toBeGreaterThan(0.9)
+    expect(amplitudeAt(r.out, 900)).toBeLessThan(0.05)
+    expect(amplitudeAt(r.out, 225)).toBeLessThan(0.05)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(0.5)
+  })
+
+  // The last block in this file runs every effect at its defaults. This one
+  // puts a NaN into each mode with feedback, where a NaN that got into the
+  // feedback state would circulate.
+  it('plays on after a NaN on the input in each mode, with feedback', async () => {
+    for (const mode of [OCT_UP, OCT_DOWN, FREE, DETUNE]) {
+      const { engine, run } = await shifter({ mode, pitch: pitchKnob(5), feedback: 8, source: sine(440, 2) })
+      run(0.2)
+      engine.setSource(CV, 'voltage', { volts: NaN })
+      const bad = run(0.1)
+      expect(bad.out.every(Number.isFinite), MODE_NAME[mode]).toBe(true)
+      expect(shareAbove(bad.out.subarray(bad.out.length / 2), 4.9), MODE_NAME[mode]).toBeLessThan(0.01)
+      engine.setSource(CV, ...sine(440, 2))
+      run(0.5)
+      const r = run(0.5)
+      expect(span(r.input), MODE_NAME[mode]).toBeGreaterThan(3.9)
+      expect(span(r.out), MODE_NAME[mode]).toBeGreaterThan(1)
+      expect(shareAbove(r.out, 4.99), MODE_NAME[mode]).toBeLessThan(0.01)
+    }
+  })
+
+  // The core also snaps its smoothers to their targets, so that the mix and
+  // the feedback do not sit in the subnormal range after they go to 0, and
+  // guards each control against a NaN. With the glue's NaN guard and steady
+  // controls neither changes an output sample, so no test here can see it;
+  // the host measurement found the mix and feedback smoothers subnormal
+  // after 60 s of silence before the fix, and none after.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

@@ -8,8 +8,8 @@ granular / delay-line "harmonizer": input runs through a short ring buffer and
 two read taps sweep it 180 deg apart, equal-power crossfaded so the grain wraps
 never click. POT1 sets the pitch (+/-12 st, semitone-detented), POT2 the grain
 size (10 - 100 ms: short = tight for drums, long = smooth for pads). Short
-button presses cycle the mode: Octave-up / Octave-down / Free (POT1 continuous)
-/ Detune (dual-voice +/- cents). Hold BUTTON + turn POT1 for wet/dry mix, hold
+button presses cycle the mode: Octave-up / Octave-down / Free (POT1 in semitone
+steps) / Detune (dual-voice +/- 18 cents). Hold BUTTON + turn POT1 for wet/dry mix, hold
 BUTTON + turn POT2 for shifted-signal feedback (shimmer cascades) — both
 persisted to flash with the mode. IN2 latches an octave-down while held. The
 LED pulses faster the further from unison.
