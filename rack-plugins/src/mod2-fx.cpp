@@ -1,23 +1,21 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <FxPlatformCore.h>  // Shared FX platform DSP (also used by mod2-fx firmware)
 
 /*
 	FX — multi-algorithm effects platform.
 
-	Port of firmwares/mod2-fx/mod2-fx.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-fx/mod2-fx.ino (HAGIWO Mod2, RP2350).
 
-	One module, sixteen effects behind one identical control surface. The ALGO
-	button cycles the algorithm (or pick it from the context menu); every effect
-	maps the same two live knobs plus a mix:
+	One module, sixteen effects behind one control surface. The ALGO button
+	steps through the algorithms (or pick one from the context menu); every
+	effect maps the same two live knobs plus a mix, but what the two knobs do
+	changes with the algorithm (see FxPlatformCore::mapParams()):
 		POT1 (A0) -> Main parameter (time / rate / pitch / drive ...)
 		POT2 (A1) -> Character (feedback / depth / tone / structure ...)
 		POT3 (A2) -> MIX (wet/dry). On hardware POT3's pin is the audio input, so
 		             the firmware puts wet/dry on a BUTTON+POT1 shift layer; here
 		             the physically-present third knob becomes a proper Mix knob.
-		BUTTON    -> short: next algorithm (LED blinks its ID on hardware)
+		BUTTON    -> next algorithm
 		LED       -> output activity
 		IN1       -> clock / tap / trigger (per algorithm)
 		IN2       -> gate action (freeze / hold / bypass / damp, per algorithm)
@@ -25,15 +23,34 @@
 		OUT       -> audio output
 
 	Only one algorithm runs at a time; all of them share a single int16 arena
-	(sized for the engine rate) that the platform hands to whichever core is
-	active, and switching mutes ~10 ms while the incoming effect re-inits so it
-	never clicks. The per-algorithm long-press "action" (cycle that effect's
-	sub-mode) is on the context menu here. The algorithm and every sub-mode
-	persist in the patch (firmware: flash).
+	(2.5 s at the engine rate) that the platform hands to whichever core is
+	active. A switch fades out over 10 ms, clears the arena, lets the new core
+	fill its short delay line muted, and fades in over 10 ms: a gap of 20 to
+	122 ms with no click. The algorithm and every sub-mode persist in the
+	patch (firmware: flash).
+
+	Divergences from the firmware:
+	- The third knob is Mix. The firmware has no third knob (its pin is the
+	  audio input) and sets the mix with BUTTON held and POT1 turned, then
+	  holds POT1's main value until the pot comes back to it (pickup). Here
+	  POT1 is always the main parameter.
+	- The button steps the algorithm when it goes down. The firmware acts on
+	  the release of a press shorter than 350 ms; a press of 800 ms or longer
+	  fires the per-algorithm action (the next sub-mode), which is a context
+	  menu item here.
+	- The LED shows only the output activity. The firmware first blinks the
+	  new algorithm's number (index + 1 flashes) after a switch.
+	- The audio input has no DC blocker. The firmware's input needs one to
+	  remove the ADC's bias.
+	- IN1 is a Schmitt trigger (0.1 V / 1 V) and IN2 a 1 V threshold; the
+	  firmware reads both as digital pins.
+	- The arena is 2.5 s at the engine rate, so every delay and capture time
+	  matches the firmware's at any sample rate. The firmware's arena is 2.5 s
+	  at 36,621 Hz (183 KB).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-fx/mod2-fx.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-fx/mod2-fx.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

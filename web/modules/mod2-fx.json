@@ -1,0 +1,95 @@
+{
+  "slug": "mod2-fx",
+  "name": "FX",
+  "description": "FX: sixteen effects for the audio on the CV jack, one at a time: delay, distortion, bitcrusher, chorus, resonator, tape echo, flanger, phaser, ring mod, wavefolder, reverb, freeze, glitch delay, karplus, comb and pitch shift. The button or the Algorithm setting picks the effect, and the Sub-mode setting picks its flavor (Clean or Dirty delay, Hall or Plate reverb and so on). The Main and Character knobs change meaning with the algorithm: Main sets the time, rate, pitch, drive, fold or size, and Character the feedback, depth, tone, bit depth, decay, timbre or grain. The third knob sets the mix. IN1 takes a clock, tap or trigger and IN2 a gate, each with a meaning that depends on the algorithm. A switch fades the output out and back in, a gap of 20 to 122 ms, so it does not click.",
+  "panel": { "svg": "mod2-fx.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    { "index": 0, "name": "Main", "type": "knob", "x": 10.03, "y": 21.7, "min": 0, "max": 1, "default": 0.5 },
+    { "index": 1, "name": "Character", "type": "knob", "x": 10.04, "y": 40.06, "min": 0, "max": 1, "default": 0.5 },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Next algorithm", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    {
+      "index": 0,
+      "name": "Algorithm",
+      "default": 0,
+      "choices": [
+        "Delay",
+        "Distortion",
+        "Bitcrusher",
+        "Chorus",
+        "Resonator",
+        "Tape Echo",
+        "Flanger",
+        "Phaser",
+        "Ring Mod",
+        "Wavefolder",
+        "Reverb",
+        "Freeze",
+        "Glitch Delay",
+        "Karplus",
+        "Comb",
+        "Pitch Shift"
+      ]
+    },
+    { "index": 1, "name": "Sub-mode", "default": 0, "choices": ["1", "2", "3", "4", "5"] }
+  ],
+  "lights": [{ "index": 0, "name": "Output level", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock, tap or trigger (by algorithm)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Gate action (by algorithm, >1 V)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "FX by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

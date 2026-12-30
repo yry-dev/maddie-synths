@@ -23939,6 +23939,562 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spe
   // Averaged before the fix, and none after.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-fx')
+  const [MAIN, CHAR, MIX, ALGO] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [ALGO_SETTING, SUBMODE_SETTING] = [0, 1]
+  const NAMES = desc.settings[ALGO_SETTING].choices
+  const A = Object.fromEntries(NAMES.map((n, i) => [n, i]))
+
+  // The laws, from the mappers in the cores and FxPlatformCore::mapParams().
+  // The arena holds 2.5 s plus 64 samples, and the longest time a delay may
+  // use is 92 % of it. Delay: 10 ms * (maxSec / 10 ms) ** main. Tape echo:
+  // 30 ms * (maxSec / 30 ms) ** main. Glitch delay: 20 ms * (maxSec / 20 ms)
+  // ** main. The resonator and the karplus pick a semitone from A1 (55 Hz),
+  // round(48 * main) semitones up. The comb picks a semitone from 20 Hz,
+  // 20 Hz * 100 ** main rounded to a semitone. The ring mod carrier is
+  // 0.5 Hz * 10000 ** main. The pitch shifter's first sub-mode is an octave
+  // up. The bitcrusher holds each sample for fs / rate samples, rate =
+  // fs * (200 / fs) ** main.
+  const maxSec = (sampleRate) => 0.92 * ((Math.floor(2.5 * sampleRate) + 64) / sampleRate)
+  const delaySec = (main, sampleRate) => 0.01 * (maxSec(sampleRate) / 0.01) ** main
+  const tapeSec = (main, sampleRate) => 0.03 * (maxSec(sampleRate) / 0.03) ** main
+  const glitchSec = (main, sampleRate) => 0.02 * (maxSec(sampleRate) / 0.02) ** main
+  const semitoneHz = (main) => 55 * 2 ** (Math.round(main * 48) / 12)
+  const combHz = (main) => 20 * 2 ** (Math.round(Math.log2(100 ** main) * 12) / 12)
+
+  // A fresh module in `algo`, past the switch (10 ms fade-out, up to 102 ms
+  // of priming, 10 ms fade-in).
+  async function fx(algo, { main = 0.5, char = 0.5, mix = 1, sub = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(MAIN, main)
+    engine.setControl(CHAR, char)
+    engine.setControl(MIX, mix)
+    engine.setSetting(ALGO_SETTING, algo)
+    play(engine, zeros(0.15, sampleRate))
+    engine.setSetting(SUBMODE_SETTING, sub)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+
+  const zeros = (seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate))
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+  // Seeded white noise, +/-volts (the bench noise uses Math.random).
+  function noise(seconds, sampleRate = SR, volts = 2.5, seed = 12345) {
+    let s = seed
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return volts * (s / 2 ** 31 - 1)
+    })
+  }
+  // One click of `volts` at sample 0 on the audio input, then silence.
+  function click(seconds, sampleRate = SR, volts = 2.5) {
+    const xs = zeros(seconds, sampleRate)
+    xs[0] = volts
+    return xs
+  }
+  // A 10 V pulse, 1 ms long, at each of the `at` times (seconds).
+  function pulses(seconds, at, sampleRate = SR) {
+    const xs = zeros(seconds, sampleRate)
+    for (const t of at) xs.fill(10, Math.round(t * sampleRate), Math.round((t + 0.001) * sampleRate))
+    return xs
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const peakIndex = (xs, from = 0, to = xs.length) => {
+    let best = from
+    for (let i = from; i < to; i++) if (Math.abs(xs[i]) > Math.abs(xs[best])) best = i
+    return best
+  }
+  const maxStep = (xs) => {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+  // RMS over windows of `win` seconds: the ratio of the loudest to the
+  // quietest. A sweep (chorus, flanger, phaser) moves it; a static effect
+  // keeps it near 1.
+  function levelSwing(xs, win, sampleRate = SR) {
+    const n = Math.round(win * sampleRate)
+    const levels = []
+    for (let i = 0; i + n <= xs.length; i += n) levels.push(rms(xs.subarray(i, i + n)))
+    return Math.max(...levels) / Math.min(...levels)
+  }
+  // Each output check also asserts that the output moves and stays off the
+  // clamp: a NaN would sit at +5 V.
+  function alive(out) {
+    expect(out.every(Number.isFinite)).toBe(true)
+    expect(span(out)).toBeGreaterThan(0.2)
+    expect(shareAbove(out, 4.99)).toBeLessThan(0.01)
+  }
+
+  // ---- one typical check for each algorithm ----
+
+  it('Delay: echoes a click at the main knob time', async () => {
+    const engine = await fx(A['Delay'], { main: 0.5, char: 0.3 })
+    const T = delaySec(0.5, SR)
+    const out = play(engine, click(0.6))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - T)).toBeLessThan(0.001)
+  })
+
+  it('Distortion: adds odd harmonics to a sine', async () => {
+    const input = sineWave(220, 0.5)
+    expect(powerAt(input, 660, SR) / powerAt(input, 220, SR)).toBeLessThan(1e-6)
+    const engine = await fx(A['Distortion'], { main: 0.7 })
+    const out = play(engine, input).subarray(SR * 0.1)
+    alive(out)
+    expect(powerAt(out, 660, SR) / powerAt(out, 220, SR)).toBeGreaterThan(0.01)
+  })
+
+  it('Bitcrusher: holds each sample for fs / rate samples', async () => {
+    const engine = await fx(A['Bitcrusher'], { main: 0.5, char: 0 })
+    const out = play(engine, noise(0.5)).subarray(SR * 0.1)
+    alive(out)
+    // rate = sqrt(48000 * 200) = 3098 Hz: a new value every 15.5 samples.
+    // The mix, in + (held - in) * 1, rounds to within a float step of the held
+    // value, so a change counts only above 1 mV.
+    let changes = 0
+    for (let i = 1; i < out.length; i++) if (Math.abs(out[i] - out[i - 1]) > 0.001) changes++
+    const hold = out.length / changes
+    expect(hold).toBeGreaterThan(15.5 * 0.7)
+    expect(hold).toBeLessThan(15.5 * 1.3)
+  })
+
+  it('Chorus: the moving taps make a steady sine swell and fall', async () => {
+    const input = sineWave(440, 2.5)
+    expect(levelSwing(input.subarray(SR * 0.5), 0.02)).toBeLessThan(1.05)
+    const engine = await fx(A['Chorus'], { main: 0.7, char: 1, mix: 0.5 })
+    const out = play(engine, input).subarray(SR * 0.5)
+    alive(out)
+    expect(levelSwing(out, 0.02)).toBeGreaterThan(1.3)
+  })
+
+  it('Resonator: a strike rings at the main knob pitch', async () => {
+    const engine = await fx(A['Resonator'], { main: 0.5 })
+    const out = play(engine, zeros(0.5), { in1: pulses(0.5, [0.001]) }).subarray(SR * 0.05)
+    alive(out)
+    const f = semitoneHz(0.5) // 220 Hz
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (1 / 12), SR))
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (-1 / 12), SR))
+  })
+
+  it('Tape Echo: echoes a click near the main knob time', async () => {
+    const engine = await fx(A['Tape Echo'], { main: 0.4, char: 0.2 })
+    const T = tapeSec(0.4, SR)
+    const out = play(engine, click(T + 0.2))
+    alive(out)
+    // Wow and flutter move the tape by a few percent.
+    expect(Math.abs(peakIndex(out) / SR - T) / T).toBeLessThan(0.05)
+  })
+
+  it('Flanger: the sweep makes a steady sine swell and fall', async () => {
+    const input = sineWave(1000, 2.5)
+    const engine = await fx(A['Flanger'], { main: 0.8, char: 0.5, mix: 0.5 })
+    const out = play(engine, input).subarray(SR * 0.5)
+    alive(out)
+    expect(levelSwing(out, 0.02)).toBeGreaterThan(2)
+  })
+
+  it('Phaser: the sweep makes a steady sine swell and fall', async () => {
+    const input = sineWave(1000, 2.5)
+    const engine = await fx(A['Phaser'], { main: 0.8, char: 0.5, mix: 0.5 })
+    const out = play(engine, input).subarray(SR * 0.5)
+    alive(out)
+    expect(levelSwing(out, 0.02)).toBeGreaterThan(2)
+  })
+
+  it('Ring Mod: puts sidebands at the input plus and minus the carrier', async () => {
+    const engine = await fx(A['Ring Mod'], { main: 0.5, char: 0 })
+    const fc = 0.5 * 10000 ** 0.5 // 50 Hz
+    const out = play(engine, sineWave(440, 1)).subarray(SR * 0.2)
+    alive(out)
+    const side = Math.min(powerAt(out, 440 - fc, SR), powerAt(out, 440 + fc, SR))
+    expect(side).toBeGreaterThan(0.1 * powerAt(out, 440, SR))
+    expect(side).toBeGreaterThan(10 * powerAt(out, 440 + 2 * fc + 25, SR))
+  })
+
+  it('Wavefolder: folds a sine into odd harmonics', async () => {
+    const engine = await fx(A['Wavefolder'], { main: 0.5, char: 0.5 })
+    const out = play(engine, sineWave(220, 0.5)).subarray(SR * 0.1)
+    alive(out)
+    expect(powerAt(out, 660, SR) / powerAt(out, 220, SR)).toBeGreaterThan(0.05)
+  })
+
+  it('Reverb: a click leaves a tail that decays', async () => {
+    const engine = await fx(A['Reverb'], { main: 0.5, char: 0.5 })
+    const out = play(engine, click(2.5))
+    alive(out)
+    const early = rms(out.subarray(SR * 0.2, SR * 0.7))
+    const late = rms(out.subarray(SR * 2, SR * 2.5))
+    expect(early).toBeGreaterThan(0.005)
+    expect(late).toBeLessThan(early / 2)
+  })
+
+  it('Freeze: the gate holds the audio after the input stops', async () => {
+    // Character 0 puts the loop on the newest audio; the rest of the 2.5 s
+    // buffer is still silent.
+    const engine = await fx(A['Freeze'], { main: 0.3, char: 0 })
+    play(engine, sineWave(330, 0.5))
+    const gate = zeros(1).fill(10)
+    const held = play(engine, zeros(1), { in2: gate }).subarray(SR * 0.2)
+    alive(held)
+    expect(span(held)).toBeGreaterThan(2)
+    // Without the gate the frozen loop lets go and the silence comes through.
+    const live = play(engine, zeros(1)).subarray(SR * 0.5)
+    expect(span(live)).toBeLessThan(0.05)
+  })
+
+  it('Glitch Delay: with no chaos, echoes a click at the main knob time', async () => {
+    const engine = await fx(A['Glitch Delay'], { main: 0.5, char: 0 })
+    const T = glitchSec(0.5, SR)
+    const out = play(engine, click(T + 0.2))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - T)).toBeLessThan(0.002)
+  })
+
+  it('Karplus: a pluck rings at the main knob pitch', async () => {
+    const engine = await fx(A['Karplus'], { main: 0.5, char: 0.2 })
+    const out = play(engine, zeros(0.5), { in1: pulses(0.5, [0.001]) }).subarray(SR * 0.05)
+    alive(out)
+    const f = semitoneHz(0.5) // 220 Hz
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (1 / 12), SR))
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (-1 / 12), SR))
+  })
+
+  it('Comb: a click rings at the main knob pitch', async () => {
+    const engine = await fx(A['Comb'], { main: 0.5, char: 0.95 })
+    const out = play(engine, click(0.5)).subarray(SR * 0.02)
+    alive(out)
+    // The ring repeats once a period: the autocorrelation peaks at fs / f.
+    const period = SR / combHz(0.5) // 238.1 samples at 201.6 Hz
+    let best = 0
+    let bestLag = 0
+    for (let lag = Math.round(period * 0.8); lag <= Math.round(period * 1.2); lag++) {
+      let a = 0
+      for (let i = 0; i + lag < out.length; i++) a += out[i] * out[i + lag]
+      if (a > best) [best, bestLag] = [a, lag]
+    }
+    expect(Math.abs(bestLag - period)).toBeLessThan(1.5)
+  })
+
+  it('Pitch Shift: the first sub-mode plays a sine an octave up', async () => {
+    const engine = await fx(A['Pitch Shift'], { main: 0.5, char: 0.5 })
+    const out = play(engine, sineWave(440, 1)).subarray(SR * 0.3)
+    alive(out)
+    expect(powerAt(out, 880, SR)).toBeGreaterThan(10 * powerAt(out, 440, SR))
+  })
+
+  // ---- every algorithm ----
+
+  // The comb at the center of its character knob has no feedback and passes
+  // the input; the freeze passes it until its gate (IN2) goes high.
+  const CHAR_FOR = { Comb: 0.9, Freeze: 0 }
+  for (const name of NAMES) {
+    it(`${name}: a sine and noise both come out changed, and a NaN does not stop it`, async () => {
+      for (const make of [() => sineWave(220, 1), () => noise(1)]) {
+        const input = make()
+        expect(span(input)).toBeGreaterThan(4)
+        const engine = await fx(A[name], { main: 0.5, char: CHAR_FOR[name] ?? 0.5, mix: 0.75 })
+        // Strike, pluck or retrigger where IN1 does that; the gate on IN2
+        // from 0.5 s.
+        const in2 = name === 'Freeze' ? zeros(1).fill(10, SR * 0.5) : null
+        const out = play(engine, input, { in1: pulses(1, [0.1]), in2 }).subarray(SR * 0.3)
+        alive(out)
+        // A wet path that is the dry input would show no difference.
+        expect(
+          worstDiff(
+            out,
+            input.subarray(SR * 0.3).map((v) => v * 1),
+          ),
+        ).toBeGreaterThan(0.2)
+
+        const bad = zeros(0.05)
+        bad[0] = NaN
+        const after = play(engine, bad)
+        expect(after.every(Number.isFinite)).toBe(true)
+        expect(shareAbove(after.subarray(after.length / 2), 4.9)).toBeLessThan(0.01)
+        const again = play(engine, make()).subarray(SR * 0.5)
+        alive(again)
+      }
+    })
+  }
+
+  // The largest one-sample step at a switch, against the signal's own: the
+  // largest step of the outgoing algorithm before and of the incoming one
+  // after. Host measurement over all 240 switches (sine and noise, 48 kHz):
+  // no switch stepped more than the signal's own; the worst was 0.014 of full
+  // scale (0.07 V) above it, at 192 kHz, where the karplus string's first
+  // period arrives during the fade-in. Before the priming, a switch to the
+  // flanger stepped by 0.99 V and one to the pitch shifter by 1.1 V.
+  for (const kind of ['sine', 'noise']) {
+    it(`switches between every pair of algorithms with no click (${kind})`, async () => {
+      const make = (s) => (kind === 'sine' ? sineWave(220, s) : noise(s))
+      const { engine } = await load(desc)
+      engine.setControl(MIX, 0.5)
+      let worst = { excess: -Infinity }
+      for (let a = 0; a < NAMES.length; a++) {
+        for (let b = 0; b < NAMES.length; b++) {
+          if (a === b) continue
+          engine.setSetting(ALGO_SETTING, a)
+          play(engine, make(0.15))
+          const before = play(engine, make(0.3))
+          engine.setSetting(ALGO_SETTING, b)
+          const during = play(engine, make(0.15))
+          const after = play(engine, make(0.3))
+          expect(engine.wm.wm_get_setting(ALGO_SETTING)).toBe(b)
+          const own = Math.max(maxStep(before), maxStep(after))
+          const step = maxStep(Float32Array.of(before[before.length - 1], ...during, after[0]))
+          // A sine's own step is small and steady, so a click shows at once.
+          // Noise steps by up to 5 V on its own: a 0.15 s window can catch a
+          // larger one than 0.3 s windows did, so it gets a share of its own.
+          const excess = kind === 'sine' ? step - own : step - 1.25 * own
+          if (excess > worst.excess) worst = { excess, from: NAMES[a], to: NAMES[b] }
+        }
+      }
+      expect(worst.excess, `${worst.from} -> ${worst.to}`).toBeLessThan(0.25)
+    })
+  }
+
+  it('a switch fades out, gives the new algorithm a fresh arena, and fades in', async () => {
+    // Delay with a long tail: the echo of a click must not come back after a
+    // trip through the reverb, because the swap clears the arena.
+    const engine = await fx(A['Delay'], { main: 0.6, char: 0.9 })
+    const T = delaySec(0.6, SR)
+    play(engine, click(0.05))
+    engine.setSetting(ALGO_SETTING, A['Reverb'])
+    play(engine, zeros(0.05))
+    engine.setSetting(ALGO_SETTING, A['Delay'])
+    play(engine, zeros(0.05))
+    const out = play(engine, zeros(T + 0.1))
+    expect(span(out)).toBeLessThan(0.001)
+    // The dry signal mutes with the wet one: a gap of about 20 ms.
+    const e2 = await fx(A['Distortion'], { main: 0, mix: 0 })
+    play(e2, sineWave(220, 0.1))
+    e2.setSetting(ALGO_SETTING, A['Bitcrusher'])
+    const gap = play(e2, sineWave(220, 0.06))
+    const level = (t) => rms(gap.subarray(Math.round(t * SR), Math.round((t + 0.002) * SR)))
+    expect(level(0.009)).toBeLessThan(0.02) // muted at the swap
+    expect(level(0.04)).toBeGreaterThan(1.5) // back after 20 ms
+  })
+
+  it('the button and the Algorithm setting share one state', async () => {
+    const { engine, wm } = await load(desc)
+    expect(wm.wm_get_setting(ALGO_SETTING)).toBe(0)
+    // wm::BooleanTrigger starts uninitialized: one block with the button up.
+    play(engine, zeros(0.01))
+    for (let k = 1; k <= NAMES.length; k++) {
+      // Straight to the wasm: the engine holds a release until its own
+      // process() has seen the press.
+      wm.wm_set_control(ALGO, 1)
+      play(engine, zeros(0.01))
+      wm.wm_set_control(ALGO, 0)
+      play(engine, zeros(0.2))
+      expect(wm.wm_get_setting(ALGO_SETTING)).toBe(k % NAMES.length)
+    }
+    engine.setSetting(ALGO_SETTING, A['Comb'])
+    play(engine, zeros(0.2))
+    wm.wm_set_control(ALGO, 1)
+    play(engine, zeros(0.2))
+    expect(wm.wm_get_setting(ALGO_SETTING)).toBe(A['Pitch Shift'])
+    // Out-of-range values are ignored.
+    engine.setSetting(ALGO_SETTING, 16)
+    engine.setSetting(ALGO_SETTING, -1)
+    expect(wm.wm_get_setting(ALGO_SETTING)).toBe(A['Pitch Shift'])
+  })
+
+  it('the Sub-mode setting wraps to the algorithm and each algorithm keeps its own', async () => {
+    const engine = await fx(A['Delay'])
+    const { wm } = engine
+    wm.wm_set_setting(SUBMODE_SETTING, 1) // Dirty
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(1)
+    wm.wm_set_setting(SUBMODE_SETTING, 2) // two sub-modes: wraps to Clean
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(0)
+    wm.wm_set_setting(SUBMODE_SETTING, 1)
+    engine.setSetting(ALGO_SETTING, A['Distortion'])
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(0)
+    wm.wm_set_setting(SUBMODE_SETTING, 4) // five distortion flavors
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(4)
+    play(engine, zeros(0.1))
+    engine.setSetting(ALGO_SETTING, A['Delay'])
+    play(engine, zeros(0.1))
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(1)
+    engine.setSetting(ALGO_SETTING, A['Tape Echo']) // one sub-mode only
+    wm.wm_set_setting(SUBMODE_SETTING, 3)
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(0)
+  })
+
+  it('a NaN knob goes back to its default, not to 0', async () => {
+    // Delay time at the default main knob (0.5): an echo at delaySec(0.5).
+    const engine = await fx(A['Delay'], { main: 0.9, char: 0.3 })
+    engine.setControl(MAIN, NaN)
+    play(engine, zeros(0.1))
+    const out = play(engine, click(0.6))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - delaySec(0.5, SR))).toBeLessThan(0.002)
+  })
+
+  // ---- fixes in FxPlatformCore ----
+
+  it('Tape Echo: the character knob gives decaying repeats, and runs away only at the top', async () => {
+    // A -20 dBFS burst, then silence. The old map (feedback 0.3 + 0.6 * char)
+    // held an endless repeat at up to 0.84 of full scale from 20 % of the
+    // knob up.
+    const burst = sineWave(220, 6, SR, 0.5).map((v, i) => (i < SR * 0.1 ? v : 0))
+    for (const char of [0.3, 0.6, 0.8]) {
+      const engine = await fx(A['Tape Echo'], { main: 0.3, char })
+      const out = play(engine, burst)
+      expect(rms(out.subarray(0, SR * 0.5)), `char ${char}`).toBeGreaterThan(0.01)
+      expect(span(out.subarray(SR * 5)), `char ${char}`).toBeLessThan(0.05)
+    }
+    // At the top the loop gain passes 1: it holds for 10 s, bounded and moving.
+    const engine = await fx(A['Tape Echo'], { main: 0.3, char: 1 })
+    play(engine, burst.subarray(0, SR * 0.1))
+    const held = play(engine, zeros(10))
+    alive(held.subarray(SR * 9))
+    expect(span(held.subarray(SR * 9))).toBeGreaterThan(0.1)
+  })
+
+  // Manual mode: the old map took the sweep position from the main knob,
+  // which manual mode pins below 3 %, so the character knob only moved the
+  // feedback and the sweep stayed put. Each output comes from the same seeded
+  // noise.
+  it('Flanger: with the main knob down, the character knob sets the delay by hand', async () => {
+    // The flanger adds a copy of the input delayed by d, so the output's
+    // autocorrelation peaks at lag d (searched over 20 ms).
+    const lags = []
+    for (const char of [0.2, 0.8]) {
+      const engine = await fx(A['Flanger'], { main: 0, char, mix: 0.5 })
+      const out = play(engine, noise(0.8)).subarray(SR * 0.3)
+      alive(out)
+      let best = 0
+      let bestLag = 0
+      for (let lag = 2; lag < SR * 0.02; lag++) {
+        let a = 0
+        for (let i = 0; i + lag < out.length; i++) a += out[i] * out[i + lag]
+        if (a > best) [best, bestLag] = [a, lag]
+      }
+      lags.push(bestLag)
+      // A hand-set sweep stands still.
+      expect(levelSwing(play(engine, sineWave(1000, 1)).subarray(SR * 0.2), 0.05)).toBeLessThan(1.1)
+    }
+    expect(Math.abs(lags[1] - lags[0]), lags.join(', ')).toBeGreaterThan(10)
+  })
+
+  it('Phaser: with the main knob down, the character knob moves the notch by hand', async () => {
+    // The notch: the quietest of 43 frequencies a sixth of an octave apart,
+    // 100 Hz to 12.7 kHz.
+    const grid = Array.from({ length: 43 }, (_, k) => 100 * 2 ** (k / 6))
+    const notch = []
+    for (const char of [0.1, 0.9]) {
+      const engine = await fx(A['Phaser'], { main: 0, char, mix: 0.5 })
+      const out = play(engine, noise(1.3)).subarray(SR * 0.3)
+      alive(out)
+      // Average each power over a third of an octave: one noise run is
+      // ragged.
+      const p = grid.map((f) => [-1, 0, 1].reduce((a, k) => a + powerAt(out, f * 2 ** (k / 18), SR), 0))
+      notch.push(grid[p.indexOf(Math.min(...p))])
+      expect(levelSwing(play(engine, sineWave(1000, 1)).subarray(SR * 0.2), 0.05)).toBeLessThan(1.1)
+    }
+    expect(Math.max(...notch) / Math.min(...notch), notch.join(' Hz, ')).toBeGreaterThan(1.4)
+  })
+
+  it('IN2 bypass passes a huge input sample as silence, not as full scale', async () => {
+    // The bypass algorithms pass the dry input through audioIn(); the old
+    // bypass passed a 1e30 sample to the clamp, a 5 V spike.
+    for (const name of ['Distortion', 'Bitcrusher', 'Chorus', 'Flanger', 'Phaser', 'Wavefolder', 'Pitch Shift']) {
+      const engine = await fx(A[name])
+      const input = sineWave(220, 0.1)
+      input[2400] = 1e30
+      const gate = zeros(0.1).fill(10)
+      const out = play(engine, input, { in2: gate })
+      expect(Math.abs(out[2400]), name).toBeLessThan(0.01)
+      expect(worstDiff(out.subarray(2401), input.subarray(2401)), name).toBeLessThan(0.001)
+    }
+  })
+
+  it('a clock that ran in another algorithm sets the delay time at once', async () => {
+    // The platform measures IN1's period in every algorithm. A clock with a
+    // 0.8 s period runs in the reverb; after a switch to the delay, the main
+    // knob at 0 picks a quarter of the period: an echo at 0.2 s, before the
+    // next clock edge. The old code measured only in a delay, so the delay
+    // ran free (10 ms at this knob) until two edges had passed.
+    const engine = await fx(A['Reverb'], { main: 0, char: 0.3 })
+    const clock = pulses(3, [0.01, 0.81, 1.61, 2.41])
+    const at = (t0, s) => clock.subarray(Math.round(t0 * SR), Math.round((t0 + s) * SR))
+    play(engine, zeros(2), { in1: at(0, 2) })
+    engine.setSetting(ALGO_SETTING, A['Delay'])
+    play(engine, zeros(0.05), { in1: at(2, 0.05) })
+    const out = play(engine, click(0.35), { in1: at(2.05, 0.35) })
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - 0.2)).toBeLessThan(0.002)
+  })
+
+  it('a clock at the bench default of 120 BPM syncs the delay', async () => {
+    const { engine } = await load(desc)
+    engine.setControl(MAIN, 0.7) // ratio 1
+    engine.setControl(CHAR, 0.3)
+    engine.setControl(MIX, 1)
+    engine.setSource(IN1, 'clock', {})
+    render(engine, 2.2)
+    engine.setSource(IN1, 'off', {})
+    // 120 BPM: the bench clock is 2 Hz, a 0.5 s period.
+    const out = play(engine, click(0.8))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - 0.5)).toBeLessThan(0.002)
+  })
+
+  // ---- the arena at 192 kHz ----
+
+  it('at 192 kHz the delay and the glitch delay reach 2.3 s, and the freeze holds a long loop', async () => {
+    const R = 192000
+    for (const [name, law] of [
+      ['Delay', delaySec],
+      ['Glitch Delay', glitchSec],
+    ]) {
+      const engine = await fx(A[name], { main: 1, char: 0, sampleRate: R })
+      const T = law(1, R)
+      expect(T).toBeGreaterThan(2.29)
+      const out = play(engine, click(T + 0.1, R))
+      alive(out)
+      expect(Math.abs(peakIndex(out) / R - T), name).toBeLessThan(0.002)
+    }
+    const engine = await fx(A['Freeze'], { main: 1, char: 0, sampleRate: R })
+    play(engine, sineWave(330, 2.5, R))
+    const held = play(engine, zeros(3, R), { in2: zeros(3, R).fill(10) }).subarray(R * 0.2)
+    alive(held)
+    expect(levelSwing(held, 0.1, R)).toBeLessThan(1.5)
+  })
+
+  // Fixes in FxPlatformCore that no output here can show: a NaN knob keeps
+  // its last value in the core (the glue already puts a NaN control back to
+  // its default); the knob mapping runs only when a knob moves (the comb
+  // cost 33 ns a sample on the host, now 16); the clock counts whole samples;
+  // a clocked glitch chunk has a 20 ms floor, as mod2-glitch-delay's does.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

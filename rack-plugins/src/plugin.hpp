@@ -156,10 +156,19 @@ extern Model* modelReverseDelay;
 extern Model* modelPitchShifter;
 extern Model* modelResonator;
 extern Model* modelSpectralFreeze;
+extern Model* modelFx;
 // WIP: Claude-generated maddie synths originals, excluded from the build.
 // See the matching WIP block in plugin.cpp for how to re-enable one.
 // mod2 FX batch (WIP: all Claude-generated originals)
 // extern Model* modelFx;
+// extern Model* modelFreeze;
+// extern Model* modelKarplus;
+// extern Model* modelStutter;
+// extern Model* modelGlitchDelay;
+// extern Model* modelReverb;
+// extern Model* modelPitchShifter;
+// extern Model* modelGranular;
+// extern Model* modelSpectralFreeze;
 extern Model* modelQuant;
 extern Model* modelArp;
 extern Model* modelGeiger;

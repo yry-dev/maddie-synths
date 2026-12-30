@@ -224,6 +224,7 @@ WASM_MEMORY_mod2-granular := 2MB
 WASM_MEMORY_mod2-tape-echo := 2MB
 WASM_MEMORY_mod2-freeze := 3MB
 WASM_MEMORY_mod2-reverse-delay := 2MB
+WASM_MEMORY_mod2-fx := 2MB
 
 # The Mutable Instruments web modules (Tiny Braids and Tiny Tides) compile the
 # external STMLIB, TIDES and BRAIDS libraries (poetaster/arduinoMI packaging;

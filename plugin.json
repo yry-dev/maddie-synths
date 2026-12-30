@@ -638,14 +638,11 @@
         "Effect",
         "Granular"
       ]
-    }
-  ],
-  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
-  "wipModules": [
+    },
     {
       "slug": "mod2-fx",
       "name": "FX",
-      "description": "Multi-algorithm effects platform: sixteen effects (delay, tape echo, reverb, chorus, flanger, phaser, bitcrusher, distortion, wavefolder, resonator, karplus, comb, ring mod, pitch shifter, freeze, glitch delay) behind one identical control surface, switched click-free. Port of the mod2-fx firmware.",
+      "description": "Multi-algorithm effects platform: sixteen effects (delay, distortion, bitcrusher, chorus, resonator, tape echo, flanger, phaser, ring mod, wavefolder, reverb, freeze, glitch delay, karplus, comb, pitch shifter) behind one control surface. The button steps through the algorithms, and the main and character knobs change meaning with each one. A switch fades the output out and back in, a gap of 20 to 122 ms, so it does not click. Port of the mod2-fx firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",
@@ -654,7 +651,10 @@
         "Distortion",
         "Utility"
       ]
-    },
+    }
+  ],
+  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
+  "wipModules": [
     {
       "slug": "mod2-breakbeats",
       "name": "Breakbeats",

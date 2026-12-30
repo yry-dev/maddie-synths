@@ -76,6 +76,7 @@ void init(Plugin* p) {
 	p->addModel(modelPitchShifter);
 	p->addModel(modelResonator);
 	p->addModel(modelSpectralFreeze);
+	p->addModel(modelFx);
 	// WIP: the modules below are Claude-generated maddie synths originals (no
 	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
@@ -83,6 +84,14 @@ void init(Plugin* p) {
 	// "wipModules" back to "modules" in the root plugin.json.
 	// mod2 FX batch (WIP: all Claude-generated originals, see note above)
 	// p->addModel(modelFx);
+	// p->addModel(modelFreeze);
+	// p->addModel(modelKarplus);
+	// p->addModel(modelStutter);
+	// p->addModel(modelGlitchDelay);
+	// p->addModel(modelReverb);
+	// p->addModel(modelPitchShifter);
+	// p->addModel(modelGranular);
+	// p->addModel(modelSpectralFreeze);
 	p->addModel(modelQuant);
 	p->addModel(modelArp);
 	p->addModel(modelGeiger);

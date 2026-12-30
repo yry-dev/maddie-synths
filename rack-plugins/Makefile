@@ -52,8 +52,7 @@ LDFLAGS +=
 # firmware READMEs). Restore their sample.h locally to build them.
 WIP_SOURCES := \
 	src/mod2-breakbeats.cpp \
-	src/mod2-sample.cpp \
-	src/mod2-fx.cpp
+	src/mod2-sample.cpp
 
 # Add .cpp files to the build (minus the WIP modules above)
 SOURCES += $(filter-out $(WIP_SOURCES),$(wildcard src/*.cpp))

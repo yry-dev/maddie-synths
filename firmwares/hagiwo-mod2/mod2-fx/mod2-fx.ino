@@ -5,14 +5,15 @@ One firmware, many effects: the MOD2 answer to an FX Aid / Pico DSP. A short
 button press cycles the algorithm and the LED blinks its ID (index+1 flashes);
 every algorithm uses the identical control mapping so each effect is immediately
 familiar. Audio comes in on the CV jack (sampled by the RP2350 ADC inside the
-~36.6 kHz PWM ISR, per firmwares/mod2-fx/README.md). POT1 is the main parameter,
+~36.6 kHz PWM ISR, per firmwares/hagiwo-mod2/mod2-fx/README.md). POT1 is the main parameter,
 POT2 the character; hold BUTTON + turn POT1 for wet/dry mix (persisted to flash
 with the algorithm). IN1 is a clock / tap / trigger (per algorithm), IN2 a gate
 action (freeze / hold / bypass / damp, per algorithm), and a long button press
 fires the per-algorithm action (cycles that effect's sub-mode). Only ONE
-algorithm runs at a time; all of them share a single ~2.5 s int16 arena, and
-switching mutes for ~10 ms while the incoming effect is re-initialised so it
-never clicks. All 16 planned algorithms are hosted (delay, distortion,
+algorithm runs at a time; all of them share a single ~2.5 s int16 arena. A
+switch fades the output out over 10 ms, re-initialises the incoming effect,
+lets it fill its short delay line muted, and fades in over 10 ms: a gap of
+20 to 122 ms, with no click. All 16 planned algorithms are hosted (delay, distortion,
 bitcrusher, chorus, resonator, tape echo, flanger, phaser, ring mod, wavefolder,
 reverb, freeze, glitch delay, karplus, comb, pitch shift).
 DSP lives in the shared sc::FxPlatformCore (also used by the VCV Rack port).

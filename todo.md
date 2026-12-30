@@ -68,8 +68,7 @@ first. Do the items in order, one at a time.
 
 ## 6. Platform
 
-- [ ] mod2-fx (sixteen effects behind one panel; do it last, because it
-      reuses the cores above)
+- [ ] mod2-fx (all steps done but step 8: listen in Rack and on the page)
 
 ## Not in this backlog
 
