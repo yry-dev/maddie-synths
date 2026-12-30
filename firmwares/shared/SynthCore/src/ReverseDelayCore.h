@@ -16,10 +16,16 @@
 // by the summed windows — a weighted average that is click-free across chunk
 // boundaries, gap-free during time changes (a grain captures its length at
 // birth, so a moving knob only affects *new* grains), and always bounded by the
-// loudest grain sample (so the output can never blow up). The average keeps a
-// steady tone at full level, but two grains of noise do not add in phase:
-// where they cross, steady noise dips by 3.2 dB, and over a whole hop it
-// plays 1.3 dB (swell 1) to 2.6 dB (swell 0) below the input.
+// loudest grain sample (so the output can never blow up). It does not keep
+// the level steady. Two grains of noise do not add in phase: where they
+// cross, steady noise dips by 3.2 dB, and over a whole hop it plays 1.3 dB
+// (swell 1) to 2.6 dB (swell 0) below the input. A steady tone combs with
+// the chunk time: the two grains in a crossfade read the input one chunk
+// apart, so a tone whose frequency times the chunk is a whole number plus a
+// half cancels where they cross. A 440 Hz sine in Reverse at 36,621 Hz
+// (swell 0.35) plays 0.4 dB below the input with a 0.5 s chunk, but 5.8 dB
+// below with a 0.50114 s chunk, and 24 dB below in the 2 ms where the
+// grains cross.
 //
 // A grain reading reversed at speed s reads the delay line at
 //   delay = age + phase          (age = samples lived, phase = s*age)
@@ -32,9 +38,12 @@
 //
 // Modes (BUTTON short-press on hardware):
 //   REVERSE    — every grain reversed.
-//   ALTERNATING— grains alternate reversed / forward each launch (the first
-//                grain after a reset is reversed). Grains overlap by half,
-//                so each forward grain crossfades into a reversed one.
+//   ALTERNATING— grains alternate reversed / forward each launch, and the
+//                first Alternating grain after a reset is reversed. Grains
+//                overlap by half, so each forward grain crossfades into a
+//                reversed one. The order toggles only in Alternating: a
+//                switch into Alternating from another mode starts where the
+//                last Alternating grain left off.
 //   OCTAVE     — reversed at 2x read speed = "shimmer-lite", up an octave
 //                (exactly 1200 cents at every rate). A reversed read moves
 //                away from the write head, so it never catches it.
@@ -45,14 +54,18 @@
 // write is soft-saturated, and DelayLine::write clamps to +/-1, so the
 // buffer — and therefore the output — stays finite at any feedback setting.
 // The soft saturation also shapes the dry input on its way into the buffer:
-// a full-scale sample comes back at 0.78 (-2.2 dB). At feedback 0.95 and a
-// 0.5 s chunk, a noise burst at the hardware rate decays by 1.5 dB/s in
-// Reverse and 5.9 dB/s in Octave (each pass moves it up an octave, into the
-// loop low-pass). Octave mode has no anti-alias filter: at 36,621 Hz the
-// raised partials fold back below Nyquist and ring on, so at 96 kHz an
-// Octave tail dies faster than on the hardware. The int16 buffer stops a
-// tail near -90 dBFS: a click at full feedback with a 0.2 s chunk is silent
-// after 15 s at the hardware rate.
+// a full-scale sample comes back at 0.78 (-2.2 dB).
+// Measured at 36,621 Hz and feedback 0.95, after a 0.2 s burst of noise at
+// half scale: in Reverse the tail falls 1.5 dB/s with a 0.5 s chunk and
+// 2.6 dB/s with a 0.2 s chunk (a line fit from 2 to 8 s). In Octave with a
+// 0.5 s chunk it falls 6.8 dB/s from 1 to 5.5 s, then about 1.8 dB/s (each
+// pass moves it up an octave, into the loop low-pass). Octave mode has no
+// anti-alias filter: at 36,621 Hz the raised partials fold back below
+// Nyquist. At 96 kHz the same Octave tail falls at about the same rate from
+// 1 to 5.5 s (6.7 dB/s) but plays 4.6 to 7.4 dB lower. The int16 buffer
+// stops a tail near -90 dBFS: with a 0.2 s chunk, a full-scale click is
+// silent after 16.4 s at the hardware rate (a half-scale click after
+// 14.8 s).
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -177,19 +190,28 @@ struct ReverseDelayCore {
     hopTimer = 0.0f;
     fbLp = 0.0f;
     ledSweep = 0.0f;
-    // The first grain is reversed. The core used to start a forward and a
-    // reversed grain together on the first sample; with one grain there,
-    // this keeps every later grain as it was.
+    // The first Alternating grain is reversed. In Alternating the core used
+    // to start a forward and a reversed grain together on the first sample;
+    // with one grain there, this keeps every later grain as it was. That
+    // holds only when the mode is Alternating at the first launch: after a
+    // reset in another mode, the old core's first Alternating grain was
+    // forward, and now it is reversed.
     altToggle = true;
     primed = false;  // smoothing snaps + a grain launches on the next process()
   }
 
-  // One-pole smoothing toward `target`. Near its target a smoother snaps to
-  // it: a smoother whose target is 0 (feedback or mix at 0) would otherwise
-  // stop at a subnormal value near 2e-43. The error is below 1e-6.
+  // One-pole smoothing toward `target`. Within 2e-4 of its target a
+  // smoother snaps to it. Without the snap it never gets there: toward 0
+  // (feedback or mix at 0) it stopped at a subnormal value near 2e-43, and
+  // toward a target near 1 its float step rounds to 0 first, so it stalled
+  // short by up to 1.7e-5 at 36,621 Hz and 9.1e-5 at 192 kHz. For the chunk
+  // time that was 0.6 samples at the hardware rate and 17 samples at
+  // 192 kHz, so a clocked chunk missed the clock period. The snap moves a
+  // mix by at most 2e-4 (-74 dB), and the chunk time by at most 0.2 ms,
+  // which changes only the grains that start after it.
   static inline void smoothTo(float& s, float target, float pc) {
     s += (target - s) * pc;
-    if (fabsf(target - s) < 1e-6f) s = target;
+    if (fabsf(target - s) < 2e-4f) s = target;
   }
 
   // Brightness for the panel LED: the progress of the newest grain. A new

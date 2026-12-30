@@ -27,9 +27,10 @@
 		                               so the page reads it back, and the
 		                               reader can also pick a mode from the
 		                               list.
-		setting 1  Swell            -> How long each grain fades in, 0 to
-		                               100 % in steps of 5 %. The Rack
-		                               module's menu slider.
+		setting 1  Swell            -> The shape of the blend between
+		                               overlapping chunks, 0 to 100 % in
+		                               steps of 5 %. The Rack module's
+		                               menu slider.
 		input 0    CLOCK_INPUT      -> Clock: the chunk time follows the
 		                               period between rising edges
 		input 1    FLIP_INPUT       -> Direction-flip gate: above 1 V, new
@@ -131,13 +132,17 @@ int swellStep = SWELL_DEFAULT_STEP;
 // period when they are less than CLOCK_MAX_SECONDS apart; the clock stays
 // in charge while its last edge is younger than CLOCK_PERIODS periods and
 // younger than CLOCK_MAX_SECONDS.
+// The clock counts whole samples, as the firmware does: a float sum of dt
+// drifts (2 ms on a 1.99 s period at 48 kHz).
 constexpr float CLOCK_MAX_SECONDS = sc::kReverseMaxChunkSec;
-constexpr float CLOCK_PERIODS = 4.f;
-// Seconds since the last IN1 edge. It stops at CLOCK_MAX_SECONDS, and it
-// starts there, so the first edge gives no period.
-float clockAge = CLOCK_MAX_SECONDS;
-// Seconds between the last two IN1 edges (0 = not known).
-float clockPeriod = 0.f;
+constexpr uint32_t CLOCK_PERIODS = 4;
+// CLOCK_MAX_SECONDS in samples at the page's rate (set by wm_init()).
+uint32_t clockLimit = (uint32_t)(CLOCK_MAX_SECONDS * 48000.f);
+// Samples since the last IN1 edge. It stops at clockLimit, and it starts
+// there, so the first edge gives no period.
+uint32_t clockAge = clockLimit;
+// Samples between the last two IN1 edges (0 = not known).
+uint32_t clockPeriod = 0;
 
 // Defaults match the Rack module's config*() defaults. wm_set_control()
 // puts a control back to its default when it gets a NaN.
@@ -154,6 +159,7 @@ float lights[LIGHTS_LEN];
 void wm_init(float sampleRate) {
 	const float fs = sampleRate > 0.f ? sampleRate : 48000.f;
 	dt = 1.f / fs;
+	clockLimit = (uint32_t)(CLOCK_MAX_SECONDS * fs);
 	// The Rack module's updateArena(): the chunk time is set in seconds, so
 	// the buffer length follows the rate.
 	const uint32_t n = arenaSamples(fs);
@@ -170,8 +176,8 @@ void wm_reset() {
 
 	clockTrigger.reset();
 	modeButton.reset();
-	clockAge = CLOCK_MAX_SECONDS;
-	clockPeriod = 0.f;
+	clockAge = clockLimit;
+	clockPeriod = 0;
 	lights[SWEEP_LIGHT] = 0.f;
 }
 
@@ -230,15 +236,15 @@ void wm_process(int n) {
 		// IN1: clock. Same thresholds as the Rack module's SchmittTrigger.
 		// See the header comment for the rule that replaces the Rack
 		// module's isConnected().
-		if (clockAge < CLOCK_MAX_SECONDS) clockAge += dt;
+		if (clockAge < clockLimit) clockAge++;
 		if (clockTrigger.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f)) {
-			if (clockAge < CLOCK_MAX_SECONDS) clockPeriod = clockAge;
-			clockAge = 0.f;
+			if (clockAge < clockLimit) clockPeriod = clockAge;
+			clockAge = 0;
 		}
-		const bool clocked = clockPeriod > 0.f && clockAge < clockPeriod * CLOCK_PERIODS &&
-		                     clockAge < CLOCK_MAX_SECONDS;
+		const bool clocked = clockPeriod > 0 && clockAge < clockPeriod * CLOCK_PERIODS &&
+		                     clockAge < clockLimit;
 		if (clocked)
-			core.chunkSec = wm::clamp(clockPeriod * clockRatio, sc::kReverseMinChunkSec,
+			core.chunkSec = wm::clamp((float) clockPeriod * dt * clockRatio, sc::kReverseMinChunkSec,
 			                          sc::kReverseMaxChunkSec);
 		else
 			core.chunkSec = knobChunk;

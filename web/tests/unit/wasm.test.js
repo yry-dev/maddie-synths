@@ -22206,8 +22206,8 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-reverse-delay'))('mod2-rever
     }
   })
 
-  // The swell is the fade-in of each grain. A longer fade-in makes the two
-  // grains that overlap share the output more evenly over a hop, so two
+  // The swell shapes the blend between the two grains that overlap. A
+  // higher swell makes them share the output more evenly over a hop, so two
   // grains of noise, which do not add in phase, lose less level.
   it('raises the level of steady noise with the swell setting', async () => {
     const level = async (swell) => {
@@ -22306,6 +22306,36 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-reverse-delay'))('mod2-rever
     const hop = grainHopSeconds(slowOut.lights, SR, 1)
     expect(Math.abs(hop / (knobChunk / 2) - 1)).toBeLessThan(0.02)
   })
+
+  // The glue counts the clock in whole samples, as the firmware does. It
+  // summed a float dt, which drifted: 2 ms on a 1.99 s period at 48 kHz.
+  // The middle ratio (knob 0.7) is 1, so the chunk is the clock period, and
+  // the two echoes of a click are two grain starts apart: twice the period
+  // over two, rounded up to a whole sample. With no feedback the output is
+  // exactly 0 V outside the echoes, so any sample that is not 0 is an echo.
+  for (const sampleRate of [SR, 96000]) {
+    it(`sets the chunk to a slow clock period within one sample, at ${sampleRate} Hz`, async () => {
+      for (const periodSec of [1, 1.9]) {
+        const P = Math.round(periodSec * sampleRate)
+        const first = Math.round(0.01 * sampleRate)
+        const c = first + 2 * P + Math.round(0.1 * sampleRate)
+        const length = c + 2 * P + Math.round(0.2 * sampleRate)
+        const clock = new Float32Array(length)
+        for (let at = first; at < length; at += P) clock.fill(10, at, at + 48)
+        const engine = await revDelay({ time: 0.7, swell: 0, sampleRate })
+        const out = play(engine, clicks(sampleRate, length / sampleRate, [[c]]), { clock })
+        const found = []
+        for (let i = c + 1; i < out.length; i++)
+          if (out[i] !== 0 && (!found.length || i - found.at(-1) > 48)) found.push(i)
+        expect(found.length, `${periodSec} s`).toBe(2)
+        const want = 2 * Math.ceil(P / 2)
+        expect(
+          Math.abs(found[1] - found[0] - want),
+          `${periodSec} s: ${found[1] - found[0]} against ${want}`,
+        ).toBeLessThanOrEqual(1)
+      }
+    })
+  }
 
   // IN1 and IN2 are read as edges and levels. A NaN is neither high nor
   // low, so the output is the same as with 0 V on the jack.

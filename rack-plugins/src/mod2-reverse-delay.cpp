@@ -21,8 +21,8 @@
 	Deviations from hardware: the firmware's wet/dry lives on a shift layer
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control. The
-	firmware's other shift layer (BUTTON + POT2 = grain "swell"/fade-in amount)
-	has no free knob, so it is exposed on the right-click context menu (default
+	firmware's other shift layer (BUTTON + POT2 = "swell", the shape of the
+	blend between overlapping chunks) has no free knob, so it is exposed on the right-click context menu (default
 	0.35, as on the firmware); the button's long-press tap-tempo is dropped
 	(patch a clock into IN1 instead). The mode and the swell persist in the
 	patch (firmware: flash, with the mix).
@@ -78,9 +78,11 @@ struct ReverseDelay : Mod2Module {
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger modeButton;
-	float clockTimer = 0.f;   // seconds since the last IN1 edge
-	float clockPeriod = 0.f;  // measured IN1 period (0 = none yet)
-	float swell = 0.35f;      // grain fade-in amount (firmware: BUTTON + POT2)
+	// The clock counts whole samples, as the firmware does: a float sum of
+	// sampleTime drifts (2 ms on a 1.99 s period at 48 kHz).
+	uint32_t clockTimer = 0;   // samples since the last IN1 edge
+	uint32_t clockPeriod = 0;  // measured IN1 period in samples (0 = none yet)
+	float swell = 0.35f;      // blend between chunks (firmware: BUTTON + POT2)
 
 	ReverseDelay() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -111,6 +113,10 @@ struct ReverseDelay : Mod2Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override {
 		updateArena(e.sampleRate);
+		// A period counted in samples at the old rate would set a wrong chunk
+		// until the next edge.
+		clockTimer = 0;
+		clockPeriod = 0;
 	}
 
 	void onReset() override {
@@ -146,21 +152,24 @@ struct ReverseDelay : Mod2Module {
 		// IN1 patched = clock sync: the time knob picks a musical ratio of the
 		// measured period, exactly as on hardware.
 		if (inputs[CLOCK_INPUT].isConnected()) {
-			clockTimer += args.sampleTime;
+			// Two edges up to 8 s apart give a period. The count stops just
+			// past that, so it cannot wrap.
+			const uint32_t limit = (uint32_t)(sc::kReverseMaxChunkSec * 4.f * args.sampleRate);
+			if (clockTimer <= limit) clockTimer++;
 			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockTimer < sc::kReverseMaxChunkSec * 4.f)
+				if (clockTimer < limit)
 					clockPeriod = clockTimer;
-				clockTimer = 0.f;
+				clockTimer = 0;
 			}
 		}
 		else {
-			clockTimer = 0.f;
-			clockPeriod = 0.f;
+			clockTimer = 0;
+			clockPeriod = 0;
 		}
 
 		const float timeKnob = params[TIME_PARAM].getValue();
-		if (clockPeriod > 0.f)
-			core.chunkSec = clamp(clockPeriod * sc::reverseClockRatio(timeKnob),
+		if (clockPeriod > 0)
+			core.chunkSec = clamp((float)clockPeriod * args.sampleTime * sc::reverseClockRatio(timeKnob),
 			                      sc::kReverseMinChunkSec, sc::kReverseMaxChunkSec);
 		else
 			core.chunkSec = sc::reverseChunkSec(timeKnob);
@@ -203,7 +212,7 @@ struct ReverseDelayWidget : ModuleWidget {
 	void appendContextMenu(Menu* menu) override {
 		ReverseDelay* module = getModule<ReverseDelay>();
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuLabel("Swell (grain fade-in)"));
+		menu->addChild(createMenuLabel("Swell (blend between chunks)"));
 		menu->addChild(new SwellSlider(module));
 		appendMod2PanelMenu(menu, module);
 	}

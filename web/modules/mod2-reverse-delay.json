@@ -1,7 +1,7 @@
 {
   "slug": "mod2-reverse-delay",
   "name": "Reverse Delay",
-  "description": "Reverse Delay: plays the audio on the CV jack back in reversed chunks, with swelling pre-echo trails. The first knob sets the chunk (100 ms to 2 s, or a ratio of the clock on IN1), the second the feedback, which reverses each repeat again, the third the mix. The button or the Mode setting picks Reverse, Alternating (forward and reversed chunks in turn) or Octave-up, and the Swell setting sets how slowly each chunk fades in. A gate on IN2 turns new chunks forward.",
+  "description": "Reverse Delay: plays the audio on the CV jack back in reversed chunks, with swelling pre-echo trails. The first knob sets the chunk (100 ms to 2 s, or a ratio of the clock on IN1), the second the feedback, which reverses each repeat again, the third the mix. The button or the Mode setting picks Reverse, Alternating (forward and reversed chunks in turn) or Octave-up, and the Swell setting shapes the blend between overlapping chunks. A gate on IN2 turns new chunks forward.",
   "panel": { "svg": "mod2-reverse-delay.svg", "width": 19.8, "height": 128.5 },
   "controls": [
     {
@@ -44,7 +44,7 @@
     { "index": 0, "name": "Mode", "default": 0, "choices": ["Reverse", "Alternating", "Octave-up"] },
     {
       "index": 1,
-      "name": "Swell (grain fade-in)",
+      "name": "Swell (blend between chunks)",
       "default": 7,
       "choices": [
         "0%",
