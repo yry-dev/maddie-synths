@@ -12,32 +12,53 @@
 // diffusion allpass -> delay], the two branches cross-feed each other through
 // the decay gain, and a handful of taps are summed to a mono wet signal.
 //   - HALL  = long delay times, pre-delay engaged, darker damping.
-//   - PLATE = ~55% shorter delays, no pre-delay, more input diffusion,
+//   - PLATE = 55% of the tank delays, no pre-delay, more input diffusion,
 //             brighter damping (denser, faster build-up).
+// The output taps sit at the ends of the tank delays, so the wet signal
+// starts late even without pre-delay. Measured first arrival at the default
+// Size (0.6): 164 ms in Hall, 58 ms in Plate.
 // Two of the decay-diffusion allpasses are gently LFO-modulated to break up
-// the metallic ring. loop gain is strictly < 1 at max Decay (musically
-// "infinite"); FREEZE pins it to exactly 1 with damping off and the input
-// muted, so the tail holds indefinitely without blowing up.
+// the metallic ring.
+//
+// Decay: the signal passes the decay gain g twice per branch, so each pass
+// through one branch scales it by g^2. RT60 = 60 dB * T / (-40 log10 g),
+// with T the mean branch delay (257 ms in Hall, 187 ms in Plate at Size 0.6).
+// The int16 lines truncate toward zero on each write, and the linear
+// interpolation of the fractional reads takes some treble on each pass, so
+// the measured RT60 is shorter than the formula, and shorter for a quiet
+// tail. Hall at Size 0.6, Decay at the top, no damping: the formula gives
+// 44 s; a full-scale burst measures 39 s, a burst at -40 dB 13 s. The tail
+// ends at exactly 0 (45 s after full-scale noise in Hall, 31 s in Plate); it
+// does not ring on as a limit cycle. FREEZE sets the gain to exactly 1, turns
+// the damping off and mutes the input to the tank, but the same truncation
+// still drains the held tail: in Hall at 36,621 Hz, measured from 1 s into
+// the freeze, -10.6 dB at 60 s and -15.4 dB at 120 s.
 //
 // Memory: ONE caller-provided int16 arena, partitioned internally into 13
 // sub-delay-lines proportional to their nominal times (see init()). int16 was
-// chosen over float per the README RAM budget: the whole tank is ~0.84 s of
-// delay, so ~31k samples at the firmware's 36.6 kHz => ~61 KB (≈80 KB at
-// 48 kHz) — well under the 200 KB budget, and half what float would cost. The
-// int16 storage also auto-flushes denormal tails (|x| < ~3e-5 quantizes to 0),
-// so only the float one-pole states need explicit flushing.
+// chosen over float per the README RAM budget: the whole tank is 0.836 s of
+// delay, so 30,672 samples at the firmware's 36,621 Hz => 60 KB (78.5 KB at
+// 48 kHz, 314 KB at 192 kHz), half what float would cost. The int16 storage
+// also flushes tiny tails (|x| < 1/32767 truncates to 0), so only the float
+// states need explicit flushing.
 //
-// Sample-rate independent: every delay length is a time in seconds converted
+// Sample-rate independence: every delay length is a time in seconds converted
 // to samples with the caller's dt. reverbArenaSamples(fs) sizes the arena from
 // the same fs the caller drives process() with, so the per-line sample
-// capacities and the requested read delays stay consistent at any rate.
+// capacities and the requested read delays stay consistent at any rate. A
+// read is clamped to its line's capacity less 2 samples, so the four input
+// diffusers run up to 2.7 samples (0.07 ms at 36,621 Hz) short. The damping
+// one-pole keeps the cutoff it has at the hardware rate (kReverbHwFs). The
+// linear interpolation still takes more treble at a low rate than at a high
+// one, so the tail above 5 kHz is a little shorter at 36,621 Hz than at
+// 96 kHz.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
-// AVR, RP2350 and the desktop. (Per-sample cost is ~8 allpasses + 4 delay
-// reads + 2 one-poles + 2 cheap LFOs, no transcendentals in the hot path — it
-// fits the RP2350 ~4000-cycle budget; the tank is the most expensive planned
-// mod2 FX, so prototype/tune it here in the Rack port first.)
+// AVR, RP2350 and the desktop. Per sample: 8 allpasses, 13 int16 line reads
+// and writes, 2 one-poles, 2 cheap LFOs, and no transcendental call in the
+// steady state (powf() runs only while the damping or the rate changes).
+// Host cost: about 30 ns per sample.
 //
 // License:
 // MIT License, Copyright (c) 2026 Madelyn Yeary — see LICENSE.md in this
@@ -55,6 +76,12 @@ enum ReverbMode : uint8_t {
   REVERB_PLATE = 1,  // shorter, brighter, denser
   REVERB_MODE_COUNT = 2
 };
+
+// The MOD2 hardware audio rate (mod2::AUDIO_FS = 150 MHz / 4096). The damping
+// and LED coefficients were tuned per sample at this rate; process() converts
+// them so that every other rate keeps the hardware's cutoff and times. The
+// core cannot include Mod2Common, so the value lives here too.
+constexpr float kReverbHwFs = 150000000.0f / 4096.0f;  // 36,621.09 Hz
 
 // --- Tank tuning -----------------------------------------------------------
 // Nominal delay times (seconds) for the 13 lines, in partition order. These
@@ -98,8 +125,8 @@ inline float reverbSizeScale(float pot01) {
   return 0.35f + 0.65f * clampf(pot01, 0.0f, 1.0f);
 }
 
-// POT2 -> Decay: loop feedback gain. Musical range; top ≈ "infinite" but still
-// strictly < 1 (FREEZE is the only thing that reaches exactly 1).
+// POT2 -> Decay: the gain g, applied twice per branch (see the RT60 formula
+// at the top). Strictly < 1; FREEZE is the only thing that reaches exactly 1.
 inline float reverbDecayGain(float pot01) {
   return 0.30f + 0.68f * clampf(pot01, 0.0f, 1.0f);  // 0.30 .. 0.98
 }
@@ -141,6 +168,12 @@ struct ReverbCore {
   float sizeS = 0.6f, decayS = 0.6f, dampS = 0.5f, wetS = 0.4f;
   float ledEnv = 0.0f;  // tail-level follower for the panel LED
   bool primed = false;
+  // Cached rate-converted coefficients (see process()).
+  float lpKeep = 1.0f;     // damping one-pole coefficient at the current rate
+  float lpKeepFor = -1.0f; // the hardware coefficient it was made from
+  float lpKeepDt = 0.0f;
+  float ledAtk = 0.3f;     // LED attack coefficient at the current rate
+  float ledAtkDt = 0.0f;
 
   // Diffusion allpass coefficients (Dattorro): input diffusion is stronger in
   // Plate. Decay-diffusion coefficients are fixed.
@@ -194,21 +227,39 @@ struct ReverbCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN or an infinity has no int16 value for the lines, and the tank
+    // would carry it for good.
+    in = audioIn(in);
+
+    // clampNanHi: a NaN parameter would stay in its smoother for good and
+    // reach the read positions. It goes to the top of its range instead.
+    const float sizeT = clampNanHi(sizeScale, 0.35f, 1.0f);
+    const float decayT = clampNanHi(decayGain, 0.0f, 0.995f);
+    const float dampT = clampNanHi(damping, 0.0f, 1.0f);
+    const float wetT = clampNanHi(wet, 0.0f, 1.0f);
+
     if (!primed) {
-      sizeS = sizeScale;
-      decayS = decayGain;
-      dampS = damping;
-      wetS = wet;
+      sizeS = sizeT;
+      decayS = decayT;
+      dampS = dampT;
+      wetS = wetT;
       primed = true;
     }
 
     // --- one-pole smooth every user parameter (no zipper) ----------------
+    // Near its target each smoother snaps to it: one whose target is 0 (the
+    // damping or the mix at 0) would otherwise decay into the subnormal range
+    // and stay there. The error is below 1e-6.
     const float pc = onePoleCoef(6.0f, dt);    // slow glide for size/decay/tone
     const float wc = onePoleCoef(30.0f, dt);   // mix can move a little quicker
-    sizeS += (sizeScale - sizeS) * pc;
-    decayS += (decayGain - decayS) * pc;
-    dampS += (damping - dampS) * pc;
-    wetS += (wet - wetS) * wc;
+    sizeS += (sizeT - sizeS) * pc;
+    if (fabsf(sizeT - sizeS) < 1e-6f) sizeS = sizeT;
+    decayS += (decayT - decayS) * pc;
+    if (fabsf(decayT - decayS) < 1e-6f) decayS = decayT;
+    dampS += (dampT - dampS) * pc;
+    if (fabsf(dampT - dampS) < 1e-6f) dampS = dampT;
+    wetS += (wetT - wetS) * wc;
+    if (fabsf(wetT - wetS) < 1e-6f) wetS = wetT;
 
     const float* T = reverbLineTimes();
     const bool plate = (mode == REVERB_PLATE);
@@ -222,10 +273,23 @@ struct ReverbCore {
 
     // Damping one-pole coefficient: Hall darker (more low-pass) than Plate.
     // coef is the amount of the *new* sample let through (1 = no damping).
+    // lpHw is the coefficient per sample at the hardware rate: 0.1 .. 1.0 in
+    // Hall, a cutoff of 614 Hz up to none; Plate stops at 0.37, 2.7 kHz.
+    // A fixed coefficient per sample would move the cutoff with the rate, so
+    // lpKeep = 1 - (1 - lpHw)^(kReverbHwFs * dt) puts the pole where the
+    // hardware has it, in hertz, at any rate. At the hardware rate it is lpHw
+    // itself. powf() runs only while the damping glides or the rate changes.
     float damp = dampS;
     if (plate) damp *= 0.7f;                 // Plate stays brighter
-    float lpKeep = 1.0f - clampf(damp * 0.9f, 0.0f, 0.9f);  // 0.1 .. 1.0
-    if (freeze) lpKeep = 1.0f;               // freeze: damping off
+    const float lpHw = 1.0f - clampf(damp * 0.9f, 0.0f, 0.9f);  // 0.1 .. 1.0
+    if (dt != lpKeepDt || fabsf(lpHw - lpKeepFor) > 1e-3f ||
+        (dampS == dampT && lpHw != lpKeepFor)) {
+      const float e = kReverbHwFs * dt;
+      lpKeep = fabsf(e - 1.0f) < 1e-4f ? lpHw : 1.0f - powf(1.0f - lpHw, e);
+      lpKeepFor = lpHw;
+      lpKeepDt = dt;
+    }
+    const float lpCoef = freeze ? 1.0f : lpKeep;  // freeze: damping off
 
     // Decay/loop gain. Freeze pins it to exactly 1 (with damping off) so the
     // tail is preserved; otherwise strictly < 1.
@@ -259,7 +323,7 @@ struct ReverbCore {
                    lSig);
     line[RVB_D1L].write(lSig);
     float lD = line[RVB_D1L].read(T[RVB_D1L] / dt * tankScale);
-    dampL += (lD - dampL) * lpKeep;
+    dampL += (lD - dampL) * lpCoef;
     dampL = reverbFlush(dampL);
     float lPost = dampL * decay;
     lPost = allpass(line[RVB_DD2L], T[RVB_DD2L] / dt, kDecayDiff2, lPost);
@@ -271,7 +335,7 @@ struct ReverbCore {
                    rSig);
     line[RVB_D1R].write(rSig);
     float rD = line[RVB_D1R].read(T[RVB_D1R] / dt * tankScale);
-    dampR += (rD - dampR) * lpKeep;
+    dampR += (rD - dampR) * lpCoef;
     dampR = reverbFlush(dampR);
     float rPost = dampR * decay;
     rPost = allpass(line[RVB_DD2R], T[RVB_DD2R] / dt, kDecayDiff2, rPost);
@@ -280,9 +344,17 @@ struct ReverbCore {
     // --- output: mono sum of a few decorrelated tank taps ----------------
     const float wetSig = kOutGain * (lD + rD + 0.6f * (lPost + rPost));
 
-    // LED tail follower (peak-ish envelope of the wet signal).
+    // LED tail follower (peak-ish envelope of the wet signal). The attack was
+    // 0.3 per sample at the hardware rate; the same power law keeps its time
+    // at any rate. It snaps to its input when within 1e-6, so it reaches 0 in
+    // silence instead of a subnormal number.
+    if (dt != ledAtkDt) {
+      ledAtk = 1.0f - powf(0.7f, kReverbHwFs * dt);
+      ledAtkDt = dt;
+    }
     const float mag = fabsf(wetSig);
-    ledEnv += (mag - ledEnv) * (mag > ledEnv ? 0.3f : onePoleCoef(2.0f, dt));
+    ledEnv += (mag - ledEnv) * (mag > ledEnv ? ledAtk : onePoleCoef(2.0f, dt));
+    if (fabsf(mag - ledEnv) < 1e-6f) ledEnv = mag;
 
     return in + (wetSig - in) * wetS;
   }

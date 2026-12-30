@@ -1,23 +1,20 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <ReverbCore.h>  // Shared reverb DSP (also used by mod2-reverb firmware)
 
 /*
 	Reverb — hall & plate algorithmic reverb.
 
-	Port of firmwares/mod2-reverb/mod2-reverb.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-reverb/mod2-reverb.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Reverb firmware:
 		POT1 (A0) -> Size (delay-line scaling + Hall pre-delay)
-		POT2 (A1) -> Decay (feedback gain; top of range ≈ infinite)
+		POT2 (A1) -> Decay (feedback gain; RT60 under 1 s to tens of seconds)
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> mode: Hall / Plate
-		LED       -> tail level (pulses slow in Hall, fast in Plate on hardware)
+		LED       -> tail level
 		IN1       -> (spare on hardware; no port here)
-		IN2       -> freeze gate (>1 V = infinite tail)
+		IN2       -> freeze gate (>1 V holds the tail)
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
 		OUT       -> audio output
 
@@ -27,12 +24,27 @@
 	firmware's other shift layer (hold BUTTON + turn POT2 = damping/tone) and
 	its long-press freeze latch have no spare knob/gesture on the panel, so
 	Damping is exposed on the right-click context menu and freeze is the IN2
-	gate. The tank arena is sized for Rack's engine rate. Mode persists in the
-	patch (firmware: flash).
+	gate only. Mode persists in the patch (firmware: flash, with the mix and
+	the damping).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press (under 600 ms), latches
+	the freeze on a long press, and makes POT1 and POT2 pick up their old
+	values after a shift turn. The LED only follows the tail level; the
+	firmware also pulses it (slow in Hall, fast in Plate) and blinks the new
+	mode's number on it. IN2 uses a voltage threshold (high above 1 V); the
+	firmware reads it as a digital pin. The firmware DC-blocks its audio
+	input to remove the ADC's bias; a Rack input is already bipolar, so here
+	the input goes to the core as it is. The tank passes DC and feeds it
+	back: with full wet, a 0.5 V offset on the input gives 1.7 V of offset at
+	the default Decay, and drives the output to the clamp at the top of
+	Decay.
+	The tank arena is sized for Rack's engine rate; the firmware runs at
+	36,621 Hz. The core sets every delay in seconds and the damping cutoff in
+	hertz, so they are the same at any rate.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-reverb/mod2-reverb.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-reverb/mod2-reverb.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -47,7 +59,7 @@ struct Reverb : Mod2Module {
 		PARAMS_LEN
 	};
 	enum InputId {
-		FREEZE_INPUT, // IN2 — freeze gate (>1 V = infinite tail)
+		FREEZE_INPUT, // IN2 — freeze gate (>1 V holds the tail)
 		AUDIO_INPUT,  // CV jack — audio in
 		INPUTS_LEN
 	};
@@ -69,12 +81,12 @@ struct Reverb : Mod2Module {
 	Reverb() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
 		configParam(SIZE_PARAM, 0.f, 1.f, 0.6f, "Size (delay scaling + pre-delay)", "%", 0.f, 100.f);
-		configParam(DECAY_PARAM, 0.f, 1.f, 0.6f, "Decay (feedback; top ≈ infinite)", "%", 0.f, 100.f);
+		configParam(DECAY_PARAM, 0.f, 1.f, 0.6f, "Decay", "%", 0.f, 100.f);
 		configParam(MIX_PARAM, 0.f, 1.f, 0.4f, "Wet/dry mix", "%", 0.f, 100.f);
 		configParam(DAMP_PARAM, 0.f, 1.f, 0.5f, "Damping / tone", "%", 0.f, 100.f);
 		configButton(MODE_PARAM, "Mode (Hall / Plate)");
 
-		configInput(FREEZE_INPUT, "IN2 freeze gate (>1 V = infinite tail)");
+		configInput(FREEZE_INPUT, "IN2 freeze gate (>1 V holds the tail)");
 		configInput(AUDIO_INPUT, "Audio");
 		configOutput(AUDIO_OUTPUT, "Audio");
 
@@ -127,13 +139,14 @@ struct Reverb : Mod2Module {
 		core.damping = sc::reverbDampingAmount(params[DAMP_PARAM].getValue());
 		core.wet = params[MIX_PARAM].getValue();
 
-		// IN2 freeze gate: >1 V holds the tail (infinite), input muted.
+		// IN2 freeze gate: >1 V holds the tail and mutes the input to the tank.
 		core.freeze = inputs[FREEZE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
 		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
 		const float out = core.process(in, args.sampleTime);
-		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.5f, 1.5f) * 5.f);
+		// The firmware clamps to the PWM's full scale, -1..1.
+		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 
 		// LED follows the tail level, as on hardware.
 		lights[TAIL_LIGHT].setBrightness(core.ledLevel());

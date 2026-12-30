@@ -18362,6 +18362,391 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-karplus'))('mod2-karplus beh
   // the fix, and none after.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-reverb'))('mod2-reverb behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-reverb')
+  const [SIZE, DECAY, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [MODE_SETTING, DAMP_SETTING] = [0, 1]
+  const [HALL, PLATE] = [0, 1]
+
+  // The control laws, as the core's comments state them. Size scales the
+  // tank delays by 0.35 + 0.65 * knob, Plate by 0.55 more, and the Hall
+  // pre-delay (80 ms at the top) by the same size. Decay is the gain g =
+  // 0.30 + 0.68 * knob, applied twice in each branch of the tank.
+  const sizeOf = (knob) => 0.35 + 0.65 * knob
+  const gainOf = (knob) => 0.3 + 0.68 * knob
+  // Line times in seconds, from ReverbCore.h.
+  const PRE = 0.08
+  const [DD1L, D1L, DD2L, D2L] = [0.022579, 0.149625, 0.060481, 0.124999]
+  const [DD1R, D1R, DD2R, D2R] = [0.030509, 0.141695, 0.089244, 0.10628]
+  // The earliest wet sample: the diffusers pass part of their input at
+  // once, and the output taps sit at the ends of the first tank delays. The
+  // shorter one, D1R, comes first. The pre-delay and D1R are each written
+  // before they are read, so each is one sample short. Plate has no
+  // pre-delay.
+  const firstArrival = (knob, mode, sampleRate) =>
+    mode === HALL
+      ? PRE * sizeOf(knob) + D1R * sizeOf(knob) - 2 / sampleRate
+      : D1R * sizeOf(knob) * 0.55 - 1 / sampleRate
+  // The mean time of one pass through one branch. An all-pass delays its
+  // energy by its own length on average, so each counts in full. The first
+  // all-pass of each branch runs at 97 % of its length.
+  function branchSeconds(knob, mode) {
+    const t = sizeOf(knob) * (mode === PLATE ? 0.55 : 1)
+    const left = 0.97 * DD1L + t * D1L + DD2L + t * D2L
+    const right = 0.97 * DD1R + t * D1R + DD2R + t * D2R
+    return (left + right) / 2
+  }
+  // Each pass through a branch scales the signal by g^2 (no damping).
+  const rt60Of = (sizeKnob, decayKnob, mode) =>
+    (60 * branchSeconds(sizeKnob, mode)) / (-40 * Math.log10(gainOf(decayKnob)))
+
+  // damp is the Damping setting's step: 0 to 10, each 10 %.
+  async function reverb({ size = 0.6, decay = 0.6, mix = 1, mode = HALL, damp = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(SIZE, size)
+    engine.setControl(DECAY, decay)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(DAMP_SETTING, damp)
+    return engine
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN2 low unless `in2` gives it. Returns the output and the
+  // LED after each block.
+  function play(engine, xs, in2 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      if (in2) engine.inputs[IN2].buf.set(in2.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the Mode button. The bench holds a press for one
+  // block of its own process(), so the press goes through it.
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  // Seeded white noise, uniform in +/-volts (the bench noise uses
+  // Math.random).
+  function seededNoise(seconds, sampleRate, volts) {
+    let s = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return volts * ((s / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  // A burst of noise, then silence: the tail is everything after the burst.
+  function burstTail(engine, sampleRate, tailSeconds, volts = 2.5, burstSeconds = 0.3) {
+    const burst = seededNoise(burstSeconds, sampleRate, volts)
+    const xs = new Float32Array(Math.round((burstSeconds + tailSeconds) * sampleRate))
+    xs.set(burst)
+    return play(engine, xs).subarray(burst.length)
+  }
+
+  // RT60 from the Schroeder energy decay curve, fitted from -5 dB to -25 dB.
+  function rt60(xs, sampleRate) {
+    const e = new Float64Array(xs.length + 1)
+    for (let i = xs.length - 1; i >= 0; i--) e[i] = e[i + 1] + xs[i] * xs[i]
+    let i5 = -1
+    for (let i = 0; i < xs.length; i++) {
+      const db = 10 * Math.log10(e[i] / e[0])
+      if (i5 < 0 && db <= -5) i5 = i
+      if (db <= -25) return (3 * (i - i5)) / sampleRate
+    }
+    return Infinity
+  }
+
+  // The signal under a Hann window.
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+
+  // RT60 of one band, from the drop of its power between two stretches of
+  // the tail, 1 s apart. Each stretch is five windows of 0.1 s, and the
+  // power is the mean over 24 frequencies spread evenly in pitch.
+  function bandRt60(tail, sampleRate, lo, hi) {
+    const freqs = Array.from({ length: 24 }, (_, k) => lo * (hi / lo) ** ((k + 0.5) / 24))
+    const n = Math.round(0.1 * sampleRate)
+    const power = (start) => {
+      let p = 0
+      for (let w = 0; w < 5; w++) {
+        const a = Math.round((start + 0.1 * w) * sampleRate)
+        const seg = hann(tail.subarray(a, a + n))
+        for (const f of freqs) p += powerAt(seg, f, sampleRate)
+      }
+      return p
+    }
+    const dbPerSecond = 10 * Math.log10(power(1.1) / power(0.1))
+    return -60 / dbPerSecond
+  }
+
+  it('starts with the audio source on the CV jack, at Hall and 50 % damping, and IN2 off', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(desc.inputs.find((j) => j.index === IN2).defaultSource).toBeUndefined()
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([HALL, 5])
+  })
+
+  // The delays are set in seconds, so the first wet sample comes at the
+  // same time at every rate. 192 kHz with Size at the top also reads the
+  // longest pre-delay and tank delay from the largest buffer.
+  for (const sampleRate of [SR, 44100, 96000, 192000]) {
+    it(`starts the wet signal after the pre-delay and the first tank delay, in each mode, at ${sampleRate} Hz`, async () => {
+      for (const mode of [HALL, PLATE]) {
+        for (const size of [0, 0.6, 1]) {
+          const engine = await reverb({ size, mode, sampleRate })
+          const xs = new Float32Array(Math.round(0.3 * sampleRate))
+          xs[0] = 5
+          const out = play(engine, xs)
+          const first = out.findIndex((v) => Math.abs(v) > 1e-4)
+          expect(first, `mode ${mode} size ${size}`).toBeGreaterThan(0)
+          const want = firstArrival(size, mode, sampleRate)
+          expect(Math.abs(first / sampleRate - want), `mode ${mode} size ${size}`).toBeLessThan(1.5 / sampleRate)
+        }
+      }
+    })
+  }
+
+  // RT60 from a loud noise burst, against 60 * T / (-40 log10 g). The int16
+  // lines truncate toward zero on each write and the interpolation takes
+  // some treble on each pass, so the tail runs a little short of the law,
+  // most of all at the top of Decay.
+  for (const sampleRate of [SR, 44100]) {
+    it(`decays as the Decay law says in each mode, at ${sampleRate} Hz`, async () => {
+      for (const mode of [HALL, PLATE]) {
+        for (const [decay, lo, hi] of [
+          [0, 0.8, 1.15],
+          [0.5, 0.8, 1.15],
+          [1, 0.7, 1.05],
+        ]) {
+          const want = rt60Of(0.6, decay, mode)
+          const engine = await reverb({ decay, mode, sampleRate })
+          const tail = burstTail(engine, sampleRate, decay === 1 ? 30 : 6)
+          expect(span(tail.subarray(0, sampleRate / 10))).toBeGreaterThan(0.5)
+          const got = rt60(tail, sampleRate)
+          expect(
+            got / want,
+            `mode ${mode} decay ${decay}: ${got.toFixed(2)} s, law ${want.toFixed(2)} s`,
+          ).toBeGreaterThan(lo)
+          expect(got / want, `mode ${mode} decay ${decay}: ${got.toFixed(2)} s, law ${want.toFixed(2)} s`).toBeLessThan(
+            hi,
+          )
+        }
+      }
+    })
+  }
+
+  it('makes a longer tail with a larger Size, and a shorter one in Plate', async () => {
+    const hall0 = rt60(burstTail(await reverb({ size: 0, decay: 0.5 }), SR, 6), SR)
+    const hall1 = rt60(burstTail(await reverb({ size: 1, decay: 0.5 }), SR, 6), SR)
+    const plate1 = rt60(burstTail(await reverb({ size: 1, decay: 0.5, mode: PLATE }), SR, 6), SR)
+    // The law gives 1.39 s, 2.33 s and 1.61 s.
+    expect(hall1 / hall0).toBeGreaterThan(1.4)
+    expect(hall1 / plate1).toBeGreaterThan(1.2)
+  })
+
+  // The damping one-pole keeps the cutoff it has on the hardware, in hertz,
+  // at every rate. The core used to apply the hardware's coefficient per
+  // sample at any rate, so the cutoff rose with the rate: at full damping
+  // the 1-2 kHz band rang 2.0 s at 48 kHz and 3.0 s at 96 kHz.
+  it('darkens the tail with damping by the same amount at 44.1, 48 and 96 kHz', async () => {
+    const mids = []
+    for (const sampleRate of [44100, SR, 96000]) {
+      const full = burstTail(await reverb({ decay: 0.75, damp: 10, sampleRate }), sampleRate, 1.8)
+      const none = burstTail(await reverb({ decay: 0.75, damp: 0, sampleRate }), sampleRate, 1.8)
+      const mid = bandRt60(full, sampleRate, 1000, 2000)
+      mids.push(mid)
+      // Full damping is a 614 Hz cutoff: it cuts the 3-4.5 kHz tail to less
+      // than half of its length with no damping (1.0 s against 3.5 to 4.5 s).
+      expect(
+        bandRt60(full, sampleRate, 3000, 4500) / bandRt60(none, sampleRate, 3000, 4500),
+        `${sampleRate} Hz`,
+      ).toBeLessThan(0.5)
+    }
+    // Measured 1.73 s, 1.73 s and 1.69 s.
+    expect(Math.max(...mids) / Math.min(...mids), mids.map((v) => v.toFixed(2)).join(' ')).toBeLessThan(1.2)
+  })
+
+  it('stays bounded at the top of Decay and Size under full-scale noise, still moves after 10 s, and ends at exactly 0 V', async () => {
+    // The gain stops at 0.98, so the tank never grows without bound; the
+    // int16 lines also clamp at full scale. With no input the tail ends,
+    // and the int16 truncation ends it at exactly 0 (45 s after 60 s of
+    // full-scale noise in Hall, 31 s in Plate).
+    for (const mode of [HALL, PLATE]) {
+      const engine = await reverb({ size: 1, decay: 1, mode })
+      const loud = play(engine, seededNoise(10, SR, 5))
+      expect(loud.every(Number.isFinite)).toBe(true)
+      const tail = loud.subarray(loud.length - SR / 2)
+      expect(span(tail), `mode ${mode}`).toBeGreaterThan(4)
+      expect(Math.abs(mean(tail)), `mode ${mode}`).toBeLessThan(0.6)
+      const quiet = play(engine, new Float32Array(60 * SR))
+      expect(span(quiet.subarray(0, SR)), `mode ${mode}`).toBeGreaterThan(1)
+      expect(
+        quiet.slice(-BLOCK).every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+    }
+  })
+
+  it('holds the tail while IN2 is above 1 V, and lets no new input into it', async () => {
+    // Decay 0 dies by 60 dB in about 0.7 s. Frozen, the gain is exactly 1
+    // and the damping is off; only the int16 truncation drains the tail.
+    for (const mode of [HALL, PLATE]) {
+      const engine = await reverb({ decay: 0, mode })
+      const burst = seededNoise(1, SR, 2.5)
+      play(engine, burst)
+      const gate = new Float32Array(3 * SR).fill(1.1)
+      const held = play(engine, new Float32Array(3 * SR), gate)
+      const rms = (xs) => Math.sqrt(mean(xs.map((v) => v * v)))
+      const early = rms(held.subarray(0, SR / 2))
+      const late = rms(held.subarray(held.length - SR / 2))
+      expect(early, `mode ${mode}`).toBeGreaterThan(0.1)
+      expect(late / early, `mode ${mode}`).toBeGreaterThan(0.5)
+      const free = play(engine, new Float32Array(3 * SR))
+      expect(rms(free.subarray(free.length - SR / 2)) / early, `mode ${mode}`).toBeLessThan(1e-3)
+    }
+    // An empty tank, frozen, stays empty while noise plays into it.
+    const engine = await reverb({ decay: 1 })
+    const out = play(engine, seededNoise(1, SR, 5), new Float32Array(SR).fill(1.1))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('passes the input with no change at mix 0, and only the late wet signal at mix 1', async () => {
+    for (const mode of [HALL, PLATE]) {
+      const dry = await reverb({ mix: 0, mode })
+      dry.setSource(CV, 'audio', { wave: 3, pitch: 110, level: 5, mode: 0 })
+      const r = renderJacks(dry, 0.3)
+      expect(span(r.ins[CV])).toBeGreaterThan(9)
+      expect(worstDiff(r.outs[0], r.ins[CV]), `mode ${mode}`).toBeLessThan(1e-5)
+    }
+    // out = in + (wet - in) * mix, and the wet signal starts 164 ms late, so
+    // a click comes out at (1 - mix) of its size and then nothing.
+    for (const mix of [1, 0.4]) {
+      const xs = new Float32Array(SR / 10)
+      xs[0] = 2.5
+      const out = play(await reverb({ mix }), xs)
+      expect(Math.abs(out[0] - 2.5 * (1 - mix)), `mix ${mix}`).toBeLessThan(1e-4)
+      expect(
+        out.subarray(1).every((v) => v === 0),
+        `mix ${mix}`,
+      ).toBe(true)
+    }
+  })
+
+  it('lights the LED with the tail, and puts it at exactly 0 after the tail ends', async () => {
+    // The LED level must reach 0, not stop on a subnormal number. The core
+    // used to leave it at about 2.7e-42. The size, decay, damping and mix
+    // smoothers snap the same way, but near 0 they do not reach the output,
+    // so no test here can see them.
+    const engine = await reverb({ decay: 0 })
+    const loud = play(engine, seededNoise(1, SR, 2.5))
+    expect(loud.lights.at(-1)).toBeGreaterThan(0.2)
+    play(engine, new Float32Array(BLOCK))
+    runSilent(engine, 15)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('plays on after a NaN on the audio input in Plate', async () => {
+    // The shared NaN test runs Hall, the default mode.
+    const engine = await reverb({ mode: PLATE, mix: 0.5 })
+    engine.setSource(CV, 'voltage', { volts: NaN })
+    const bad = renderJacks(engine, 0.1)
+    expect(bad.outs[0].every(Number.isFinite)).toBe(true)
+    expect(shareAbove(bad.outs[0], 4.9)).toBe(0)
+    engine.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 2, mode: 0 })
+    renderJacks(engine, 0.3)
+    const r = renderJacks(engine, 0.3)
+    expect(span(r.outs[0])).toBeGreaterThan(1)
+    expect(shareAbove(r.outs[0], 4.9)).toBe(0)
+    expect(Number.isFinite(engine.lights()[0])).toBe(true)
+  })
+
+  it('steps the mode with the button and shows it in the setting: Plate, Hall', async () => {
+    const engine = await reverb({ damp: 3 })
+    // The button's trigger starts uninitialized: one block with it up first.
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [PLATE, HALL]) {
+      press(engine)
+      expect(engine.settings()).toEqual([want, 3])
+    }
+  })
+
+  it('sounds the mode that the button picked, and steps on from the mode that the setting picked', async () => {
+    // The first wet sample tells the mode apart: 164 ms in Hall, 58 ms in
+    // Plate at the default Size.
+    const arrival = (engine) => {
+      const xs = new Float32Array(SR / 4)
+      xs[0] = 5
+      return play(engine, xs).findIndex((v) => Math.abs(v) > 1e-4) / SR
+    }
+    // The presses run the bench, so its audio source must be off: 0 V.
+    const engine = await reverb()
+    engine.setSource(CV, 'voltage', { volts: 0 })
+    renderJacks(engine, BLOCK / SR)
+    press(engine)
+    expect(engine.settings()[0]).toBe(PLATE)
+    expect(Math.abs(arrival(engine) - firstArrival(0.6, PLATE, SR))).toBeLessThan(1.5 / SR)
+    // wm_reset() clears the tank and goes back to Hall; the setting then
+    // picks Plate, and the button steps on from there.
+    engine.wm.wm_reset()
+    engine.setSetting(MODE_SETTING, PLATE)
+    renderJacks(engine, BLOCK / SR)
+    press(engine)
+    expect(engine.settings()[0]).toBe(HALL)
+    expect(Math.abs(arrival(engine) - firstArrival(0.6, HALL, SR))).toBeLessThan(1.5 / SR)
+  })
+
+  it('ignores a mode outside 0 to 1 and a damping outside 0 to 10', async () => {
+    const engine = await reverb({ mode: PLATE, damp: 4 })
+    for (const v of [-1, 2]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DAMP_SETTING, v)
+    expect(engine.settings()).toEqual([PLATE, 4])
+  })
+
+  it('clears the tank and goes back to Hall and 50 % damping on reset', async () => {
+    const engine = await reverb({ mode: PLATE, damp: 8 })
+    engine.setSource(CV, 'audio', { wave: 3, pitch: 110, level: 5, mode: 0 })
+    expect(span(renderJacks(engine, 0.3).outs[0])).toBeGreaterThan(1)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([HALL, 5])
+    // A tank that kept its audio would ring on in silence.
+    const out = play(engine, new Float32Array(SR / 2))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Size, decay and mix have defaults above 0 (0.6, 0.6 and 0.4). A NaN
+    // clamped to 0 would give a smaller room, a short tail and a dry output.
+    // The core also keeps a NaN parameter out of its smoothers, but the glue
+    // never passes it one, so no test here can see that.
+    const nan = await reverb({ size: 1, decay: 1, mix: 1 })
+    for (const c of [SIZE, DECAY, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await reverb({ size: 0.6, decay: 0.6, mix: 0.4 })
+    const ref2 = await reverb({ size: 0, decay: 0, mix: 0 })
+    const xs = seededNoise(0.5, SR, 2.5)
+    const a = play(nan, xs)
+    const b = play(ref, xs)
+    const c = play(ref2, xs)
+    expect(worstDiff(a, xs)).toBeGreaterThan(0.5)
+    expect(worstDiff(a, b)).toBe(0)
+    expect(worstDiff(a, c)).toBeGreaterThan(0.5)
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

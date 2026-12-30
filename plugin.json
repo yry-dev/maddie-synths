@@ -521,6 +521,16 @@
         "Effect",
         "Oscillator"
       ]
+    },
+    {
+      "slug": "mod2-reverb",
+      "name": "Reverb",
+      "description": "Hall and plate algorithmic reverb: a figure-8 tank of diffusing all-passes and two cross-fed delay branches. Size scales the tank and the Hall pre-delay, Decay sets the tail from under a second to tens of seconds, and the button picks Hall (longer, darker) or Plate (shorter, brighter). A gate on IN2 freezes the tail. Port of the mod2-reverb firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Reverb",
+        "Effect"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -599,16 +609,6 @@
         "Delay",
         "Effect",
         "Granular"
-      ]
-    },
-    {
-      "slug": "mod2-reverb",
-      "name": "Reverb",
-      "description": "Hall & plate algorithmic reverb. Port of the mod2-reverb firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Reverb",
-        "Effect"
       ]
     },
     {

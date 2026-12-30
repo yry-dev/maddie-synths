@@ -60,7 +60,6 @@ WIP_SOURCES := \
 	src/mod2-granular.cpp \
 	src/mod2-pitch-shifter.cpp \
 	src/mod2-resonator.cpp \
-	src/mod2-reverb.cpp \
 	src/mod2-reverse-delay.cpp \
 	src/mod2-spectral-freeze.cpp \
 	src/mod2-stutter.cpp \
