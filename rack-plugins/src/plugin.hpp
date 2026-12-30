@@ -146,9 +146,9 @@ extern Model* modelComb;
 extern Model* modelFreqShifter;
 extern Model* modelKarplus;
 extern Model* modelReverb;
+extern Model* modelDelay;
 // WIP: Claude-generated maddie synths originals, excluded from the build.
 // See the matching WIP block in plugin.cpp for how to re-enable one.
-// extern Model* modelDelay;
 // extern Model* modelTapeEcho;
 // extern Model* modelResonator;
 // mod2 FX batch (WIP: all Claude-generated originals)

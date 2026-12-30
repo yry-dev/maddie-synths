@@ -531,10 +531,7 @@
         "Reverb",
         "Effect"
       ]
-    }
-  ],
-  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
-  "wipModules": [
+    },
     {
       "slug": "mod2-delay",
       "name": "Delay",
@@ -544,7 +541,10 @@
         "Effect",
         "Delay"
       ]
-    },
+    }
+  ],
+  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
+  "wipModules": [
     {
       "slug": "mod2-tape-echo",
       "name": "Tape Echo",

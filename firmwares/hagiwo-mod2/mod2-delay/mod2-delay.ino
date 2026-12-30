@@ -10,8 +10,8 @@ Short button presses toggle Clean (flat repeats) / Dirty (saturated + darkened
 repeats, bucket-brigade flavour). A clock on IN1 locks the delay to musical
 divisions of the incoming period ({1/4, 1/3, 1/2, 2/3, 3/4, 1, 1.5, 2}x picked
 by POT1); long presses (>=0.6 s) are taps — the interval between the last two
-long-press starts sets the time. IN2 is a hold gate: input mutes and repeats
-loop at unity for momentary infinite-repeat, spilling over on release.
+long-press starts sets the time. IN2 is a hold gate: the input stays out of
+the repeats and the delay line repeats unchanged, spilling over on release.
 Hold BUTTON + turn POT1 for wet/dry mix (persisted to flash with the mode).
 DSP lives in the shared sc::DelayFxCore (also used by the VCV Rack port).
 
@@ -39,7 +39,7 @@ Key Variables:
       ║           ║
       ╠═══════════╣
       ║ I1     I2 ║   IN1 (GPIO7) - clock in (delay locks to divisions of it)
-      ║ (o)   (o) ║   IN2 (GPIO0) - hold gate (HIGH = infinite repeat, input muted)
+      ║ (o)   (o) ║   IN2 (GPIO0) - hold gate (HIGH = infinite repeat, no new input)
       ║           ║
       ║ OUT    CV ║   CV  (A2)    - AUDIO INPUT (~36.6 kHz ADC sampling)
       ║ (o)   (o) ║   OUT (GPIO1) - PWM audio (~36.6 kHz)

@@ -218,6 +218,7 @@ EMCC_FLAGS := -O2 -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti \
 # a multiple of 64KB. The buffer is static storage in the glue, sized for
 # 192 kHz.
 WASM_MEMORY_DEFAULT := 1MB
+WASM_MEMORY_mod2-delay := 2MB
 
 # The Mutable Instruments web modules (Tiny Braids and Tiny Tides) compile the
 # external STMLIB, TIDES and BRAIDS libraries (poetaster/arduinoMI packaging;

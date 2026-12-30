@@ -52,7 +52,7 @@ first. Do the items in order, one at a time.
 
 ## 4. Delays and reverb
 
-- [ ] mod2-delay
+- [ ] mod2-delay (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-tape-echo
 - [ ] mod2-reverse-delay
 - [ ] mod2-glitch-delay

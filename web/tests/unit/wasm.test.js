@@ -18747,6 +18747,455 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-reverb'))('mod2-reverb behav
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-delay'))('mod2-delay behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-delay')
+  const [TIME, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const MODE_SETTING = 0
+  const [CLEAN, DIRTY] = [0, 1]
+
+  // The control laws, as the core's comments state them: the time is
+  // 10 ms * 500 ** knob, the feedback 1.1 * knob, and with a clock on IN1 the
+  // knob picks one of eight ratios of the clock period, in eighths of its
+  // travel.
+  const timeSec = (knob) => 0.01 * 500 ** knob
+  const knobForTime = (sec) => Math.log(sec / 0.01) / Math.log(500)
+  const feedbackOf = (knob) => 1.1 * knob
+  const RATIOS = [1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4, 1, 3 / 2, 2]
+  const knobForRatio = (i) => (i + 0.5) / 8
+
+  async function delay({ time = 0.5, feedback = 0, mix = 1, mode = CLEAN, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources:
+  // `cv` into the audio jack, `in1` and `in2` (or 0 V) into IN1 and IN2.
+  // Returns the output, with the LED after each block.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [j, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[j].buf.fill(0)
+        if (xs) engine.inputs[j].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the colour button through the bench, which holds a
+  // press for one block of its own process().
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  const silence = (seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate))
+
+  // A pulse of `volts` for `width` samples at sample `at`, then silence.
+  function pulse(seconds, { at = 0, volts = 2.5, width = 1, sampleRate = SR } = {}) {
+    const xs = silence(seconds, sampleRate)
+    xs.fill(volts, at, at + width)
+    return xs
+  }
+
+  const sineWave = (hz, seconds, { sampleRate = SR, volts = 1, from = 0, to = Infinity } = {}) =>
+    Float32Array.from({ length: Math.round(seconds * sampleRate) }, (_, i) => {
+      const t = i / sampleRate
+      return t >= from && t < to ? volts * Math.sin(2 * Math.PI * hz * t) : 0
+    })
+
+  // Seeded noise (no Math.random): a 32-bit LCG, +/-volts.
+  function noise(seconds, { volts = 1.5, sampleRate = SR, to = Infinity } = {}) {
+    let s = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, (_, i) => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return i / sampleRate < to ? volts * (s / 2 ** 31 - 1) : 0
+    })
+  }
+
+  const peakIndex = (xs, from = 0) => {
+    let best = from
+    for (let i = from; i < xs.length; i++) if (Math.abs(xs[i]) > Math.abs(xs[best])) best = i
+    return best
+  }
+  const peak = (xs) => xs.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+  const largestStep = (xs) => {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  it('starts with the audio source on the CV jack, IN1 and IN2 off, and Clean repeats', async () => {
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'audio'])
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([CLEAN])
+  })
+
+  // One click in, one echo out: with no feedback and full mix, the output's
+  // only peak is the echo, at 10 ms * 500 ** knob.
+  for (const sampleRate of [SR, 44100]) {
+    it(`echoes a click after 10 ms * 500 ** knob, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.25, 0.5, 0.75]) {
+        const want = timeSec(knob) * sampleRate
+        const engine = await delay({ time: knob, sampleRate })
+        const out = play(engine, pulse(timeSec(knob) + 0.1, { sampleRate }))
+        expect(peak(out), `knob ${knob}`).toBeGreaterThan(1)
+        expect(Math.abs(peakIndex(out) - want), `knob ${knob}`).toBeLessThan(2)
+      }
+    })
+  }
+
+  // The longest time needs the whole buffer, which the glue sizes for 5 s at
+  // the page's rate.
+  for (const sampleRate of [96000, 192000]) {
+    it(`echoes a click after 5 s with the knob fully clockwise, at ${sampleRate} Hz`, async () => {
+      const engine = await delay({ time: 1, sampleRate })
+      const out = play(engine, pulse(5.05, { sampleRate }))
+      expect(peak(out)).toBeGreaterThan(1)
+      expect(Math.abs(peakIndex(out) - 5 * sampleRate)).toBeLessThan(3)
+    })
+  }
+
+  it('passes only the dry input at mix 0, and only the echo at mix 1', async () => {
+    const xs = sineWave(440, 0.5, { volts: 4 })
+    const dry = play(await delay({ mix: 0, feedback: 0.5 }), xs)
+    expect(span(xs)).toBeGreaterThan(7.9)
+    expect(worstDiff(dry, xs)).toBeLessThan(1e-5)
+    // Before the first echo (223.6 ms at the middle of the knob) the wet
+    // output is silent.
+    const wet = play(await delay({ mix: 1 }), xs)
+    expect(peak(wet.subarray(0, Math.round(0.2 * SR)))).toBe(0)
+    expect(span(wet.subarray(Math.round(0.25 * SR)))).toBeGreaterThan(5)
+  })
+
+  // Each pass multiplies a small repeat by the feedback, 1.1 * knob, in both
+  // colours. The click is 0.25 V, where the saturators are linear; 2 ms long,
+  // so the Dirty low-pass passes most of its level.
+  it('multiplies each repeat by 1.1 * the feedback knob, Clean and Dirty', async () => {
+    for (const mode of [CLEAN, DIRTY]) {
+      for (const knob of [0.2, 0.5, 0.8]) {
+        const t = timeSec(0.25)
+        const n = Math.round(t * SR)
+        const engine = await delay({ time: 0.25, feedback: knob, mode })
+        const out = play(engine, pulse(3.5 * t, { volts: 0.25, width: 96 }))
+        const pass = (k) => peak(out.subarray(k * n - 50, k * n + 150))
+        expect(pass(1), `mode ${mode} knob ${knob}`).toBeGreaterThan(0.2)
+        const g = pass(2) / pass(1)
+        // Dirty's low-pass takes a little off a 2 ms pulse.
+        expect(g, `mode ${mode} knob ${knob}`).toBeGreaterThan(feedbackOf(knob) * (mode === DIRTY ? 0.95 : 0.97))
+        expect(g, `mode ${mode} knob ${knob}`).toBeLessThan(feedbackOf(knob) * 1.03)
+      }
+    }
+  })
+
+  // The Dirty low-pass is set so that it sounds as on the hardware at
+  // 36,621 Hz: its pole sits at 3265.5 Hz at every rate, so a pass of a
+  // small 2.5 kHz tone loses the same share at 48 kHz and 96 kHz. A one-pole
+  // y += a (x - y), a = 1 - exp(-2 pi 3265.5 / fs), passes
+  // a / |1 - (1 - a) e^(-jw)| at w = 2 pi f / fs. The delay is 50 ms, a whole
+  // number of samples at both rates, so the read adds no filter of its own.
+  it('darkens each Dirty pass by the same one-pole at 48 kHz and at 96 kHz', async () => {
+    const ratios = []
+    for (const sampleRate of [SR, 96000]) {
+      const knob = 0.5
+      const t = 0.05
+      const n = Math.round(t * sampleRate)
+      const engine = await delay({ time: knobForTime(t), feedback: knob, mode: DIRTY, sampleRate })
+      const out = play(engine, sineWave(2500, 3 * t, { sampleRate, volts: 0.25, to: 0.04 }))
+      const win = (k) => out.subarray(k * n + Math.round(0.01 * sampleRate), k * n + Math.round(0.03 * sampleRate))
+      const g = Math.sqrt(powerAt(win(2), 2500, sampleRate) / powerAt(win(1), 2500, sampleRate)) / feedbackOf(knob)
+      const a = 1 - Math.exp((-2 * Math.PI * 3265.5) / sampleRate)
+      const w = (2 * Math.PI * 2500) / sampleRate
+      const want = a / Math.hypot(1 - (1 - a) * Math.cos(w), (1 - a) * Math.sin(w))
+      expect(peak(win(1)), `${sampleRate} Hz`).toBeGreaterThan(0.2)
+      expect(Math.abs(g - want), `${sampleRate} Hz: ${g.toFixed(4)} against ${want.toFixed(4)}`).toBeLessThan(0.01)
+      ratios.push(g)
+    }
+    expect(Math.abs(ratios[0] - ratios[1])).toBeLessThan(0.01)
+  })
+
+  // Below 100 % (91 % of the knob) the repeats decay to the last int16 step
+  // and then stop at exactly 0 V, in both colours.
+  it('ends the repeats at exactly 0 V below 100 % feedback, Clean and Dirty', async () => {
+    for (const mode of [CLEAN, DIRTY]) {
+      const engine = await delay({ time: 0, feedback: 0.85, mode })
+      const out = play(engine, noise(6, { to: 0.1 }))
+      expect(span(out.subarray(0, Math.round(0.2 * SR))), `mode ${mode}`).toBeGreaterThan(1)
+      expect(peak(out.subarray(Math.round(5 * SR))), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  // Above 100 % a repeat grows until the soft saturation holds it at a
+  // steady level: peaks of 0.53 of full scale (2.66 V) Clean and 0.39
+  // (1.93 V) Dirty, at full feedback. It never stops and never clips.
+  for (const sampleRate of [SR, 44100]) {
+    it(`self-oscillates at a steady level for 10 s at full feedback, at ${sampleRate} Hz`, async () => {
+      for (const [mode, lo, hi] of [
+        [CLEAN, 2.2, 3.2],
+        [DIRTY, 1.5, 2.4],
+      ]) {
+        const engine = await delay({ time: knobForTime(0.3), feedback: 1, mode, sampleRate })
+        const out = play(engine, noise(10, { sampleRate, to: 0.1 }))
+        const last = out.subarray(Math.round(9 * sampleRate))
+        expect(peak(last), `mode ${mode}`).toBeGreaterThan(lo)
+        expect(peak(last), `mode ${mode}`).toBeLessThan(hi)
+        expect(span(last), `mode ${mode}`).toBeGreaterThan(2 * lo * 0.9)
+        expect(Math.abs(mean(last)), `mode ${mode}`).toBeLessThan(0.3)
+      }
+    })
+  }
+
+  // Hold: the line repeats every round(time * fs) samples, with no change,
+  // and the input stays out. Here the hold starts during a 2 kHz burst, and
+  // a loud 300 Hz tone plays into the CV jack all through the hold; at full
+  // mix none of it may reach the output. The time is 223.6 ms, 10733.13
+  // samples: a fractional read, which a float rewrite would low-pass on every
+  // pass.
+  for (const mode of [CLEAN, DIRTY]) {
+    it(`repeats the held audio with no change and keeps the input out, ${mode === DIRTY ? 'Dirty' : 'Clean'}`, async () => {
+      const engine = await delay({ time: 0.5, feedback: 0.5, mode })
+      const seconds = 12
+      const cv = sineWave(2000, seconds, { volts: 3, to: 0.5 })
+      const tone = sineWave(300, seconds, { volts: 4, from: 0.5 })
+      for (let i = 0; i < cv.length; i++) cv[i] += tone[i]
+      const in2 = silence(seconds)
+      in2.fill(5, Math.round(0.45 * SR))
+      const out = play(engine, cv, { in2 })
+      const loop = Math.round(timeSec(0.5) * SR)
+      const a = Math.round(1 * SR)
+      const k = Math.floor((10 * SR) / loop)
+      const first = out.subarray(a, a + loop)
+      expect(span(first)).toBeGreaterThan(4)
+      expect(worstDiff(first, out.subarray(a + k * loop, a + (k + 1) * loop))).toBeLessThan(1e-6)
+      // No 300 Hz in the held loop.
+      expect(powerAt(first, 300, SR) / powerAt(first, 2000, SR)).toBeLessThan(1e-3)
+    })
+  }
+
+  it('does not click when the hold gate goes high or low', async () => {
+    const engine = await delay({ time: 0.5, feedback: 0.5, mix: 0.5 })
+    const seconds = 4
+    const cv = sineWave(220, seconds, { volts: 2.5 })
+    const in2 = silence(seconds)
+    in2.fill(5, Math.round(1.5 * SR), Math.round(3 * SR))
+    const out = play(engine, cv, { in2 })
+    const own = largestStep(out.subarray(Math.round(1 * SR), Math.round(1.4 * SR)))
+    expect(own).toBeGreaterThan(0.03)
+    for (const at of [1.5, 3]) {
+      const edge = largestStep(out.subarray(Math.round(at * SR) - 4, Math.round(at * SR) + 4))
+      expect(edge, `at ${at} s`).toBeLessThan(1.5 * own)
+    }
+    // The held repeat goes on after the gate falls, and decays.
+    expect(span(out.subarray(Math.round(3.1 * SR)))).toBeGreaterThan(1)
+  })
+
+  // A time change crossfades from the old read head to the new one in a
+  // 35 ms raised cosine. Here the old head reads silence and the new one a
+  // 2 kHz tone, so the output rises along (1 - cos(pi x)) / 2: from 10 % to
+  // 90 % in 59 % of the fade, 20.6 ms.
+  for (const sampleRate of [SR, 96000]) {
+    it(`crossfades to a new time in 35 ms, with no click, at ${sampleRate} Hz`, async () => {
+      const engine = await delay({ time: 0.5, sampleRate })
+      const seconds = 1.6
+      // Tone for 1 s, then silence. At 1.25 s the old head (223.6 ms) reads
+      // silence and the new one (1.057 s) reads the tone.
+      const cv = sineWave(2000, seconds, { sampleRate, volts: 4, to: 1 })
+      const change = Math.round(1.25 * sampleRate)
+      const before = play(engine, cv.subarray(0, change))
+      engine.setControl(TIME, 0.75)
+      const after = play(engine, cv.subarray(change))
+      expect(peak(before.subarray(Math.round(1.24 * sampleRate)))).toBe(0)
+      // The envelope: the peak in each 0.5 ms (one cycle of the tone).
+      const cyc = Math.round(sampleRate / 2000)
+      const env = []
+      for (let i = 0; i + cyc <= Math.round(0.06 * sampleRate); i += cyc) env.push(peak(after.subarray(i, i + cyc)))
+      const full = Math.max(...env)
+      expect(full).toBeGreaterThan(3)
+      const t10 = env.findIndex((v) => v > 0.1 * full) * 0.5
+      const t90 = env.findIndex((v) => v > 0.9 * full) * 0.5
+      expect(t90 - t10).toBeGreaterThan(18)
+      expect(t90 - t10).toBeLessThan(23.5)
+      // The fade starts within one block of the change: the raised cosine
+      // reaches 10 % at 20.5 % of the fade, 7.2 ms.
+      expect(t10).toBeLessThan(10.5)
+      // No step larger than the tone's own.
+      expect(largestStep(after)).toBeLessThan(1.1 * largestStep(before))
+    })
+  }
+
+  it('does not click when the time knob jumps on a steady tone', async () => {
+    const engine = await delay({ time: 0.5, feedback: 0.5 })
+    const cv = sineWave(220, 3, { volts: 4 })
+    const a = play(engine, cv.subarray(0, SR))
+    engine.setControl(TIME, 0.62)
+    const b = play(engine, cv.subarray(SR, 2 * SR))
+    engine.setControl(TIME, 0.4)
+    const c = play(engine, cv.subarray(2 * SR))
+    const own = largestStep(a.subarray(Math.round(0.5 * SR)))
+    expect(own).toBeGreaterThan(0.05)
+    expect(largestStep(b)).toBeLessThan(1.2 * own)
+    expect(largestStep(c)).toBeLessThan(1.2 * own)
+  })
+
+  // With the bench clock at 120 BPM (a 0.5 s period) on IN1, the time is a
+  // ratio of 0.5 s, picked in eighths of the knob.
+  for (const sampleRate of [SR, 44100]) {
+    it(`locks the time to ratios of the bench clock at 120 BPM, at ${sampleRate} Hz`, async () => {
+      for (const i of [0, 2, 5, 7]) {
+        const engine = await delay({ time: knobForRatio(i), sampleRate })
+        engine.setBpm(120)
+        engine.setSource(IN1, 'clock')
+        engine.setSource(CV, 'off')
+        // The jack is high at sample 0, which is no edge. The edges at 0.5 s
+        // and 1 s measure the period.
+        renderJacks(engine, 1.2)
+        // A click of our own, with the clock going on IN1.
+        const want = 0.5 * RATIOS[i] * sampleRate
+        const n = Math.round(0.5 * RATIOS[i] * sampleRate + 0.1 * sampleRate)
+        const out = new Float32Array(n)
+        for (let s = 0; s < n; s += BLOCK) {
+          const m = Math.min(BLOCK, n - s)
+          for (const { jack, buf } of engine.inputs) engine.sources.get(jack.index).fill(buf, m, engine.transport)
+          engine.inputs[CV].buf.fill(0)
+          if (s === 0) engine.inputs[CV].buf[0] = 2.5
+          engine.wm.wm_process(m)
+          engine.transport.advance(m)
+          out.set(engine.outputs[0].buf.subarray(0, m), s)
+        }
+        expect(peak(out), `ratio ${RATIOS[i]}`).toBeGreaterThan(1)
+        expect(Math.abs(peakIndex(out) - want), `ratio ${RATIOS[i]}`).toBeLessThan(3)
+      }
+    })
+  }
+
+  // The firmware's clock rules, with clock pulses of our own on IN1: the
+  // first edge alone sets no time; the time follows the clock until four
+  // periods pass with no edge; a period of 5 s or more is not a clock; and
+  // the time stops at 5 s when a ratio of a slow clock asks for more.
+  it('follows the firmware clock rules: first edge, a clock that stops, a slow clock', async () => {
+    // Echo time, in seconds, of a click at sample `at` after the pulses.
+    async function echoAfter(edges, at, knob) {
+      const engine = await delay({ time: knob })
+      const seconds = at + 5.2
+      const in1 = silence(seconds)
+      for (const e of edges) in1.fill(5, Math.round(e * SR), Math.round(e * SR) + 480)
+      const out = play(engine, pulse(seconds, { at: Math.round(at * SR) }), { in1 })
+      // The first echo. (A later time change can read the click again.)
+      const first = out.findIndex((v, i) => i > at * SR + 1 && Math.abs(v) > 1)
+      expect(first).toBeGreaterThan(0)
+      return (first - at * SR) / SR
+    }
+    const k1 = knobForRatio(5) // ratio 1
+    // One edge at 1.3 s: no period yet, so the knob's own time.
+    expect(Math.abs((await echoAfter([1.3], 1.5, k1)) - timeSec(k1))).toBeLessThan(1e-3)
+    // Edges 0.4 s apart: the time is 0.4 s while the last edge is younger
+    // than 1.6 s ...
+    expect(Math.abs((await echoAfter([0.2, 0.6, 1.0], 2.0, k1)) - 0.4)).toBeLessThan(1e-3)
+    // ... and the knob's again once it is older.
+    expect(Math.abs((await echoAfter([0.2, 0.6, 1.0], 2.8, k1)) - timeSec(k1))).toBeLessThan(1e-3)
+    // Edges 3 s apart at ratio 2 ask for 6 s: the time stops at 5 s. (The
+    // clock also lapses 5 s after its last edge, so it goes on.)
+    expect(Math.abs((await echoAfter([0.1, 3.1, 6.1], 3.3, knobForRatio(7))) - 5)).toBeLessThan(1e-3)
+    // Edges 5.5 s apart are not a clock.
+    expect(Math.abs((await echoAfter([0.1, 5.6], 5.8, k1)) - timeSec(k1))).toBeLessThan(1e-3)
+  })
+
+  it('shares the colour between the button and the Repeat setting', async () => {
+    const engine = await delay()
+    engine.process()
+    press(engine)
+    expect(engine.settings()).toEqual([DIRTY])
+    press(engine)
+    expect(engine.settings()).toEqual([CLEAN])
+    engine.setSetting(MODE_SETTING, DIRTY)
+    press(engine)
+    expect(engine.settings()).toEqual([CLEAN])
+  })
+
+  // Dirty repeats lose their highs: the second echo of an 8 kHz burst keeps
+  // almost all its level Clean (the read is a whole number of samples at
+  // 50 ms) and loses most of it Dirty.
+  it('darkens the Dirty repeats and not the Clean ones', async () => {
+    const loss = {}
+    for (const mode of [CLEAN, DIRTY]) {
+      const t = 0.05
+      const n = Math.round(t * SR)
+      const engine = await delay({ time: knobForTime(t), feedback: 0.8, mode })
+      const out = play(engine, sineWave(8000, 3 * t, { volts: 0.1, to: 0.04 }))
+      const win = (k) => out.subarray(k * n + 480, k * n + 1440)
+      expect(peak(win(1))).toBeGreaterThan(0.08)
+      loss[mode] = Math.sqrt(powerAt(win(2), 8000, SR) / powerAt(win(1), 8000, SR)) / feedbackOf(0.8)
+    }
+    expect(loss[CLEAN]).toBeGreaterThan(0.95)
+    expect(loss[DIRTY]).toBeLessThan(0.5)
+  })
+
+  it('blinks the LED once per delay time', async () => {
+    const engine = await delay({ time: 0.5 })
+    const out = play(engine, silence(4.5))
+    const blinks = risingEdges(out.lights, 0.5).length
+    // 4.5 s / 223.6 ms = 20.1 blinks.
+    expect(blinks).toBeGreaterThanOrEqual(19)
+    expect(blinks).toBeLessThanOrEqual(21)
+  })
+
+  // A NaN control goes back to its default: the time to the middle of the
+  // knob (223.6 ms, not the 10 ms of 0), the feedback to 0.4 (a gain of 0.44).
+  it('puts a NaN time or feedback back to its default', async () => {
+    const engine = await delay({ time: 0, feedback: 0 })
+    engine.setControl(TIME, NaN)
+    engine.setControl(FEEDBACK, NaN)
+    const n = Math.round(timeSec(0.5) * SR)
+    const out = play(engine, pulse(2.5 * timeSec(0.5), { volts: 0.25, width: 8 }))
+    expect(Math.abs(peakIndex(out) - n)).toBeLessThan(3)
+    const g = peak(out.subarray(2 * n - 50, 2 * n + 50)) / peak(out.subarray(n - 50, n + 50))
+    expect(Math.abs(g - feedbackOf(0.4))).toBeLessThan(0.03)
+  })
+
+  // A NaN on IN1 or IN2 is no edge and no gate; a NaN on the audio jack is
+  // silence, in Dirty (with its low-pass) and during a hold too.
+  it('plays on after a NaN on each input, in each colour and during a hold', async () => {
+    for (const mode of [CLEAN, DIRTY]) {
+      for (const [jack, holding] of [
+        [IN1, false],
+        [IN2, false],
+        [CV, false],
+        [CV, true],
+      ]) {
+        const label = `mode ${mode} jack ${jack} hold ${holding}`
+        const engine = await delay({ time: 0.3, feedback: 0.6, mix: 0.5, mode })
+        const cv = sineWave(440, 2, { volts: 4 })
+        const in1 = silence(2)
+        const in2 = silence(2)
+        if (holding) in2.fill(5, 0, SR)
+        ;({ [IN1]: in1, [IN2]: in2, [CV]: cv })[jack].fill(NaN, Math.round(0.5 * SR), Math.round(0.6 * SR))
+        const out = play(engine, cv, { in1, in2 })
+        expect(out.every(Number.isFinite), label).toBe(true)
+        const tail = out.subarray(Math.round(1.5 * SR))
+        expect(span(tail), label).toBeGreaterThan(1)
+        expect(shareAbove(tail, 4.99), label).toBeLessThan(0.01)
+      }
+    }
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.
