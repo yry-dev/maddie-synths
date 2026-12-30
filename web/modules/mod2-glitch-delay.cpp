@@ -68,7 +68,8 @@
 	  knob takes over again, and at most 4 s after the last edge. Four
 	  periods of the bench clock (2 Hz at 120 BPM) are 2 s. As in the
 	  firmware, two edges further apart than 4 s are not a clock, and the
-	  first edge only starts the measurement.
+	  first edge only starts the measurement. As in the Rack module, a
+	  clock that comes back takes over again at its second edge.
 	- The palette is also a setting. In the Rack module the palette is
 	  button state only, and the panel does not show it. Here the button and
 	  the setting change the same core.palette, so the page shows the active
@@ -132,17 +133,14 @@ wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger paletteButton;
 int feedbackStep = FEEDBACK_DEFAULT_STEP;
 
-// IN1 clock, the firmware's rule (see the header comment). The clock sets
-// the chunk length while its last edge is younger than CLOCK_PERIODS
-// periods. Two edges further apart than MAX_DELAY_SEC are not a clock.
-constexpr float CLOCK_PERIODS = 4.f;
-// Seconds since the last IN1 edge. It stops at this limit, and it starts
-// there, so the web module starts on the time knob and the first edge only
-// starts the measurement.
-constexpr float CLOCK_AGE_LIMIT = MAX_DELAY_SEC;
-float clockAge = CLOCK_AGE_LIMIT;
-// Seconds between the last two IN1 edges (0 = not known).
-float clockPeriod = 0.f;
+// IN1 clock, the firmware's rule (see the header comment), measured in
+// whole samples as the Rack module measures it (see sc::ClockFollower).
+// Two edges further apart than MAX_DELAY_SEC are not a clock; clockLimit
+// is that time at the page's rate. The old count, a float sum of dt, did
+// not count the sample of the edge, so each period was one sample shorter
+// than the Rack module's.
+sc::ClockFollower clock;
+uint32_t clockLimit = (uint32_t)(MAX_DELAY_SEC * 48000.f);
 
 // Defaults match the Rack module's config*() defaults. wm_set_control()
 // puts a control back to its default when it gets a NaN.
@@ -159,6 +157,7 @@ float lights[LIGHTS_LEN];
 void wm_init(float sampleRate) {
 	const float fs = sampleRate > 0.f ? sampleRate : 48000.f;
 	dt = 1.f / fs;
+	clockLimit = (uint32_t)(MAX_DELAY_SEC * fs);
 	// The Rack module's updateArena(): 4 s at the page's rate.
 	const uint32_t n = (uint32_t)(MAX_DELAY_SEC * fs) + 16;
 	arenaLen = n < ARENA_MAX ? n : ARENA_MAX;
@@ -176,8 +175,7 @@ void wm_reset() {
 
 	clockTrigger.reset();
 	paletteButton.reset();
-	clockAge = CLOCK_AGE_LIMIT;
-	clockPeriod = 0.f;
+	clock.reset();
 	lights[GLITCH_LIGHT] = 0.f;
 }
 
@@ -235,18 +233,10 @@ void wm_process(int n) {
 		// IN1: clock. Same thresholds as the Rack module's SchmittTrigger.
 		// See the header comment for the rule that replaces the Rack
 		// module's isConnected().
-		if (clockTrigger.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f)) {
-			if (clockAge < MAX_DELAY_SEC) clockPeriod = clockAge;
-			clockAge = 0.f;
-		} else if (clockAge < CLOCK_AGE_LIMIT) {
-			clockAge += dt;
-		}
-		// The firmware also stops at 4 s, for a period longer than 1 s.
-		const bool clocked =
-			clockPeriod > 0.f && clockAge < clockPeriod * CLOCK_PERIODS && clockAge < CLOCK_AGE_LIMIT;
-
-		if (clocked)
-			core.timeSec = wm::clamp(clockPeriod * sc::glitchDelayClockRatio(timeKnob), 0.020f, MAX_DELAY_SEC);
+		const bool edge = clockTrigger.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f);
+		if (clock.process(edge, clockLimit))
+			core.timeSec =
+				wm::clamp(clock.period * dt * sc::glitchDelayClockRatio(timeKnob), 0.020f, MAX_DELAY_SEC);
 		else
 			core.timeSec = sc::glitchDelayTimeSec(timeKnob, MAX_DELAY_SEC);
 

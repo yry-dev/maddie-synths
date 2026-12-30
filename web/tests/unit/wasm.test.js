@@ -24796,6 +24796,217 @@ describe('feedback effects block DC on the audio input as the firmware does', ()
   }
 })
 
+// The clocked delays follow one clock rule (sc::ClockFollower): a clock on
+// IN1 sets the time from its second edge on. When its last edge is four
+// periods old, the time knob takes over again, and a clock that comes back
+// takes over again at its second edge. The clock here has a period P of
+// 0.25 s (0.3 s for the reverse delay) and eight edges; it stops for six
+// periods (ten for the tape echo, whose tape glides back to the knob's
+// time) and comes back. Each pause is shorter than the longest period the
+// module takes. The firmware took the pause as a period at the first edge
+// of a clock that came back.
+describe('clocked delays follow one clock rule', () => {
+  const P = 0.25
+  const t0 = 0.1
+  const last = t0 + 7 * P // the last edge before the pause
+
+  // A 10 V pulse of 1 ms at each edge: eight edges, a pause of `pause`
+  // periods, then edges to the end.
+  function clockPulses(length, sampleRate, period, pause) {
+    const xs = new Float32Array(length)
+    const end = t0 + 7 * period
+    const edges = []
+    for (let k = 0; k < 8; k++) edges.push(t0 + k * period)
+    for (let t = end + pause * period; t * sampleRate < length; t += period) edges.push(t)
+    for (const t of edges) xs.fill(10, Math.round(t * sampleRate), Math.round((t + 0.001) * sampleRate))
+    return xs
+  }
+
+  // Play the clock on IN1 and `cv` on the audio jack, every other jack at
+  // 0 V. Returns the output and the LED after each block.
+  function play(engine, clockJack, audioJack, clock, cv) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const input of engine.inputs) input.buf.fill(0)
+      engine.inputs[clockJack].buf.set(clock.subarray(i, i + n))
+      engine.inputs[audioJack].buf.set(cv.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // The delays: a click at each probe time, and the time to its echo. The
+  // output is wet only, with no feedback, so it is 0 V but for the echoes.
+  // knobSec: the time that the knob sets; clockSec: the time that the
+  // clock sets. tol: how close an echo must be.
+  const delays = [
+    {
+      slug: 'mod2-delay',
+      // Time knob 0.05: 10 ms * 500 ** 0.05 = 13.6 ms, or 1/4 of the period.
+      setup: (e) => {
+        e.setControl(0, 0.05)
+        e.setControl(1, 0)
+        e.setControl(2, 1)
+      },
+      knobSec: 0.01 * 500 ** 0.05,
+      clockSec: P / 4,
+      tol: 0.002,
+    },
+    {
+      slug: 'mod2-glitch-delay',
+      // No chaos and no feedback: a plain delay. Time knob 0.05: 20 ms *
+      // 200 ** 0.05 = 26 ms, or 1/4 of the period. The core takes a new
+      // time at the end of a chunk, and a chunk lasts the new time, so the
+      // probe one edge back cannot see a wrong time set at that edge; the
+      // other three modules check that part of the rule.
+      setup: (e) => {
+        e.setControl(0, 0.05)
+        e.setControl(1, 0)
+        e.setControl(2, 1)
+        e.setSetting(1, 0)
+      },
+      knobSec: 0.02 * 200 ** 0.05,
+      clockSec: P / 4,
+      tol: 0.002,
+    },
+    {
+      slug: 'mod2-tape-echo',
+      // Time knob 0: 30 ms; the clock sets the time to its period. A change
+      // glides with the tape servo (220 ms), so the probes after a change
+      // wait for it, and the probe at five periods only asks that the time
+      // has left the clock's.
+      setup: (e) => {
+        e.setControl(0, 0)
+        e.setControl(1, 0)
+        e.setControl(2, 1)
+        e.setControl(3, 0)
+      },
+      knobSec: 0.03,
+      clockSec: P,
+      tol: 0.002,
+    },
+  ]
+
+  for (const d of delays) {
+    const desc = modules.find((m) => m.slug === d.slug)
+    it.runIf(desc)(
+      `${d.slug}: follows the clock, lets go after four periods, and takes it back at the second edge`,
+      async () => {
+        const sr = SR
+        const { engine } = await load(desc, sr)
+        d.setup(engine)
+        const clockJack = desc.inputs.find((j) => j.kind !== 'audio' && j.index === 0).index
+        const audioJack = desc.inputs.find((j) => j.kind === 'audio').index
+        const tape = d.slug === 'mod2-tape-echo'
+        const pause = tape ? 10 : 6
+        const back = last + pause * P // the first edge after the pause
+        const length = Math.round((back + 8 * P) * sr)
+        // [probe time, the time it must find]
+        const probes = [
+          [last - 0.15, d.clockSec], // the clock leads
+          [last + 3 * P - (tape ? 0.05 : 0), d.clockSec], // not before three periods
+          [last + 5 * P, d.knobSec], // the knob leads by five periods
+          [back + 0.05, d.knobSec], // one edge back: still the knob
+          [back + P + (tape ? 1 : 0.05), d.clockSec], // two edges back: the clock
+        ]
+        const cv = new Float32Array(length)
+        for (const [t] of probes) cv[Math.round(t * sr)] = 2.5
+        const out = play(engine, clockJack, audioJack, clockPulses(length, sr, P, pause), cv)
+        for (const [t, want] of probes) {
+          const at = Math.round(t * sr)
+          let i = at + 1
+          while (i < out.length && Math.abs(out[i]) < 0.5) i++
+          const got = (i - at) / sr
+          if (tape && t === last + 5 * P) {
+            // The tape glides from the clock's 0.25 s toward 30 ms.
+            expect(got, `probe at ${t.toFixed(2)} s`).toBeLessThan(0.18)
+          } else {
+            expect(
+              Math.abs(got - want),
+              `probe at ${t.toFixed(2)} s: ${got.toFixed(4)} s, want ${want.toFixed(4)} s`,
+            ).toBeLessThan(d.tol)
+          }
+        }
+      },
+    )
+  }
+
+  // The glitch delay counts a period as the Rack module does: the samples
+  // from one edge to the next. Its web module counted one sample fewer.
+  // Time knob 0.7 is the ratio 1, so the time is the period, and with no
+  // chaos the echo of a click comes exactly one period later.
+  const glitchDesc = modules.find((m) => m.slug === 'mod2-glitch-delay')
+  it.runIf(glitchDesc)('mod2-glitch-delay: measures the clock period in whole samples, edge to edge', async () => {
+    for (const N of [12000, 24001]) {
+      const { engine } = await load(glitchDesc)
+      engine.setControl(0, 0.7)
+      engine.setControl(1, 0)
+      engine.setControl(2, 1)
+      engine.setSetting(1, 0)
+      const length = 6 * N
+      const clock = new Float32Array(length)
+      for (let at = 1000; at < length; at += N) clock.fill(10, at, at + 48)
+      const cv = new Float32Array(length)
+      const c = 1000 + 3 * N + 500
+      cv[c] = 2.5
+      const out = play(engine, 0, 2, clock, cv)
+      let i = c + 1
+      while (i < out.length && Math.abs(out[i]) < 0.5) i++
+      expect(i - c, `${N} samples`).toBe(N)
+    }
+  })
+
+  // The reverse delay: the LED ramps from 0 to 0.5 across each half chunk,
+  // so the time between its drops is half the chunk. Time knob 0.3: a
+  // chunk of 0.1 s * 20 ** 0.3 = 245 ms, or 1/2 of a 0.3 s period, 150 ms.
+  // A new chunk length starts at the next grain, so each window below
+  // leaves one grain of margin.
+  const revDesc = modules.find((m) => m.slug === 'mod2-reverse-delay')
+  it.runIf(revDesc)(
+    'mod2-reverse-delay: follows the clock, lets go after four periods, and takes it back at the second edge',
+    async () => {
+      const sr = SR
+      const Q = 0.3
+      const lastQ = t0 + 7 * Q
+      const backQ = lastQ + 6 * Q
+      const { engine } = await load(revDesc, sr)
+      engine.setControl(0, 0.3)
+      engine.setControl(1, 0)
+      engine.setControl(2, 1)
+      const length = Math.round((backQ + 8 * Q) * sr)
+      const cv = Float32Array.from({ length }, (_, i) => Math.sin(i * 0.05))
+      const out = play(engine, 0, 2, clockPulses(length, sr, Q, 6), cv)
+      const drops = []
+      for (let b = 1; b < out.lights.length; b++)
+        if (out.lights[b] < out.lights[b - 1] - 0.2) drops.push((b * BLOCK) / sr)
+      const knobHop = (0.1 * 20 ** 0.3) / 2
+      const clockHop = (0.5 * Q) / 2
+      // Each hop that starts and ends inside [from, to] must have length `hop`.
+      const check = (from, to, hop, what) => {
+        let n = 0
+        for (let k = 0; k + 1 < drops.length; k++) {
+          if (drops[k] < from || drops[k + 1] > to) continue
+          n++
+          expect(Math.abs(drops[k + 1] - drops[k] - hop), `${what}: hop at ${drops[k].toFixed(3)} s`).toBeLessThan(
+            0.004,
+          )
+        }
+        expect(n, what).toBeGreaterThan(0)
+      }
+      check(t0 + Q + knobHop, lastQ, clockHop, 'the clock leads')
+      check(lastQ, lastQ + 3 * Q, clockHop, 'not before three periods')
+      check(lastQ + 5 * Q, backQ, knobHop, 'the knob leads by five periods')
+      check(backQ, backQ + Q, knobHop, 'one edge back: still the knob')
+      check(backQ + Q + knobHop, length / sr, clockHop, 'two edges back: the clock')
+    },
+  )
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

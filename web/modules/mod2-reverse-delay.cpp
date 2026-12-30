@@ -60,14 +60,15 @@
 	these:
 
 	- A web module has no "connected" state for a jack. The Rack module
-	  follows IN1 while a cable is in the jack. The web module uses the
-	  firmware's rule: two rising edges less than 2 s apart give a period,
-	  and the chunk follows the clock while the last edge is younger than
-	  4 periods and younger than 2 s. Then the time knob sets the chunk
-	  again. The bench clock at 120 BPM (2 Hz, a 0.5 s period) stays inside
-	  this window. A clock slower than one edge in 2 s does nothing. After
-	  a clock stops and starts again, the first edge brings back the old
-	  period until the second edge measures the new one, as in the firmware.
+	  also lets the clock go when its cable is pulled out. The web module
+	  uses only the firmware's rule: two rising edges less than 2 s apart
+	  give a period, and the chunk follows the clock while the last edge is
+	  younger than 4 periods and younger than 2 s. Then the time knob sets
+	  the chunk again. The bench clock at 120 BPM (2 Hz, a 0.5 s period)
+	  stays inside this window. A clock slower than one edge in 2 s does
+	  nothing. After a clock stops and starts again, it takes over at its
+	  second edge, as in the Rack module; the firmware takes the pause as a
+	  period at the first edge.
 	- The mode is also a setting. In the Rack module the mode is button
 	  state only, and the panel does not show it. Here the button and the
 	  setting change the same core.mode, so the page shows the active mode
@@ -128,21 +129,16 @@ wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger modeButton;
 int swellStep = SWELL_DEFAULT_STEP;
 
-// The firmware's clock rule (see the header comment). Two edges count as a
-// period when they are less than CLOCK_MAX_SECONDS apart; the clock stays
-// in charge while its last edge is younger than CLOCK_PERIODS periods and
-// younger than CLOCK_MAX_SECONDS.
-// The clock counts whole samples, as the firmware does: a float sum of dt
-// drifts (2 ms on a 1.99 s period at 48 kHz).
+// The firmware's clock rule (see the header comment and sc::ClockFollower).
+// Two edges count as a period when they are less than CLOCK_MAX_SECONDS
+// apart; the clock stays in charge while its last edge is younger than 4
+// periods and younger than CLOCK_MAX_SECONDS. The clock counts whole
+// samples, as the firmware does: a float sum of dt drifts (2 ms on a 1.99 s
+// period at 48 kHz).
 constexpr float CLOCK_MAX_SECONDS = sc::kReverseMaxChunkSec;
-constexpr uint32_t CLOCK_PERIODS = 4;
 // CLOCK_MAX_SECONDS in samples at the page's rate (set by wm_init()).
 uint32_t clockLimit = (uint32_t)(CLOCK_MAX_SECONDS * 48000.f);
-// Samples since the last IN1 edge. It stops at clockLimit, and it starts
-// there, so the first edge gives no period.
-uint32_t clockAge = clockLimit;
-// Samples between the last two IN1 edges (0 = not known).
-uint32_t clockPeriod = 0;
+sc::ClockFollower clock;
 
 // Defaults match the Rack module's config*() defaults. wm_set_control()
 // puts a control back to its default when it gets a NaN.
@@ -176,8 +172,7 @@ void wm_reset() {
 
 	clockTrigger.reset();
 	modeButton.reset();
-	clockAge = clockLimit;
-	clockPeriod = 0;
+	clock.reset();
 	lights[SWEEP_LIGHT] = 0.f;
 }
 
@@ -236,15 +231,9 @@ void wm_process(int n) {
 		// IN1: clock. Same thresholds as the Rack module's SchmittTrigger.
 		// See the header comment for the rule that replaces the Rack
 		// module's isConnected().
-		if (clockAge < clockLimit) clockAge++;
-		if (clockTrigger.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f)) {
-			if (clockAge < clockLimit) clockPeriod = clockAge;
-			clockAge = 0;
-		}
-		const bool clocked = clockPeriod > 0 && clockAge < clockPeriod * CLOCK_PERIODS &&
-		                     clockAge < clockLimit;
-		if (clocked)
-			core.chunkSec = wm::clamp((float) clockPeriod * dt * clockRatio, sc::kReverseMinChunkSec,
+		const bool edge = clockTrigger.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f);
+		if (clock.process(edge, clockLimit))
+			core.chunkSec = wm::clamp((float) clock.period * dt * clockRatio, sc::kReverseMinChunkSec,
 			                          sc::kReverseMaxChunkSec);
 		else
 			core.chunkSec = knobChunk;

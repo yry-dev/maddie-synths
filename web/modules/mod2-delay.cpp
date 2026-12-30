@@ -62,7 +62,8 @@
 	  last rising edge is less than four clock periods old (and less than
 	  5 s old), then goes back to the knob. With the bench clock at 2 Hz,
 	  that is 2 s after the last edge. The first edge only starts the
-	  measurement, so the time follows the clock from the second edge.
+	  measurement, so the time follows the clock from the second edge, and
+	  a clock that comes back takes over again at its second edge.
 	- The colour is also a setting. In the Rack module the colour is button
 	  state only, and the panel does not show it. Here the button and the
 	  setting change the same core.mode.
@@ -97,9 +98,8 @@ enum OutputId { AUDIO_OUTPUT, OUTPUTS_LEN };
 enum LightId { TIME_LIGHT, LIGHTS_LEN };
 enum SettingId { MODE_SETTING, SETTINGS_LEN };
 
-// The Rack module's MAX_DELAY_SEC and CLOCK_PERIODS.
+// The Rack module's MAX_DELAY_SEC.
 constexpr float MAX_DELAY_SEC = 5.f;
-constexpr float CLOCK_PERIODS = 4.f;
 
 // The delay memory must be static: the wasm stack is 64 KB and it has no
 // heap. Sized as the Rack module's updateArena() sizes it, for the highest
@@ -113,12 +113,10 @@ sc::DelayFxCore core;
 sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger modeButton;
-// Samples since the last IN1 edge, counted as the Rack module counts them.
-// It starts at, and stops at, MAX_DELAY_SEC, so the first edge is not a
-// period.
-uint32_t clockSamples = UINT32_MAX;
+// The IN1 clock, measured as the Rack module measures it (see
+// sc::ClockFollower). clockLimit is MAX_DELAY_SEC at the page's rate.
+sc::ClockFollower clock;
 uint32_t clockLimit = (uint32_t)(MAX_DELAY_SEC * 48000.f);
-float clockPeriod = 0.f;  // measured IN1 period (0 = none yet)
 float blinkTimer = 0.f;
 
 // Defaults match the Rack module's config*() defaults. wm_set_control()
@@ -153,8 +151,7 @@ void wm_reset() {
 
 	clockTrigger.reset();
 	modeButton.reset();
-	clockSamples = UINT32_MAX;
-	clockPeriod = 0.f;
+	clock.reset();
 	blinkTimer = 0.f;
 	lights[TIME_LIGHT] = 0.f;
 }
@@ -205,19 +202,10 @@ void wm_process(int n) {
 
 	for (int s = 0; s < n; s++) {
 		// IN1 = clock sync, with the firmware's rule (see the header
-		// comment). Same thresholds as the Rack module's SchmittTrigger. An
-		// edge more than MAX_DELAY_SEC after the last one keeps the old
-		// period, as in the firmware.
-		if (clockSamples < clockLimit) clockSamples++;
-		if (clockTrigger.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f)) {
-			if (clockSamples < clockLimit) clockPeriod = clockSamples * dt;
-			clockSamples = 0;
-		}
-		const bool clocked = clockPeriod > 0.f && clockSamples < clockLimit &&
-		                     clockSamples * dt < CLOCK_PERIODS * clockPeriod;
-
-		if (clocked)
-			core.timeSec = wm::clamp(clockPeriod * sc::delayFxClockRatio(timeKnob), 0.010f, MAX_DELAY_SEC);
+		// comment). Same thresholds as the Rack module's SchmittTrigger.
+		const bool edge = clockTrigger.process(inputs[CLOCK_INPUT][s], 0.1f, 1.f);
+		if (clock.process(edge, clockLimit))
+			core.timeSec = wm::clamp(clock.period * dt * sc::delayFxClockRatio(timeKnob), 0.010f, MAX_DELAY_SEC);
 		else
 			core.timeSec = sc::delayFxTimeSec(timeKnob, MAX_DELAY_SEC);
 

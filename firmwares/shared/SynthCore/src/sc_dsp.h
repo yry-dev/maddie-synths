@@ -152,6 +152,40 @@ struct InputDcBlocker {
 };
 
 // --------------------------------------------------
+// The clock rule of the MOD2 clocked delays (delay, glitch delay, tape echo,
+// reverse delay), for the Rack modules and the web glue. A period is the
+// number of samples from one rising edge to the next, if it is under
+// `limit`. The clock sets the time from its second edge on. When its last
+// edge is kLostPeriods periods old, or `limit` samples old, it lets go and
+// forgets the period: a clock that comes back takes over again at its
+// second edge. Time counts in whole samples: a float sum of dt drifts.
+// --------------------------------------------------
+struct ClockFollower {
+  static constexpr uint32_t kLostPeriods = 4;
+  uint32_t since = UINT32_MAX;  // samples since the last edge (UINT32_MAX: none)
+  uint32_t period = 0;          // samples between the last two edges (0: none)
+
+  void reset() {
+    since = UINT32_MAX;
+    period = 0;
+  }
+
+  // Advance one sample; `edge` is a rising edge on this sample. Returns true
+  // while the clock sets the time.
+  bool process(bool edge, uint32_t limit) {
+    if (since != UINT32_MAX) since++;
+    if (edge) {
+      if (since < limit) period = since;  // the first edge only starts the count
+      since = 0;
+    } else if (since != UINT32_MAX &&
+               (since >= limit || (period > 0 && since >= kLostPeriods * period))) {
+      reset();
+    }
+    return period > 0;
+  }
+};
+
+// --------------------------------------------------
 // Fixed 2-pole low-pass used to smooth the PWM output before the DAC.
 // Matches mod2::OutputLpBiquad (same hard-coded coefficients).
 // --------------------------------------------------

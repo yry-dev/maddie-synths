@@ -59,14 +59,10 @@
 	press is a tap). The web module adds these:
 
 	- A web module has no "connected" state for a jack. The Rack module
-	  follows the clock while a cable is in IN1. In the web module the clock
-	  is present while the last tick is less than four clock periods old and
-	  less than 3 s old, the firmware's test. Without it, the time would stay
-	  at the clock period after the reader turns the clock source off.
-	- When the clock is lost, the web module forgets the period. The firmware
-	  keeps it, so its first tick after a pause shorter than 3 s measures the
-	  pause as a period. The Rack module never loses the clock while the
-	  cable is in.
+	  also lets the clock go when the cable is pulled out. The web module
+	  uses only the firmware's rule, as the Rack module does while a cable
+	  is in: the clock is present while the last tick is less than four
+	  clock periods old and less than 3 s old.
 	- The first clock tick only starts the timer, as in the firmware and the
 	  Rack module.
 	- The web module shows the labeled panel only.
@@ -101,8 +97,6 @@ enum LightId { TAPE_LIGHT, LIGHTS_LEN };
 // Same limits as the Rack module and the firmware.
 constexpr float MAX_DELAY_SEC = 2.f;
 constexpr float TAPE_SEC = 3.f;  // max delay + tape-stop headroom
-// The clock is gone when the last tick is this many periods old (firmware).
-constexpr float CLOCK_LOST_PERIODS = 4.f;
 
 // The tape memory must be static: the wasm stack is 64 KB and it has no
 // heap. Sized as the Rack module's updateArena() sizes it, for the highest
@@ -117,13 +111,12 @@ sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 wm::SchmittTrigger clockTrigger;
 wm::BooleanTrigger tapButton;
 
-// Samples since the last IN1 edge and since the last button tap, counted
-// in whole samples as the firmware and the Rack module count them. A float
+// The IN1 clock and the button taps, counted in whole samples as the
+// firmware and the Rack module count them (see sc::ClockFollower). A float
 // timer that adds dt on each sample was 96 samples (2 ms) off for a 2 s
-// clock at 48 kHz. UINT32_MAX means "no edge yet".
-uint32_t clockSamples = UINT32_MAX;
+// clock at 48 kHz. For the tap, UINT32_MAX means "no tap yet".
+sc::ClockFollower clock;
 uint32_t clockLimit = (uint32_t)(TAPE_SEC * 48000.f);  // 3 s: longest period
-float clockPeriod = 0.f;   // measured IN1 period (0 = no clock)
 uint32_t tapSamples = UINT32_MAX;
 float tapTimeSec = 0.f;    // 0 = no tap override active
 float lastTimeKnob = -1.f; // moving the knob reclaims it from the tap
@@ -157,11 +150,10 @@ void wm_reset() {
 	inputDc.reset();
 	core.init(arena, arenaLen);
 	tapTimeSec = 0.f;
-	clockPeriod = 0.f;
 
 	clockTrigger.reset();
 	tapButton.reset();
-	clockSamples = UINT32_MAX;
+	clock.reset();
 	tapSamples = UINT32_MAX;
 	lastTimeKnob = -1.f;
 	lights[TAPE_LIGHT] = 0.f;
@@ -221,25 +213,11 @@ void wm_process(int n) {
 
 	for (int s = 0; s < n; s++) {
 		// IN1: measure the clock period. See the header comment for the
-		// rules that replace the Rack module's isConnected(). Same
+		// rule that replaces the Rack module's isConnected(). Same
 		// thresholds as the Rack module's SchmittTrigger.
 		const bool tick = clockTrigger.process(inputs[TAP_INPUT][s], 0.1f, 1.f);
-		if (clockSamples < UINT32_MAX) {
-			clockSamples++;
-			if (tick) {
-				if (clockSamples < clockLimit) clockPeriod = (float) clockSamples * dt;
-				clockSamples = 0;
-			} else if (clockSamples >= clockLimit ||
-			           (clockPeriod > 0.f && (float) clockSamples * dt >= clockPeriod * CLOCK_LOST_PERIODS)) {
-				clockSamples = UINT32_MAX;
-				clockPeriod = 0.f;
-			}
-		} else if (tick) {
-			clockSamples = 0;
-		}
-
-		if (clockPeriod > 0.f)
-			core.timeSec = wm::clamp(clockPeriod, 0.030f, MAX_DELAY_SEC);
+		if (clock.process(tick, clockLimit))
+			core.timeSec = wm::clamp(clock.period * dt, 0.030f, MAX_DELAY_SEC);
 		else if (tapTimeSec > 0.f)
 			core.timeSec = tapTimeSec;
 		else

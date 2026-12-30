@@ -33,10 +33,12 @@
 	(1 to 3 flashes) on it.
 	IN1 and IN2 are digital pins on the hardware. Here IN1 is a Schmitt
 	trigger (high above 1 V, low below 0.1 V) and IN2 is high above 1 V.
-	The chunk follows the IN1 clock while a cable is in the jack: two edges
-	up to 8 s apart give a period, and the last period stays after the clock
-	stops. The firmware takes only periods shorter than 2 s, and it goes back
-	to POT1 when the last edge is older than 4 periods or older than 2 s.
+	The chunk follows the IN1 clock by the firmware's rule: two edges less
+	than 2 s apart give a period, and POT1 takes over again when the last
+	edge is 4 periods old or 2 s old. Here the clock also lets go at once
+	when the cable is pulled out, and a clock that comes back takes over at
+	its second edge; the firmware takes the pause as a period at the first
+	edge.
 	The firmware DC-blocks its audio input to remove the ADC's bias; a Rack
 	input is already bipolar, so here the input goes to the core as it is.
 	The reverse buffer holds 4 s at Rack's engine rate (the firmware's holds
@@ -78,10 +80,10 @@ struct ReverseDelay : Mod2Module {
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger modeButton;
-	// The clock counts whole samples, as the firmware does: a float sum of
-	// sampleTime drifts (2 ms on a 1.99 s period at 48 kHz).
-	uint32_t clockTimer = 0;   // samples since the last IN1 edge
-	uint32_t clockPeriod = 0;  // measured IN1 period in samples (0 = none yet)
+	// The firmware's clock rule. It counts whole samples, as the firmware
+	// does: a float sum of sampleTime drifts (2 ms on a 1.99 s period at
+	// 48 kHz). See sc::ClockFollower.
+	sc::ClockFollower clock;
 	float swell = 0.35f;      // blend between chunks (firmware: BUTTON + POT2)
 
 	ReverseDelay() {
@@ -115,12 +117,12 @@ struct ReverseDelay : Mod2Module {
 		updateArena(e.sampleRate);
 		// A period counted in samples at the old rate would set a wrong chunk
 		// until the next edge.
-		clockTimer = 0;
-		clockPeriod = 0;
+		clock.reset();
 	}
 
 	void onReset() override {
 		core.reset();
+		clock.reset();
 		core.mode = sc::REVDLY_REVERSE;
 		swell = 0.35f;
 	}
@@ -149,27 +151,21 @@ struct ReverseDelay : Mod2Module {
 		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f))
 			core.mode = (core.mode + 1) % sc::REVDLY_MODE_COUNT;
 
-		// IN1 patched = clock sync: the time knob picks a musical ratio of the
-		// measured period, exactly as on hardware.
+		// IN1 = clock sync: the time knob picks a musical ratio of the
+		// measured period, as on hardware. Two edges less than 2 s apart
+		// give a period (firmware).
+		bool clocked = false;
 		if (inputs[CLOCK_INPUT].isConnected()) {
-			// Two edges up to 8 s apart give a period. The count stops just
-			// past that, so it cannot wrap.
-			const uint32_t limit = (uint32_t)(sc::kReverseMaxChunkSec * 4.f * args.sampleRate);
-			if (clockTimer <= limit) clockTimer++;
-			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockTimer < limit)
-					clockPeriod = clockTimer;
-				clockTimer = 0;
-			}
+			const bool edge = clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
+			clocked = clock.process(edge, (uint32_t)(sc::kReverseMaxChunkSec * args.sampleRate));
 		}
 		else {
-			clockTimer = 0;
-			clockPeriod = 0;
+			clock.reset();
 		}
 
 		const float timeKnob = params[TIME_PARAM].getValue();
-		if (clockPeriod > 0)
-			core.chunkSec = clamp((float)clockPeriod * args.sampleTime * sc::reverseClockRatio(timeKnob),
+		if (clocked)
+			core.chunkSec = clamp((float)clock.period * args.sampleTime * sc::reverseClockRatio(timeKnob),
 			                      sc::kReverseMinChunkSec, sc::kReverseMaxChunkSec);
 		else
 			core.chunkSec = sc::reverseChunkSec(timeKnob);

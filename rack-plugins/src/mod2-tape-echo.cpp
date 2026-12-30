@@ -33,9 +33,12 @@
 	firmware makes the knob pick up its old value first.
 	IN1 uses a Schmitt trigger (high at 1 V, low at 0.1 V) and IN2 a voltage
 	threshold (high above 1 V); the firmware reads both as digital pins. The
-	clock sets the time while a cable is in IN1, even after the clock stops;
-	the firmware lets the clock go after four periods with no edge. On both,
-	the first edge only starts the measurement.
+	clock follows the firmware's rule: it sets the time until its last edge
+	is four periods old (or 3 s old), then the knob or the last tap takes
+	over again. On both, the first edge only starts the measurement. Here
+	the clock also lets go at once when the cable is pulled out, and a clock
+	that comes back takes over at its second edge; the firmware takes the
+	pause as a period at the first edge.
 	The tape arena is sized for Rack's engine rate (3 s); the firmware has
 	3 s at 36,621 Hz. The core sets its times in seconds and gives its
 	feedback low-pass the hardware's cutoff, so the sound is the same at any
@@ -83,15 +86,12 @@ struct TapeEcho : Mod2Module {
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger tapButton;
-	// Samples since the last IN1 edge and since the last button tap, counted
-	// in whole samples as the firmware counts them. A float timer that adds
-	// the sample time on each sample was 96 samples (2 ms) off for a 2 s
-	// clock at 48 kHz. UINT32_MAX means "no edge yet", so the first edge
-	// after a cable goes in only starts the measurement (the firmware does
-	// the same).
-	uint32_t clockSamples = UINT32_MAX;
+	// The IN1 clock and the button taps, counted in whole samples as the
+	// firmware counts them. A float timer that adds the sample time on each
+	// sample was 96 samples (2 ms) off for a 2 s clock at 48 kHz. For the
+	// tap, UINT32_MAX means "no tap yet".
+	sc::ClockFollower clock;
 	uint32_t tapSamples = UINT32_MAX;
-	float clockPeriod = 0.f;   // measured IN1 period (0 = none yet)
 	float tapTimeSec = 0.f;    // 0 = no tap override active
 	float lastTimeKnob = -1.f; // moving the knob reclaims it from the tap
 
@@ -124,14 +124,14 @@ struct TapeEcho : Mod2Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override {
 		updateArena(e.sampleRate);
+		clock.reset();  // a period in samples at the old rate is wrong now
 	}
 
 	void onReset() override {
 		core.reset();
 		inputDc.reset();
 		tapTimeSec = 0.f;
-		clockPeriod = 0.f;
-		clockSamples = UINT32_MAX;
+		clock.reset();
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -145,20 +145,15 @@ struct TapeEcho : Mod2Module {
 			tapSamples = 0;
 		}
 
-		// IN1 tap/clock: each measured period sets the time directly.
+		// IN1 tap/clock: each measured period sets the time directly. Two
+		// edges more than TAPE_SEC apart are not a clock (firmware).
+		bool clocked = false;
 		if (inputs[TAP_INPUT].isConnected()) {
-			const uint32_t clockLimit = (uint32_t)(TAPE_SEC * args.sampleRate);
-			if (clockSamples < clockLimit)
-				clockSamples++;
-			if (clockTrigger.process(inputs[TAP_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockSamples < clockLimit)
-					clockPeriod = clockSamples * args.sampleTime;
-				clockSamples = 0;
-			}
+			const bool edge = clockTrigger.process(inputs[TAP_INPUT].getVoltage(), 0.1f, 1.f);
+			clocked = clock.process(edge, (uint32_t)(TAPE_SEC * args.sampleRate));
 		}
 		else {
-			clockSamples = UINT32_MAX;
-			clockPeriod = 0.f;
+			clock.reset();
 		}
 
 		// Moving the time knob reclaims it from any tap override.
@@ -170,8 +165,8 @@ struct TapeEcho : Mod2Module {
 			lastTimeKnob = timeKnob;
 		}
 
-		if (clockPeriod > 0.f)
-			core.timeSec = clamp(clockPeriod, 0.030f, MAX_DELAY_SEC);
+		if (clocked)
+			core.timeSec = clamp(clock.period * args.sampleTime, 0.030f, MAX_DELAY_SEC);
 		else if (tapTimeSec > 0.f)
 			core.timeSec = tapTimeSec;
 		else

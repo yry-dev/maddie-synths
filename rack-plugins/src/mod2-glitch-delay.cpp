@@ -38,10 +38,12 @@
 	LED only flashes on each glitch; the firmware also blinks the new
 	palette's number on it. IN1 uses a Schmitt trigger (high at 1 V, low at
 	0.1 V) and IN2 a voltage threshold (high above 1 V); the firmware reads
-	both as digital pins. The clock rule differs: here the measured period
-	sets the chunk length while a cable is in IN1, even after the clock
-	stops; the firmware goes back to POT1 when the last edge is older than
-	four periods. The firmware DC-blocks its audio input to remove the ADC's
+	both as digital pins. The clock follows the firmware's rule: it sets
+	the chunk length until its last edge is four periods old (or 4 s old),
+	then POT1 takes over again. Here it also lets go at once when the cable
+	is pulled out, and a clock that comes back takes over at its second
+	edge; the firmware takes the pause as a period at the first edge. The
+	firmware DC-blocks its audio input to remove the ADC's
 	bias; a Rack input is already bipolar, so here the input goes to the
 	core as it is.
 
@@ -84,8 +86,9 @@ struct GlitchDelay : Mod2Module {
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger paletteButton;
-	float clockTimer = MAX_DELAY_SEC;  // seconds since the last IN1 edge
-	float clockPeriod = 0.f;  // measured IN1 period (0 = none yet)
+	// The firmware's clock rule, counted in whole samples (see
+	// sc::ClockFollower).
+	sc::ClockFollower clock;
 
 	GlitchDelay() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -116,10 +119,12 @@ struct GlitchDelay : Mod2Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override {
 		updateArena(e.sampleRate);
+		clock.reset();  // a period in samples at the old rate is wrong now
 	}
 
 	void onReset() override {
 		core.reset();
+		clock.reset();
 		core.palette = sc::GLITCH_ALL;
 		core.deterministic = true;
 	}
@@ -150,27 +155,21 @@ struct GlitchDelay : Mod2Module {
 		if (paletteButton.process(params[PALETTE_PARAM].getValue() > 0.5f))
 			core.palette = (core.palette + 1) % sc::GLITCH_PALETTE_COUNT;
 
-		// IN1 patched = clock sync: the time knob picks a musical ratio of the
-		// measured period for the chunk length, exactly as on hardware.
+		// IN1 = clock sync: the time knob picks a musical ratio of the
+		// measured period for the chunk length, as on hardware. The first
+		// edge after a cable goes in only starts the measurement.
+		bool clocked = false;
 		if (inputs[CLOCK_INPUT].isConnected()) {
-			clockTimer += args.sampleTime;
-			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockTimer < MAX_DELAY_SEC)
-					clockPeriod = clockTimer;
-				clockTimer = 0.f;
-			}
+			const bool edge = clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
+			clocked = clock.process(edge, (uint32_t)(MAX_DELAY_SEC * args.sampleRate));
 		}
 		else {
-			// Start the timer at the limit, as the firmware does: the first
-			// edge after a cable goes in only starts the measurement. From 0,
-			// it took the time since the cable went in as the period.
-			clockTimer = MAX_DELAY_SEC;
-			clockPeriod = 0.f;
+			clock.reset();
 		}
 
 		const float timeKnob = params[TIME_PARAM].getValue();
-		if (clockPeriod > 0.f)
-			core.timeSec = clamp(clockPeriod * sc::glitchDelayClockRatio(timeKnob),
+		if (clocked)
+			core.timeSec = clamp(clock.period * args.sampleTime * sc::glitchDelayClockRatio(timeKnob),
 			                     0.020f, MAX_DELAY_SEC);
 		else
 			core.timeSec = sc::glitchDelayTimeSec(timeKnob, MAX_DELAY_SEC);

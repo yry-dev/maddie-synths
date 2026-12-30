@@ -34,7 +34,9 @@
 	  IN2: above 1 V). The firmware reads them as digital pins.
 	- The clock follows the firmware's rule (the time follows IN1 for four
 	  clock periods after an edge, then goes back to the knob), and also
-	  stops at once when the cable is pulled out.
+	  stops at once when the cable is pulled out. A clock that comes back
+	  takes over at its second edge; the firmware takes the pause as a
+	  period at the first edge.
 	- The delay buffer is sized for Rack's engine rate, so 5 s is available
 	  at any sample rate. The firmware's buffer holds 5 s at 36,621 Hz.
 
@@ -69,9 +71,6 @@ struct Delay : Mod2Module {
 	};
 
 	static constexpr float MAX_DELAY_SEC = 5.f;
-	// The firmware's clock rule: the time follows IN1 while the last edge is
-	// less than this many periods old, and less than MAX_DELAY_SEC old.
-	static constexpr float CLOCK_PERIODS = 4.f;
 
 	// Delay state lives in the shared core (same DSP as the firmware).
 	sc::DelayFxCore core;
@@ -80,12 +79,10 @@ struct Delay : Mod2Module {
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger modeButton;
-	// Samples since the last IN1 edge, counted in whole samples as the
-	// firmware does (a float timer drifts by a few samples in 0.5 s). It
-	// starts at, and stops at, MAX_DELAY_SEC, so the first edge after a
-	// cable goes in is not a period.
-	uint32_t clockSamples = UINT32_MAX;
-	float clockPeriod = 0.f;  // measured IN1 period (0 = none yet)
+	// The firmware's clock rule: the time follows IN1 while its last edge is
+	// less than four periods old, and less than MAX_DELAY_SEC old. Counted in
+	// whole samples, as the firmware counts (see sc::ClockFollower).
+	sc::ClockFollower clock;
 	float blinkTimer = 0.f;
 
 	Delay() {
@@ -116,11 +113,13 @@ struct Delay : Mod2Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override {
 		updateArena(e.sampleRate);
+		clock.reset();  // a period in samples at the old rate is wrong now
 	}
 
 	void onReset() override {
 		core.reset();
 		inputDc.reset();
+		clock.reset();
 		core.mode = sc::DELAYFX_CLEAN;
 	}
 
@@ -145,28 +144,20 @@ struct Delay : Mod2Module {
 			core.mode = (core.mode + 1) % sc::DELAYFX_MODE_COUNT;
 
 		// IN1 = clock sync: the time knob picks a musical ratio of the
-		// measured period, as on hardware. An edge more than MAX_DELAY_SEC
-		// after the last one keeps the old period (firmware behavior).
-		const uint32_t clockLimit = (uint32_t)(MAX_DELAY_SEC * args.sampleRate);
+		// measured period, as on hardware. Two edges more than MAX_DELAY_SEC
+		// apart are not a clock (firmware behavior).
+		bool clocked = false;
 		if (inputs[CLOCK_INPUT].isConnected()) {
-			if (clockSamples < clockLimit)
-				clockSamples++;
-			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockSamples < clockLimit)
-					clockPeriod = clockSamples * args.sampleTime;
-				clockSamples = 0;
-			}
+			const bool edge = clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
+			clocked = clock.process(edge, (uint32_t)(MAX_DELAY_SEC * args.sampleRate));
 		}
 		else {
-			clockSamples = clockLimit;
-			clockPeriod = 0.f;
+			clock.reset();
 		}
-		const bool clocked = clockPeriod > 0.f && clockSamples < clockLimit &&
-		                     clockSamples * args.sampleTime < CLOCK_PERIODS * clockPeriod;
 
 		const float timeKnob = params[TIME_PARAM].getValue();
 		if (clocked)
-			core.timeSec = clamp(clockPeriod * sc::delayFxClockRatio(timeKnob),
+			core.timeSec = clamp(clock.period * args.sampleTime * sc::delayFxClockRatio(timeKnob),
 			                     0.010f, MAX_DELAY_SEC);
 		else
 			core.timeSec = sc::delayFxTimeSec(timeKnob, MAX_DELAY_SEC);
