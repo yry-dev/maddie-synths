@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <TapeEchoCore.h>  // Shared tape DSP (also used by mod2-tape-echo firmware)
 
 /*
 	Tape Echo — worn-tape delay.
 
-	Port of firmwares/mod2-tape-echo/mod2-tape-echo.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-tape-echo/mod2-tape-echo.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Tape Echo firmware:
@@ -25,14 +22,29 @@
 	shift layers (hold BUTTON + turn POT1/POT2) because POT3's pin is the
 	audio input; here the physically-present-but-dead third knob becomes a
 	proper Mix control and Feedback gets a trimmer beside the button (a spot
-	that is empty on the real panel). The button is a plain tap-tempo button
-	(every press is a tap — no shift layer to dodge). The tape arena is sized
-	for Rack's engine rate, so the full 2 s (+ tape-stop headroom) is
-	available at any sample rate.
+	that is empty on the real panel). The patch keeps both; the firmware
+	saves them in flash.
+	The button is a plain tap-tempo button: every press is a tap, timed when
+	the button goes down, and taps 30 ms to 2 s apart set the time. On the
+	firmware only a press of 0.6 s or more is a tap (shorter presses belong
+	to the shift layer), so its taps must be 0.6 to 2.2 s apart. Here a move
+	of the Time knob by more than 1 % gives the time back to the knob; the
+	firmware makes the knob pick up its old value first.
+	IN1 uses a Schmitt trigger (high at 1 V, low at 0.1 V) and IN2 a voltage
+	threshold (high above 1 V); the firmware reads both as digital pins. The
+	clock sets the time while a cable is in IN1, even after the clock stops;
+	the firmware lets the clock go after four periods with no edge. On both,
+	the first edge only starts the measurement.
+	The tape arena is sized for Rack's engine rate (3 s); the firmware has
+	3 s at 36,621 Hz. The core sets its times in seconds and gives its
+	feedback low-pass the hardware's cutoff, so the sound is the same at any
+	rate. The firmware DC-blocks its audio input to remove the ADC's bias; a
+	Rack input is already bipolar, so here the input goes to the core as it
+	is.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-tape-echo/mod2-tape-echo.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-tape-echo/mod2-tape-echo.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -70,7 +82,10 @@ struct TapeEcho : Mod2Module {
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger tapButton;
-	float clockTimer = 0.f;    // seconds since the last IN1 edge
+	// Seconds since the last IN1 edge. It starts at TAPE_SEC, so the first
+	// edge after a cable goes in only starts the measurement (the firmware
+	// does the same).
+	float clockTimer = TAPE_SEC;
 	float clockPeriod = 0.f;   // measured IN1 period (0 = none yet)
 	float tapTimer = 1e6f;     // seconds since the last button tap
 	float tapTimeSec = 0.f;    // 0 = no tap override active
@@ -81,7 +96,7 @@ struct TapeEcho : Mod2Module {
 		configParam(TIME_PARAM, 0.f, 1.f, 0.5f, "Delay time (30 ms → 2 s, tape-speed glide)");
 		configParam(AGE_PARAM, 0.f, 1.f, 0.3f, "Tape age (wow/flutter, HF loss, saturation, dropouts)", "%", 0.f, 100.f);
 		configParam(MIX_PARAM, 0.f, 1.f, 0.5f, "Wet/dry mix", "%", 0.f, 100.f);
-		configParam(FEEDBACK_PARAM, 0.f, 1.f, 0.45f, "Feedback (soft-limited past 100%)", "%", 0.f, 110.f);
+		configParam(FEEDBACK_PARAM, 0.f, 1.f, 0.45f, "Feedback (repeats sustain well below 100%)", "%", 0.f, 110.f);
 		configButton(TAP_PARAM, "Tap tempo");
 
 		configInput(TAP_INPUT, "IN1 tap tempo / clock");
@@ -111,6 +126,7 @@ struct TapeEcho : Mod2Module {
 		core.reset();
 		tapTimeSec = 0.f;
 		clockPeriod = 0.f;
+		clockTimer = TAPE_SEC;
 	}
 
 	void process(const ProcessArgs& args) override {
@@ -132,7 +148,7 @@ struct TapeEcho : Mod2Module {
 			}
 		}
 		else {
-			clockTimer = 0.f;
+			clockTimer = TAPE_SEC;
 			clockPeriod = 0.f;
 		}
 

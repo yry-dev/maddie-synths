@@ -574,21 +574,21 @@
         "Delay",
         "Clock modulator"
       ]
-    }
-  ],
-  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
-  "wipModules": [
+    },
     {
       "slug": "mod2-tape-echo",
       "name": "Tape Echo",
-      "description": "Worn-tape delay: time changes glide with tape-speed pitch bends, a single tape-age macro drives wow/flutter, saturation, HF loss and dropouts, and a splice gate performs tape-stop lurches. Port of the mod2-tape-echo firmware.",
+      "description": "Worn-tape delay: time changes glide with tape-speed pitch bends. One tape-age macro adds wow and flutter, saturation, high-frequency loss and, past half way, dropouts. A splice gate stops the tape, and it lurches back on release. The saturation makes the repeats sustain at moderate feedback, sooner on older tape. Port of the mod2-tape-echo firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",
         "Delay",
         "Tape"
       ]
-    },
+    }
+  ],
+  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
+  "wipModules": [
     {
       "slug": "mod2-resonator",
       "name": "Resonator",

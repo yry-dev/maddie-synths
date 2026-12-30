@@ -20779,6 +20779,522 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-stutter'))('mod2-stutter beh
   // parameter, which the glue's own control clamp already stops.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-tape-echo')
+  const [TIME, AGE, MIX, FEEDBACK, TAP] = [0, 1, 2, 3, 4]
+  const [IN1, IN2, CV] = [0, 1, 2]
+
+  // The control laws, as the core's comments state them. The time is
+  // 30 ms * (2 s / 30 ms) ** knob, the feedback 1.1 * knob, and the tape
+  // servo glides the read/write gap to a new time with a 220 ms time
+  // constant: the read rate is 1 + (gap error in seconds) / 0.22 s, held to
+  // 0.3 .. 2.5. The saturator in the loop is tanh(r * d * x) / tanh(r) with
+  // d = 1 + 1.5 * age and r = 1.5 + 2 * age, so its small-signal gain is
+  // r * d / tanh(r).
+  const timeSec = (knob) => 0.03 * (2 / 0.03) ** knob
+  const satGain = (age) => {
+    const r = 1.5 + 2 * age
+    return (r * (1 + 1.5 * age)) / Math.tanh(r)
+  }
+  const TAU = 0.22
+
+  async function tape({ time = 0.5, age = 0, mix = 1, feedback = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(AGE, age)
+    engine.setControl(MIX, mix)
+    engine.setControl(FEEDBACK, feedback)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // `cv` is the audio; `in1` and `in2` are optional. Returns the output and
+  // the LED after each block.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  // One click of `volts` at sample `at`, then silence.
+  function click(sampleRate, seconds, volts = 2.5, at = 0) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    xs[at] = volts
+    return xs
+  }
+
+  const peakIndex = (xs) => xs.reduce((best, v, i) => (Math.abs(v) > Math.abs(xs[best]) ? i : best), 0)
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+  const maxStep = (xs) => xs.reduce((m, v, i) => (i ? Math.max(m, Math.abs(v - xs[i - 1])) : m), 0)
+
+  // Frequency of a tone from its rising zero crossings in xs[from, to).
+  function toneHz(xs, from, to, sampleRate) {
+    let first = -1
+    let last = -1
+    let n = 0
+    for (let i = Math.max(1, from); i < to; i++) {
+      if (xs[i - 1] < 0 && xs[i] >= 0) {
+        const x = i - 1 + xs[i - 1] / (xs[i - 1] - xs[i])
+        if (first < 0) first = x
+        else n++
+        last = x
+      }
+    }
+    return n > 0 ? (n * sampleRate) / (last - first) : 0
+  }
+
+  // Instantaneous frequency of a tone at each rising zero crossing, with its
+  // time in seconds.
+  function crossings(xs, sampleRate) {
+    const ts = []
+    const hz = []
+    let prev = -1
+    for (let i = 1; i < xs.length; i++) {
+      if (xs[i - 1] < 0 && xs[i] >= 0) {
+        const x = i - 1 + xs[i - 1] / (xs[i - 1] - xs[i])
+        if (prev >= 0) {
+          ts.push(x / sampleRate)
+          hz.push(sampleRate / (x - prev))
+        }
+        prev = x
+      }
+    }
+    return { ts, hz }
+  }
+
+  // Amplitude of one frequency in a trace sampled at uneven times.
+  function traceAmp(ts, ys, hz) {
+    let re = 0
+    let im = 0
+    for (let i = 0; i < ys.length; i++) {
+      re += ys[i] * Math.cos(2 * Math.PI * hz * ts[i])
+      im += ys[i] * Math.sin(2 * Math.PI * hz * ts[i])
+    }
+    return (2 * Math.hypot(re, im)) / ys.length
+  }
+
+  // The knob that gives a delay of `sec`.
+  const knobFor = (sec) => Math.log(sec / 0.03) / Math.log(2 / 0.03)
+
+  // Echo 2 over echo 1, by RMS, for a 0.2 s tone burst. The delay is a whole
+  // number of samples, so no interpolation loss adds to the loop's own at
+  // age 0. The windows skip the first and last 50 ms of each echo.
+  function echoRatio(engine, hz, sampleRate, volts) {
+    const d = Math.round(0.4 * sampleRate)
+    engine.setControl(TIME, knobFor(d / sampleRate))
+    const burst = Math.round(0.2 * sampleRate)
+    const cv = Float32Array.from({ length: 3 * d }, (_, i) =>
+      i < burst ? volts * Math.sin((2 * Math.PI * hz * i) / sampleRate) : 0,
+    )
+    const out = play(engine, cv)
+    const w0 = Math.round(0.05 * sampleRate)
+    const w1 = Math.round(0.15 * sampleRate)
+    const e1 = rms(out.subarray(d + w0, d + w1))
+    const e2 = rms(out.subarray(2 * d + w0, 2 * d + w1))
+    expect(e1).toBeGreaterThan(0.001)
+    return e2 / e1
+  }
+
+  it('starts with the audio source on the CV jack and IN1 and IN2 off', () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('off')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN2))).toBe('off')
+  })
+
+  // A click comes back after timeSec(knob). The wow is off at age 0, and the
+  // first echo has no feedback in it.
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats a click after 30 ms * (2 s / 30 ms) ** knob at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.25, 0.5, 0.75, 1]) {
+        const want = timeSec(knob) * sampleRate
+        const engine = await tape({ time: knob, sampleRate })
+        const out = play(engine, click(sampleRate, timeSec(knob) + 0.1))
+        expect(Math.abs(out[peakIndex(out)]), `knob ${knob}`).toBeGreaterThan(0.8)
+        expect(Math.abs(peakIndex(out) - want), `knob ${knob}`).toBeLessThan(2)
+      }
+    })
+  }
+
+  // The full 2 s needs 384,000 samples of tape at 192 kHz. The glue's static
+  // buffer holds 3 s at that rate, and the wasm has 2 MB of memory for it.
+  for (const sampleRate of [96000, 192000]) {
+    it(`holds the full 2 s delay at ${sampleRate} Hz`, async () => {
+      const engine = await tape({ time: 1, sampleRate })
+      const out = play(engine, click(sampleRate, 2.05))
+      expect(Math.abs(out[peakIndex(out)])).toBeGreaterThan(1)
+      expect(Math.abs(peakIndex(out) - 2 * sampleRate)).toBeLessThan(2)
+    })
+  }
+
+  // A time change glides: the read rate jumps to 1 + error / 0.22 s and the
+  // error decays with the 220 ms time constant, so a steady 1 kHz tone bends
+  // down and returns. The bend is the same at every rate.
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`glides to a new time with a 220 ms tape-speed bend at ${sampleRate} Hz`, async () => {
+      const engine = await tape({ time: 0.5, sampleRate })
+      const settle = play(engine, sineWave(1000, 0.5, sampleRate))
+      expect(span(settle.subarray(settle.length / 2))).toBeGreaterThan(4)
+      engine.setControl(TIME, 0.6)
+      const out = play(engine, sineWave(1000, 1.2, sampleRate))
+      const e0 = timeSec(0.5) - timeSec(0.6)
+      for (const t of [0.05, 0.3, 0.6]) {
+        const want = 1000 * (1 + (e0 / TAU) * Math.exp(-t / TAU))
+        const got = toneHz(out, Math.round((t - 0.005) * sampleRate), Math.round((t + 0.005) * sampleRate), sampleRate)
+        expect(Math.abs(cents(got, want)), `t ${t}: ${got.toFixed(1)} Hz, want ${want.toFixed(1)}`).toBeLessThan(25)
+      }
+    })
+  }
+
+  it('holds a long jump to 0.3x tape speed, -2084 cents', async () => {
+    const engine = await tape({ time: 0 })
+    play(engine, sineWave(1000, 0.5))
+    engine.setControl(TIME, 1)
+    const out = play(engine, sineWave(1000, 0.2))
+    const got = toneHz(out, Math.round(0.02 * SR), Math.round(0.1 * SR), SR)
+    expect(Math.abs(cents(got, 300))).toBeLessThan(10)
+  })
+
+  // Wow is a 0.9 Hz sine of 3 ms on the read head and flutter an 8 Hz sine
+  // of 0.6 * 0.4 ms (plus filtered noise), both times age squared. A pitch
+  // bend is the slope of the delay: 2 pi f * depth. At age 1 that is
+  // 29.3 cents of wow and 20.9 cents of flutter; at age 0.5 a quarter.
+  for (const sampleRate of [SR, 44100]) {
+    it(`bends the pitch with wow and flutter that grow with age squared at ${sampleRate} Hz`, async () => {
+      const centsOf = (hz, depthSec) => 1200 * Math.log2(1 + 2 * Math.PI * hz * depthSec)
+      for (const age of [0.5, 1]) {
+        const engine = await tape({ time: 0.3, age, sampleRate })
+        const out = play(engine, sineWave(1000, 10.5, sampleRate))
+        const { ts, hz } = crossings(out.subarray(Math.round(0.5 * sampleRate)), sampleRate)
+        const c = hz.map((f) => cents(f, 1000))
+        const wow = traceAmp(ts, c, 0.9)
+        const flutter = traceAmp(ts, c, 8)
+        const a2 = age * age
+        expect(wow, `age ${age} wow`).toBeGreaterThan(0.8 * centsOf(0.9, 0.003 * a2))
+        expect(wow, `age ${age} wow`).toBeLessThan(1.2 * centsOf(0.9, 0.003 * a2))
+        expect(flutter, `age ${age} flutter`).toBeGreaterThan(0.8 * centsOf(8, 0.00024 * a2))
+        expect(flutter, `age ${age} flutter`).toBeLessThan(1.2 * centsOf(8, 0.00024 * a2))
+      }
+    })
+  }
+
+  it('is a clean delay at age 0: the pitch holds still', async () => {
+    const engine = await tape({ time: 0.3, age: 0 })
+    const out = play(engine, sineWave(1000, 3))
+    const { hz } = crossings(out.subarray(Math.round(0.5 * SR)), SR)
+    expect(hz.length).toBeGreaterThan(2000)
+    for (const f of hz) expect(Math.abs(cents(f, 1000))).toBeLessThan(1)
+  })
+
+  // Small repeats grow by feedback * satGain(age) per pass; big ones are
+  // held back by the saturators. Age 0.5 has no dropouts yet.
+  it('scales each small repeat by the feedback times the saturator gain', async () => {
+    for (const [age, knob] of [
+      [0, 0.2],
+      [0, 0.5],
+      [0.5, 0.1],
+    ]) {
+      const want = 1.1 * knob * satGain(age)
+      const engine = await tape({ age, feedback: knob })
+      const got = echoRatio(engine, 100, SR, 0.05)
+      expect(got / want, `age ${age} knob ${knob}`).toBeGreaterThan(0.93)
+      expect(got / want, `age ${age} knob ${knob}`).toBeLessThan(1.07)
+    }
+    const big = echoRatio(await tape({ feedback: 0.5 }), 100, SR, 2.5)
+    expect(big).toBeLessThan(0.92 * 1.1 * 0.5 * satGain(0))
+  })
+
+  // The loop's low-pass has, at every rate, the cutoff the hardware gives
+  // it at 36,621 Hz. At age 0 the hardware coefficient is clamped at 0.99,
+  // so the filter is almost open. Before the fix the loop at 96 kHz lost
+  // 3 dB at 12 kHz per pass at age 0.
+  for (const sampleRate of [SR, 96000]) {
+    it(`darkens the repeats with age, with the hardware's cutoff, at ${sampleRate} Hz`, async () => {
+      const lossDb = async (age, hz) => {
+        const ref = echoRatio(await tape({ age, feedback: 0.05, sampleRate }), 100, sampleRate, 0.05)
+        return 20 * Math.log10(echoRatio(await tape({ age, feedback: 0.05, sampleRate }), hz, sampleRate, 0.05) / ref)
+      }
+      expect(await lossDb(0, 12000)).toBeGreaterThan(-1)
+      // Age 0.5: the hardware's one-pole at 8 kHz. Its coefficient is
+      // 2 pi * 8000 * 0.15 ** 0.5 / 36621 and its gain a / |1 - (1 - a) e^-jw|.
+      // A one-pole at another rate differs near the hardware's Nyquist
+      // frequency, and the wow moves the read head between samples, which
+      // costs 0.8 dB at 8 kHz at 48 kHz. Before the fix the loss at 96 kHz
+      // was 2.7 dB more than the hardware's.
+      const a = (2 * Math.PI * 8000 * 0.15 ** 0.5) / 36621.09
+      const w = (2 * Math.PI * 8000) / 36621.09
+      const hwDb = 20 * Math.log10(a / Math.hypot(1 - (1 - a) * Math.cos(w), (1 - a) * Math.sin(w)))
+      const got = await lossDb(0.5, 8000)
+      expect(Math.abs(got - hwDb), `${got.toFixed(2)} dB, hardware ${hwDb.toFixed(2)} dB`).toBeLessThan(1.5)
+    })
+  }
+
+  // Above half age, dips of -12 dB and 25 ms come at random, 1.43 per
+  // second on average at age 1. None come at age 0.5.
+  it('drops out at random above half age, without a click', async () => {
+    for (const sampleRate of [SR, 44100]) {
+      for (const [age, lo, hi] of [
+        [0.5, 0, 0],
+        [1, 6, 30],
+      ]) {
+        const engine = await tape({ time: 0.1, age, sampleRate })
+        const xs = sineWave(200, 10.2, sampleRate)
+        const out = play(engine, xs).subarray(Math.round(0.2 * sampleRate))
+        // Envelope: the peak of each 5 ms window.
+        const win = Math.round(0.005 * sampleRate)
+        const env = []
+        for (let i = 0; i + win <= out.length; i += win) env.push(span(out.subarray(i, i + win)) / 2)
+        const steady = Math.max(...env)
+        let dips = 0
+        let run = 0
+        let longest = 0
+        for (const e of env) {
+          if (e < 0.5 * steady) {
+            if (run === 0) dips++
+            run++
+            longest = Math.max(longest, run)
+          } else run = 0
+        }
+        expect(dips, `age ${age} at ${sampleRate}`).toBeGreaterThanOrEqual(lo)
+        expect(dips, `age ${age} at ${sampleRate}`).toBeLessThanOrEqual(hi)
+        if (age === 1) {
+          expect(Math.min(...env) / steady).toBeGreaterThan(0.18)
+          expect(Math.min(...env) / steady).toBeLessThan(0.35)
+          // 25 ms, or two dips back to back.
+          expect(longest * 5).toBeLessThan(60)
+          // The gain slews, so a dip edge steps no more than the tone does.
+          expect(maxStep(out)).toBeLessThan(1.2 * maxStep(xs))
+        }
+      }
+    }
+  })
+
+  // The splice gate: the tape speed falls to 0 with a 60 ms time constant
+  // and the echo fades; on release the servo runs the tape up to 2.5x until
+  // the gap is back.
+  it('stops the tape while IN2 is high and lurches back on release', async () => {
+    const engine = await tape({ time: 0.3 })
+    const xs = sineWave(220, 4)
+    const gate = Float32Array.from(xs, (_, i) => (i >= SR && i < 1.5 * SR ? 5 : 0))
+    const out = play(engine, xs, { in2: gate })
+    const at = (t) => Math.round(t * SR)
+    const before = rms(out.subarray(at(0.8), at(1)))
+    expect(before).toBeGreaterThan(1)
+    // The pitch dives right after the gate goes high.
+    expect(toneHz(out, at(1.03), at(1.08), SR)).toBeLessThan(0.75 * 220)
+    // The echo has faded by the end of the gate.
+    expect(rms(out.subarray(at(1.4), at(1.5)))).toBeLessThan(0.05 * before)
+    // After the release the pitch rises above the input, then returns.
+    let peak = 0
+    for (let t = 1.5; t < 2; t += 0.02) peak = Math.max(peak, toneHz(out, at(t), at(t + 0.02), SR))
+    expect(peak).toBeGreaterThan(1.8 * 220)
+    expect(Math.abs(cents(toneHz(out, at(3.5), at(4), SR), 220))).toBeLessThan(5)
+    expect(maxStep(out)).toBeLessThan(0.4)
+    // The LED goes dark with the stopped tape.
+    expect(out.lights[Math.floor(at(1.49) / BLOCK)]).toBeLessThan(0.05)
+    expect(out.lights[Math.floor(at(0.9) / BLOCK)]).toBeGreaterThan(0.5)
+  })
+
+  it('keeps playing with the bench clock at 120 BPM on IN2', async () => {
+    const { engine } = await load(desc)
+    engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+    engine.setSource(IN2, 'clock')
+    const r = renderJacks(engine, 3)
+    expect(span(r.ins[CV])).toBeGreaterThan(9)
+    const out = r.outs[0]
+    expect(out.every(Number.isFinite)).toBe(true)
+    expect(span(out.subarray(out.length / 2))).toBeGreaterThan(1)
+    expect(shareAbove(out, 4.99)).toBeLessThan(0.01)
+  })
+
+  // A clock on IN1 sets the time to its period: 0.5 s at the bench's
+  // 120 BPM. The first tick only starts the timer. Four periods with no tick
+  // give the time back to the knob. The glue adds dt to a float timer, as the
+  // Rack module does, so the period is off by up to 2 samples at 48 kHz.
+  it('follows the bench clock at 120 BPM on IN1, and lets it go when it stops', async () => {
+    const { engine } = await load(desc)
+    engine.setControl(AGE, 0)
+    engine.setControl(FEEDBACK, 0)
+    engine.setControl(MIX, 1)
+    engine.setSource(CV, 'off')
+    engine.setSource(IN1, 'clock')
+    renderJacks(engine, 4)
+    // One block of 2.5 V: its echo starts one clock period later.
+    const echoStart = () => {
+      engine.setSource(CV, 'voltage', { volts: 2.5 })
+      const first = renderJacks(engine, BLOCK / SR)
+      engine.setSource(CV, 'off')
+      const rest = renderJacks(engine, 0.8)
+      expect(first.ins[CV][0]).toBe(2.5)
+      const out = Float32Array.from([...first.outs[0], ...rest.outs[0]])
+      return out.findIndex((v) => v > 1)
+    }
+    expect(Math.abs(echoStart() - 0.5 * SR)).toBeLessThan(3)
+    engine.setSource(IN1, 'off')
+    renderJacks(engine, 5)
+    expect(Math.abs(echoStart() - timeSec(0.5) * SR)).toBeLessThan(3)
+  })
+
+  // Two taps set the time to their interval; a move of the Time knob gives
+  // it back. The glue reads the button once per block, so the interval is a
+  // whole number of blocks.
+  it('takes the time from two taps, and gives it back to the knob when the knob moves', async () => {
+    const engine = await tape({ time: 0.5 })
+    // play() runs the wasm past the bench, so the press goes straight in.
+    const tap = () => {
+      engine.wm.wm_set_control(TAP, 1)
+      play(engine, new Float32Array(BLOCK))
+      engine.wm.wm_set_control(TAP, 0)
+    }
+    // The button's trigger starts unset: it needs one block released first.
+    play(engine, new Float32Array(BLOCK))
+    tap()
+    play(engine, new Float32Array(224 * BLOCK))
+    tap()
+    const want = 225 * BLOCK
+    play(engine, new Float32Array(3 * SR))
+    let out = play(engine, click(SR, 0.7))
+    expect(Math.abs(peakIndex(out) - want)).toBeLessThan(3)
+    engine.setControl(TIME, 0.52)
+    play(engine, new Float32Array(3 * SR))
+    out = play(engine, click(SR, 0.7))
+    expect(Math.abs(peakIndex(out) - timeSec(0.52) * SR)).toBeLessThan(3)
+  })
+
+  // Full feedback, new and worn tape: the saturators bound the loop. The
+  // loop's DC blocker keeps it from settling on an offset: before it, a
+  // short DC pulse left the output at a steady 1.2 V at age 1.
+  it('stays bounded and moving at full feedback for 10 s, with no DC offset', async () => {
+    for (const age of [0, 1]) {
+      const { engine } = await load(desc)
+      engine.setControl(AGE, age)
+      engine.setControl(FEEDBACK, 1)
+      engine.setSource(CV, 'audio', { wave: 1, pitch: 220, level: 5, mode: 0 })
+      const out = render(engine, 10).subarray(9 * SR)
+      expect(out.every(Number.isFinite), `age ${age}`).toBe(true)
+      expect(span(out), `age ${age}`).toBeGreaterThan(4)
+      expect(shareAbove(out, 4.99), `age ${age}`).toBeLessThan(0.01)
+    }
+    for (const sampleRate of [SR, 44100]) {
+      const engine = await tape({ time: knobFor(0.25), age: 1, feedback: 1, sampleRate })
+      const xs = new Float32Array(30 * sampleRate)
+      xs.fill(0.25, 0, Math.round(0.01 * sampleRate))
+      const out = play(engine, xs).subarray(28 * sampleRate)
+      expect(span(out)).toBeGreaterThan(1)
+      expect(Math.abs(mean(out)), `${sampleRate} Hz`).toBeLessThan(0.2)
+    }
+  })
+
+  // With the loop gain below 1 the int16 tape truncates the tail to exact
+  // zeros, and every filter state snaps to 0.
+  it('ends in exact silence after the repeats die away', async () => {
+    for (const age of [0, 0.3]) {
+      const engine = await tape({ time: 0.3, age, feedback: 0.2, mix: 0.5 })
+      const out = play(engine, click(SR, 12))
+      expect(span(out.subarray(0, SR))).toBeGreaterThan(1)
+      expect(
+        out.subarray(11 * SR).every((v) => v === 0),
+        `age ${age}`,
+      ).toBe(true)
+    }
+  })
+
+  // The core smooths the age and the mix. Before, a jump of the age moved
+  // the read head by up to 3 ms in one sample, and a jump of the mix stepped
+  // the output from the dry to the wet signal.
+  it('does not click when the age or the mix jumps', async () => {
+    // The step across the jump counts too: the new block starts with the
+    // last sample before it.
+    const withLast = (before, after) => Float32Array.from([before[before.length - 1], ...after])
+    let engine = await tape({ time: 0.5, age: 0 })
+    const xs = sineWave(200, 4.5)
+    const own = maxStep(xs)
+    let before = play(engine, xs.subarray(0, 4 * SR))
+    expect(maxStep(before.subarray(3 * SR))).toBeLessThan(1.1 * own)
+    engine.setControl(AGE, 1)
+    let out = withLast(before, play(engine, xs.subarray(4 * SR)))
+    expect(maxStep(out)).toBeLessThan(3 * own)
+
+    // +2.5 V, then -2.5 V: 0.1 s later the dry signal is -2.5 V and the
+    // echo still +2.3 V. The mix jumps from dry to wet there.
+    engine = await tape({ time: 0.5, mix: 0 })
+    const step = Float32Array.from({ length: 2 * SR }, (_, i) => (i < SR ? 2.5 : -2.5))
+    before = play(engine, step.subarray(0, 1.1 * SR))
+    engine.setControl(MIX, 1)
+    out = withLast(before, play(engine, step.subarray(1.1 * SR)))
+    expect(out[out.length - 1]).toBeLessThan(-2)
+    expect(out[0]).toBeLessThan(-2)
+    expect(maxStep(out.subarray(0, 0.1 * SR))).toBeLessThan(0.1)
+  })
+
+  // A NaN control goes back to its default: Mix 0.5 brings the dry signal
+  // back while the 2 s echo is still on its way.
+  it('puts a NaN control back to its default', async () => {
+    const engine = await tape({ time: 1, mix: 1 })
+    const xs = sineWave(440, 1)
+    expect(span(play(engine, xs.subarray(0, 0.5 * SR)))).toBeLessThan(0.01)
+    engine.setControl(MIX, NaN)
+    const out = play(engine, xs.subarray(0.5 * SR))
+    const half = span(out.subarray(0.2 * SR)) / span(xs)
+    expect(half).toBeGreaterThan(0.45)
+    expect(half).toBeLessThan(0.55)
+    for (const c of [TIME, AGE, FEEDBACK]) {
+      engine.setControl(c, NaN)
+      const o = play(engine, xs)
+      expect(o.every(Number.isFinite)).toBe(true)
+      expect(span(o)).toBeGreaterThan(1)
+      expect(shareAbove(o, 4.99)).toBeLessThan(0.01)
+    }
+  })
+
+  it('ignores a NaN on IN1 and IN2', async () => {
+    for (const jack of [IN1, IN2]) {
+      const { engine } = await load(desc)
+      engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+      engine.setSource(jack, 'voltage', { volts: NaN })
+      const out = render(engine, 1)
+      expect(out.every(Number.isFinite)).toBe(true)
+      expect(span(out.subarray(SR / 2))).toBeGreaterThan(1)
+      expect(shareAbove(out, 4.9)).toBeLessThan(0.01)
+    }
+  })
+
+  // The LED is steady on new tape and flickers with flutter and dropouts on
+  // worn tape.
+  it('flickers the LED with the tape age', async () => {
+    for (const [age, lo, hi] of [
+      [0, 0, 0.01],
+      [1, 0.2, 1],
+    ]) {
+      const engine = await tape({ age })
+      const lights = play(engine, new Float32Array(3 * SR)).lights.slice(100)
+      expect(span(lights), `age ${age}`).toBeGreaterThanOrEqual(lo)
+      expect(span(lights), `age ${age}`).toBeLessThanOrEqual(hi)
+    }
+  })
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

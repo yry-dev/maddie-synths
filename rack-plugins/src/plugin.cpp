@@ -70,12 +70,14 @@ void init(Plugin* p) {
 	p->addModel(modelGlitchDelay);
 	p->addModel(modelGranular);
 	p->addModel(modelStutter);
+	p->addModel(modelTapeEcho);
 	// WIP: the modules below are Claude-generated maddie synths originals (no
 	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
 	// .cpp from WIP_SOURCES in the Makefile, and move its entry from
 	// "wipModules" back to "modules" in the root plugin.json.
 	// p->addModel(modelTapeEcho);
+	// p->addModel(modelDelay);
 	// p->addModel(modelResonator);
 	// mod2 FX batch (WIP: all Claude-generated originals, see note above)
 	// p->addModel(modelFreeze);

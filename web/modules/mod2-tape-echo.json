@@ -1,0 +1,110 @@
+{
+  "slug": "mod2-tape-echo",
+  "name": "Tape Echo",
+  "description": "Tape Echo: a worn-tape delay for the audio on the CV jack. The first knob sets the time (30 ms to 2 s); a change glides with a tape-speed pitch bend. The second knob ages the tape: wow and flutter, saturation, high-frequency loss and, past half way, dropouts. The third knob is the mix, and the small knob the feedback; the repeats sustain well below full feedback, sooner on older tape. Two taps of the button or a clock on IN1 set the time, and a gate on IN2 stops the tape until it lurches back.",
+  "panel": { "svg": "mod2-tape-echo.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Delay time (30 ms → 2 s, tape-speed glide)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Tape age (wow/flutter, HF loss, saturation, dropouts)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.3,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 3,
+      "name": "Feedback (repeats sustain well below 100%)",
+      "type": "knob",
+      "x": 14.71,
+      "y": 78.57,
+      "min": 0,
+      "max": 1,
+      "default": 0.45,
+      "unit": "%",
+      "displayScale": 110
+    },
+    { "index": 4, "name": "Tap tempo", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Tape health (flickers with flutter and dropouts)",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Tap tempo / clock",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Splice gate (>1 V = tape stop)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Tape Echo by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

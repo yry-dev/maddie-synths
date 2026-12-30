@@ -38,8 +38,11 @@ port (`rack-plugins/src/mod2-tape-echo.cpp`).
 3. Wow: 0.9 Hz sine on the read position (±3 ms at full age); flutter: 8 Hz
    jitter + 30 Hz-filtered noise (±0.4 ms). Both scale with age².
 4. Feedback path: soft saturator (drive rises with age) → one-pole low-pass
-   whose cutoff drops 8 kHz → 1.2 kHz with age → random ~25 ms dropout gain
-   dips above half age.
+   that is almost open at age 0 and loses 3 dB at 1.3 kHz at age 1 → DC
+   blocker (11.66 Hz). Above half age, random 25 ms dips of -12 dB hit the
+   echo, up to 1.4 per second at full age. The saturator boosts small
+   signals (1.65× at age 0, 8.75× at age 1), so the repeats build up and
+   sustain at any feedback above 0.61 at age 0, or above 0.11 at age 1.
 5. Tape-stop gesture on IN2: the transport envelope ramps the read rate
    exponentially to 0 (~60 ms) and back; the wet signal fades with it, and the
    gap the stop opened is re-caught with a pitch-up lurch on release.
