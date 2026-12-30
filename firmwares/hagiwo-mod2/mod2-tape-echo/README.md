@@ -45,10 +45,14 @@ port (`rack-plugins/src/mod2-tape-echo.cpp`).
    that gain, so the feedback is the loop gain at every age, as in
    `mod2-delay`. The repeats decay below about 91 % of the pot and sustain
    above it (above about 96 % at age 1, where the low-pass and the dropouts
-   take more). At full feedback the saturator holds a repeat at about
-   -8 dBFS at age 0 and -22 dBFS at age 1. Before firmware 1.1 the
-   saturator's gain multiplied the feedback, and a quiet repeat grew without
-   end from 55 % of the pot at age 0, or 10 % at age 1.
+   take more). At full feedback the saturator holds a repeat at a peak of
+   -7 to -9 dBFS at age 0 and -22 to -27 dBFS at age 1, by the delay time
+   and the sound (a 0.1 s sine burst of 110 to 440 Hz, delays of 0.11 to
+   1 s, measured at 36,621 Hz). Before firmware 1.1 the saturator's gain
+   multiplied the feedback, and a quiet repeat grew without end from 55 %
+   of the pot at age 0, or 10 % at age 1. A feedback saved in flash before
+   1.1 keeps its number and now sets the loop gain, so a setting that
+   sustained may now decay: set the feedback again.
 5. Tape-stop gesture on IN2: the transport envelope ramps the read rate
    exponentially to 0 (~60 ms) and back; the wet signal fades with it, and the
    gap the stop opened is re-caught with a pitch-up lurch on release.

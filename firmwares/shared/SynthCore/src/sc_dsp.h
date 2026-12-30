@@ -123,7 +123,9 @@ constexpr float kMod2AudioFs = 150000000.0f / 4096.0f;  // 36621.09 Hz
 // modules and the web glue). Each MOD2 effect firmware puts its ADC input
 // through a DcBlocker at kMod2AudioFs: alpha 0.998, a corner of 11.67 Hz.
 // This filter keeps that corner, and the gain of 2 / (1 + 0.998) above it,
-// at every rate. The firmware keeps its own DcBlocker unchanged.
+// at every rate. The firmware keeps its own DcBlocker unchanged. A new
+// sample time only gives a new coefficient on the next sample; the state
+// carries on (a Rack sample-rate change does not clear it).
 // --------------------------------------------------
 struct InputDcBlocker {
   float x1 = 0.0f, y1 = 0.0f;
@@ -175,7 +177,9 @@ struct ClockFollower {
   bool process(bool edge, uint32_t limit) {
     if (since != UINT32_MAX) since++;
     if (edge) {
-      if (since < limit) period = since;  // the first edge only starts the count
+      // The first edge only starts the count. An edge `limit` samples or more
+      // after the last one is no period, and the old period must not lead on.
+      period = since < limit ? since : 0;
       since = 0;
     } else if (since != UINT32_MAX &&
                (since >= limit || (period > 0 && since >= kLostPeriods * period))) {

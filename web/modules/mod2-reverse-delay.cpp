@@ -67,7 +67,12 @@
 	  stays inside this window. A clock slower than one edge in 2 s does
 	  nothing. After a clock stops and starts again, it takes over at its
 	  second edge, as in the Rack module; the firmware takes the pause as a
-	  period at the first edge.
+	  period at the first edge, if the pause is under 2 s.
+	- The web module counts a period from edge to edge, as the Rack module
+	  does; the firmware's interrupt does not count the sample of the edge,
+	  so its periods are one sample (27 µs at 36,621 Hz) shorter. After a
+	  pause of 2 s or more, the next edge only starts a new count; the
+	  firmware's old period leads again.
 	- The mode is also a setting. In the Rack module the mode is button
 	  state only, and the panel does not show it. Here the button and the
 	  setting change the same core.mode, so the page shows the active mode

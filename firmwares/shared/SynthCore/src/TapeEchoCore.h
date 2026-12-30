@@ -24,11 +24,11 @@
 // 64-bit-phase note). RP2350 has a hardware double coprocessor, so this stays
 // cheap on the firmware too.
 //
-// Rate independence: the hardware runs at kTapeHwFs, and the hardware's sound
-// is the reference. At every rate the feedback low-pass has the cutoff that
-// onePoleCoef() gives it at kTapeHwFs (see process()), and the flutter noise
-// has the level it has there. The other times (servo, splice,
-// LFO rates, dropouts) are set in seconds and were already rate-true.
+// Rate independence: the hardware runs at kMod2AudioFs (sc_dsp.h), and the
+// hardware's sound is the reference. At every rate the feedback low-pass has
+// the cutoff that onePoleCoef() gives it at kMod2AudioFs (see process()), and
+// the flutter noise has the level it has there. The other times (servo,
+// splice, LFO rates, dropouts) are set in seconds and were already rate-true.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; no heap, no STL — compiles on AVR, RP2350
@@ -70,10 +70,6 @@ inline float tapeEchoSatGain(float age) {
   return h * (1.0f + 1.5f * age) / tanhf(h);
 }
 
-// MOD2 audio rate (150 MHz / 4096). The cores cannot include Mod2Common, so
-// the rate the hardware's sound is defined at lives here.
-static constexpr float kTapeHwFs = 150000000.0f / 4096.0f;  // 36621.09 Hz
-
 struct TapeEchoCore {
   // Parameters (write directly; see the mappers above).
   float timeSec = 0.4f;   // target delay time (tape speed servos toward it)
@@ -91,7 +87,8 @@ struct TapeEchoCore {
   // read head by up to 3 ms in one sample (a 1.9 V click); a jump of the mix
   // stepped the output from the dry to the wet signal.
   static constexpr float kCtrlSmoothHz = 25.0f;
-  // Feedback DC blocker corner: the 11.66 Hz of sc::DcBlocker at kTapeHwFs.
+  // Feedback DC blocker corner: the 11.66 Hz of sc::DcBlocker at
+  // kMod2AudioFs.
   // Without it the loop held a DC offset of up to 3.3 V after a burst, once
   // the loop gain passed 1 (see tapeEchoFeedback). On each pass it takes
   // 0.35 dB and 16 degrees at 40 Hz: the bass of the repeats thins a little.
@@ -160,7 +157,7 @@ struct TapeEchoCore {
       // A one-pole's output noise level goes as sqrt(coefficient), so white
       // noise into a 30 Hz one-pole gets weaker as the rate rises. This
       // scale keeps the hardware's level.
-      noiseScale = sqrtf(1.0f / (dt * kTapeHwFs));
+      noiseScale = sqrtf(1.0f / (dt * kMod2AudioFs));
       ctrlCoef = onePoleCoef(kCtrlSmoothHz, dt);
       coefAge = -1.0f;
     }
@@ -184,14 +181,14 @@ struct TapeEchoCore {
     if (fabsf(ageS - coefAge) > kAgeCoefStep) {
       coefAge = ageS;
       // Feedback low-pass, hardware rule: the coefficient that onePoleCoef()
-      // gives at kTapeHwFs (clamped at 0.99 below age 0.17, where the filter
+      // gives at kMod2AudioFs (clamped at 0.99 below age 0.17, where the filter
       // is almost open), turned into the cutoff that coefficient really has,
       // then into the coefficient for this rate. The hardware keeps its
       // value to within 2e-4 of output; at 96 kHz the loop at age 0 lost
       // 3 dB at 12 kHz per pass before this rule and now loses 0.4 dB.
       const float fc = 8000.0f * powf(1200.0f / 8000.0f, coefAge);
-      const float aHw = onePoleCoef(fc, 1.0f / kTapeHwFs);
-      lpCoef = 1.0f - powf(1.0f - aHw, kTapeHwFs * dt);
+      const float aHw = onePoleCoef(fc, 1.0f / kMod2AudioFs);
+      lpCoef = 1.0f - powf(1.0f - aHw, kMod2AudioFs * dt);
       satNorm = 1.0f / tanhf(1.5f + 2.0f * coefAge);
       fbNorm = 1.0f / tapeEchoSatGain(coefAge);
     }
