@@ -42,7 +42,7 @@
 	of process() reads controls[X_CONTROL] where the Rack module reads
 	params[X_PARAM].getValue().
 
-	The core holds about 49 KB of tables and frame buffers as one static
+	The core holds about 38 KB of tables and frame buffers as one static
 	object. That fits in the default 1 MB of wasm memory.
 
 	Divergences: the web module copies the Rack module's control set, so every

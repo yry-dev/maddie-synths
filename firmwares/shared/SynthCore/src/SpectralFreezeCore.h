@@ -17,12 +17,17 @@
 // Because each bin plays at its centre frequency, a frozen tone moves to the
 // bin centres nearest to it (each bin is fs/1024 wide: 35.8 Hz on the hardware,
 // 46.9 Hz at 48 kHz), weighted by the window: a 440 Hz sine freezes at 429 and
-// 465 Hz on the hardware, and those bins beat 22 dB deep at the bin spacing.
+// 465 Hz on the hardware, and those bins beat at the bin spacing (over 40 dB
+// deep in 2 ms windows).
 // That beating is the "alive" motion of the freeze; it is the sound of the
 // firmware, so keep it. With no shimmer every bin advances k * pi/2 per hop,
-// so the frozen sound is an exact loop of 1024 samples. The DC bin does not
-// move, so a tone under about one bin wide freezes partly as an offset: a
-// frozen 20 Hz sine of 0.5 sits at -0.26 on average on the hardware.
+// so the frozen sound is a loop of 1024 samples. The loop is exact for the
+// first seconds; the advance is a float, with an error of up to 3e-5 rad per
+// hop in the high bins, so over minutes those bins slip in phase and the
+// sound morphs slowly at a constant level. The DC bin does not move, so a
+// tone under about one bin wide freezes partly as an offset: a frozen 20 Hz
+// sine of 0.5 sits at up to -0.26 on average on the hardware (the offset
+// changes with the phase of the tone at the capture).
 //
 // Signal flow (classic phase vocoder):
 //   input --window--> FFT --[hold mag / advance phase]--> IFFT --window--> OLA
@@ -46,7 +51,7 @@
 //     buffers (see the .ino), so the audio interrupt never waits for it; loop()
 //     runs on core 0 with the interrupt, not on the second core. In VCV Rack
 //     and in the web module, process() runs the whole frame inline at the hop
-//     boundary: 10 to 16 us on a desktop CPU, in one sample.
+//     boundary: 10 to 19 us on a desktop CPU, in one sample.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL. (This is a
@@ -216,7 +221,9 @@ struct SpectralFreezeCore {
       ledCoef = 1.0f - powf(1.0f - 0.001f, hopScale);
     }
     jitterScale = sqrtf(hopScale);
-    captureHops = (int)(4.0f / hopScale + 0.5f);
+    // Bound the float first: a huge value has no int form.
+    const float hops = 4.0f / hopScale + 0.5f;
+    captureHops = hops < 1000.0f ? (int)hops : 1000;
     if (captureHops < 1) captureHops = 1;
     // The tilt's pivot and slope stay in Hz: the hardware's normFreq is
     // k / HALF, so a bin's frequency over the hardware Nyquist. Bins above
@@ -298,7 +305,7 @@ struct SpectralFreezeCore {
 
     const float xfadeStep = (captureXfade > 0) ? (1.0f / (float)captureXfade) : 0.0f;
     // Shimmer jitter per hop. sqrt(hopScale) keeps the random walk's rate in
-    // seconds. The bound (never reached by the pot's 0.6 rad at 5.3 kHz and
+    // seconds. The bound (never reached by the pot's 0.6 rad at 5.9 kHz and
     // up) keeps one hop's advance within a turn, so the single wrap below
     // holds the phase bounded even for an infinite control.
     float jit = shimmer * jitterScale;
@@ -407,7 +414,7 @@ struct SpectralFreezeCore {
     if (ledEnv < 1e-20f) ledEnv = 0.0f;  // no subnormal tail
     // The pot gives at most 0.6 rad; the bound keeps a NaN or infinite
     // control out of the LED phase.
-    const float shimLed = shimmer < 0.6f ? shimmer : 0.6f;
+    const float shimLed = shimmer > 0.0f ? (shimmer < 0.6f ? shimmer : 0.6f) : 0.0f;
     shimmerLfo += (0.15f + shimLed) * 0.0007f * hopScale;
     if (shimmerLfo >= 1.0f) shimmerLfo -= 1.0f;
 
