@@ -64,7 +64,7 @@ first. Do the items in order, one at a time.
 
 - [ ] mod2-stutter
 - [ ] mod2-freeze
-- [ ] mod2-granular
+- [ ] mod2-granular (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-pitch-shifter
 - [ ] mod2-spectral-freeze
 

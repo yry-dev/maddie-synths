@@ -19708,6 +19708,538 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-glitch-delay'))('mod2-glitch
   // puts a NaN control back to its default before the core sees it.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-granular'))('mod2-granular behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-granular')
+  const [SIZE, TEXTURE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, PITCH_SETTING] = [0, 1]
+  const [SMOOTH, PERC, REVERSE] = [0, 1, 2]
+  const PITCHES = [-12, -7, 0, 7, 12]
+
+  // The laws, as the core's comments state them. A grain lasts
+  // 0.010 * 25 ** knob seconds, floor(seconds * rate) samples. At zero
+  // texture there is no spray and no jitter: a grain starts one grain length
+  // plus a 4-sample guard behind the write head, and at unity pitch it keeps
+  // that distance, so it plays the input that much later. Grains arrive at
+  // random, 0.4 + 7.6 * texture ** 2 of them per grain length, so at zero
+  // texture a Poisson process keeps a grain sounding 1 - exp(-0.4) of the
+  // time.
+  const sizeSec = (knob) => 0.01 * 25 ** knob
+  const lifeOf = (knob, sampleRate) => Math.floor(sizeSec(knob) * sampleRate)
+  const grainsPerLength = (texture) => 0.4 + 7.6 * texture ** 2
+
+  async function granular({ size = 1, texture = 0, mix = 1, mode = SMOOTH, pitch = 2, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(SIZE, size)
+    engine.setControl(TEXTURE, texture)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(PITCH_SETTING, pitch)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources:
+  // `cv` on the CV jack, and `freeze` or `trig` on IN2 or IN1 if given.
+  // Returns the output and the LED after each block.
+  function play(engine, cv, { freeze = null, trig = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN2, freeze],
+        [IN1, trig],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  const seconds = (s, sampleRate = SR) => Math.round(s * sampleRate)
+  const sineWave = (hz, s, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: seconds(s, sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+  const steady = (volts, s, sampleRate = SR) => new Float32Array(seconds(s, sampleRate)).fill(volts)
+  const concat = (...parts) => {
+    const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
+    let at = 0
+    for (const p of parts) {
+      out.set(p, at)
+      at += p.length
+    }
+    return out
+  }
+  // Seeded noise, +/- `volts`: the bench noise source uses Math.random.
+  function seededNoise(s, volts = 2.5, sampleRate = SR) {
+    const r = xorshift32(GLUE_SEED)
+    return Float32Array.from({ length: seconds(s, sampleRate) }, () => volts * ((r() >>> 8) / 2 ** 23 - 1))
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // Runs of samples that are not 0 V, as [start, end) pairs. Runs less
+  // than `merge` samples apart count as one.
+  function nonzeroRuns(xs, merge = 0) {
+    const runs = []
+    let start = -1
+    for (let i = 0; i <= xs.length; i++) {
+      const on = i < xs.length && xs[i] !== 0
+      if (on && start < 0) start = i
+      if (!on && start >= 0) {
+        const last = runs[runs.length - 1]
+        if (last && start - last[1] < merge) last[1] = i
+        else runs.push([start, i])
+        start = -1
+      }
+    }
+    return runs
+  }
+
+  // Grains that sound alone: runs at least `gap` samples after the run
+  // before, and as long as one grain (its first sample has a window of 0,
+  // so a grain of `life` samples makes a run of life - 1). The mix rounds
+  // a wet value below 2e-9 of the dry input to 0 V, which can break the
+  // faint tail of a Perc grain, so runs 100 samples apart merge.
+  function loneGrains(xs, life, gap) {
+    const runs = nonzeroRuns(xs, 100)
+    return runs.filter(([s, e], k) => k > 0 && s - runs[k - 1][1] >= gap && Math.abs(e - s - (life - 1)) <= 2)
+  }
+
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  // Power of a signal within 60 cents of `hz`, on a 2-cent grid, and the
+  // share of it more than 15 cents from `hz`.
+  function band(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let total = 0
+    let off = 0
+    for (let c = -60; c <= 60; c += 2) {
+      const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+      total += p
+      if (Math.abs(c) > 15) off += p
+    }
+    return { power: total, offShare: off / total }
+  }
+
+  // Clicks of `volts` every `period` seconds: returns the clicks and their
+  // sample indices.
+  function clicks(s, period, sampleRate, volts = 2.5) {
+    const xs = new Float32Array(seconds(s, sampleRate))
+    const at = []
+    for (let i = seconds(period, sampleRate); i < xs.length; i += seconds(period, sampleRate)) {
+      xs[i] = volts
+      at.push(i)
+    }
+    return { xs, at }
+  }
+
+  // The delays of every echo of a click train: for each output sample that
+  // is not 0 V, the samples since the click before it.
+  function echoDelays(engine, sampleRate, s = 30, period = 0.3) {
+    const { xs, at } = clicks(s, period, sampleRate)
+    const out = play(engine, xs)
+    const delays = []
+    let k = -1
+    for (let i = 0; i < out.length; i++) {
+      while (k + 1 < at.length && at[k + 1] <= i) k++
+      if (out[i] !== 0 && k >= 0) delays.push(i - at[k])
+    }
+    return delays
+  }
+
+  it('starts with the audio source on the CV jack, IN1 and IN2 off, Smooth and 0 semitones', async () => {
+    expect(initialSourceKind(desc.inputs[CV])).toBe('audio')
+    expect(initialSourceKind(desc.inputs[IN1])).toBe('off')
+    expect(initialSourceKind(desc.inputs[IN2])).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([SMOOTH, 2])
+    // A fresh page plays: the audio source alone makes grains.
+    engine.setSource(CV, initialSourceKind(desc.inputs[CV]))
+    const out = render(engine, 2)
+    expect(out.every(Number.isFinite)).toBe(true)
+    expect(span(out.subarray(seconds(1)))).toBeGreaterThan(2)
+  })
+
+  // At zero texture a grain plays each click once, one grain length plus
+  // the guard later. That ties the grain length to the size knob in
+  // seconds at every rate.
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`plays the input one grain length (0.010 * 25 ** knob s) late at zero texture, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0.5, 1]) {
+        const delays = echoDelays(await granular({ size: knob, sampleRate }), sampleRate)
+        // About a third of the 99 clicks fall inside a grain.
+        expect(delays.length, `knob ${knob}`).toBeGreaterThan(10)
+        const want = lifeOf(knob, sampleRate) + 4
+        for (const d of delays) expect(Math.abs(d - want), `knob ${knob}`).toBeLessThanOrEqual(2)
+      }
+    })
+  }
+
+  it('puts a NaN size back to its default (31 ms), not to 10 ms', async () => {
+    const engine = await granular({ size: 1 })
+    engine.wm.wm_set_control(SIZE, NaN)
+    const delays = echoDelays(engine, SR)
+    expect(delays.length).toBeGreaterThan(10)
+    const want = lifeOf(0.35, SR) + 4
+    for (const d of delays) expect(Math.abs(d - want)).toBeLessThanOrEqual(2)
+  })
+
+  // A steady input shows the window itself: 0.25 V of DC, scaled by the
+  // window. Smooth is a Hann window, 0 at both ends; Perc is the same window
+  // times exp(-4 t / length), which peaks at 0.20 a third of the way in.
+  it('shapes a lone grain with a Hann window, and a Perc grain with a Hann window times exp(-4 t)', async () => {
+    for (const [mode, knob] of [
+      [SMOOTH, 1],
+      [SMOOTH, 0],
+      [PERC, 1],
+    ]) {
+      const life = lifeOf(knob, SR)
+      const out = play(await granular({ size: knob, mode }), steady(0.25, 30))
+      const lone = loneGrains(out, life, seconds(0.05))
+      expect(lone.length, `mode ${mode} knob ${knob}`).toBeGreaterThan(3)
+      for (const [s, e] of lone) {
+        let worst = 0
+        let peak = 0
+        let peakAt = 0
+        for (let i = s; i < e; i++) {
+          const t = (i - s + 1) / life
+          const want = 0.25 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t)) * (mode === PERC ? Math.exp(-4 * t) : 1)
+          worst = Math.max(worst, Math.abs(out[i] - want))
+          if (out[i] > peak) {
+            peak = out[i]
+            peakAt = t
+          }
+        }
+        // softSat bends 0.05 of full scale by 0.07 %.
+        expect(worst, `mode ${mode} knob ${knob}`).toBeLessThan(0.0025)
+        expect(out[e - 1], `mode ${mode} knob ${knob}`).toBeLessThan(0.005)
+        if (mode === PERC) {
+          expect(peak / 0.25).toBeCloseTo(0.198, 2)
+          expect(peakAt).toBeGreaterThan(0.29)
+          expect(peakAt).toBeLessThan(0.35)
+        } else {
+          expect(peak).toBeGreaterThan(0.249)
+        }
+      }
+    }
+  })
+
+  // A rising ramp, 0.25 V/s (small, so softSat stays straight): a forward
+  // grain reads it rising, a reverse grain reads it falling. Divide by the
+  // Hann window and compare the level a quarter and three quarters of the
+  // way in: 0.25 V/s over 125 ms is 0.031 V.
+  it('reads the buffer backwards in Reverse', async () => {
+    const life = lifeOf(1, SR)
+    const ramp = Float32Array.from({ length: seconds(20) }, (_, i) => -0.5 + ((i / SR) % 4) / 4)
+    for (const [mode, sign] of [
+      [SMOOTH, 1],
+      [REVERSE, -1],
+    ]) {
+      const out = play(await granular({ size: 1, mode }), ramp)
+      const lone = loneGrains(out, life, seconds(0.05))
+      expect(lone.length, `mode ${mode}`).toBeGreaterThan(2)
+      const rises = lone.map(([s]) => {
+        const at = (t) => out[s - 1 + Math.round(t * life)] / (0.5 - 0.5 * Math.cos(2 * Math.PI * t))
+        return at(0.75) - at(0.25)
+      })
+      rises.sort((a, b) => a - b)
+      const median = rises[Math.floor(rises.length / 2)]
+      expect(sign * median, `mode ${mode}`).toBeGreaterThan(0.025)
+      expect(sign * median, `mode ${mode}`).toBeLessThan(0.037)
+    }
+  })
+
+  // A frozen 2 kHz sine, read at zero texture (no jitter): every grain
+  // plays at 2 kHz * 2 ** (semitones / 12). The read head holds an integer
+  // index and a fraction. One float index rounded its step to 1/64 of a
+  // sample above index 131,072 (1/16 above 524,288 at 192 kHz), and the
+  // fifth down played 11.5 cents sharp at 48 kHz and 44.1 kHz and 51 cents
+  // sharp at 192 kHz. Four seconds of recording put the write head above
+  // those indices.
+  for (const [sampleRate, pitches] of [
+    [SR, [0, 1, 2, 3, 4]],
+    [44100, [1, 3]],
+    [192000, [1, 3]],
+  ]) {
+    it(`plays each grain pitch within 4 cents of its law, at ${sampleRate} Hz`, async () => {
+      const f0 = 2000
+      for (const step of pitches) {
+        const engine = await granular({ size: 1, pitch: step, sampleRate })
+        const cv = concat(sineWave(f0, 4, sampleRate), new Float32Array(seconds(2.5, sampleRate)))
+        const freeze = concat(new Float32Array(seconds(4, sampleRate)), steady(5, 2.5, sampleRate))
+        const out = play(engine, cv, { freeze }).subarray(seconds(4.5, sampleRate))
+        expect(span(out), `step ${step}`).toBeGreaterThan(0.5)
+        const want = f0 * 2 ** (PITCHES[step] / 12)
+        // The grains sit near `want`, not a semitone away from it.
+        const near = band(out, want, sampleRate).power
+        expect(near, `step ${step}`).toBeGreaterThan(30 * band(out, want * 2 ** (1 / 12), sampleRate).power)
+        const c = cents(peakHz(out, want, sampleRate), want)
+        expect(Math.abs(c), `${PITCHES[step]} st: ${c.toFixed(2)} cents`).toBeLessThan(4)
+      }
+    })
+  }
+
+  // Texture adds pitch jitter: with probability texture / 2 a grain jumps
+  // an octave or a fifth (each of the four jumps an eighth of the grains at
+  // full texture), and every grain is detuned by up to texture / 2
+  // semitones. At zero texture every grain sits on the frozen 2 kHz.
+  it('jitters grain pitches by octaves, fifths and up to 50 cents at full texture, and not at zero', async () => {
+    const f0 = 2000
+    const result = {}
+    for (const texture of [0, 1]) {
+      const engine = await granular({ size: 1, texture })
+      const cv = concat(sineWave(f0, 2), new Float32Array(seconds(4)))
+      const freeze = concat(new Float32Array(seconds(2)), steady(5, 4))
+      const out = play(engine, cv, { freeze }).subarray(seconds(2.5))
+      expect(span(out)).toBeGreaterThan(0.5)
+      const center = band(out, f0, SR)
+      const octave = band(out, 2 * f0, SR)
+      result[texture] = { octaveDb: 10 * Math.log10(octave.power / center.power), offShare: center.offShare }
+    }
+    // An eighth of the grains an octave up against half on the center:
+    // about -6 dB.
+    expect(result[1].octaveDb).toBeGreaterThan(-15)
+    expect(result[1].octaveDb).toBeLessThan(0)
+    expect(result[0].octaveDb).toBeLessThan(-40)
+    // Detune spread evenly over +/-50 cents puts most of the band more than
+    // 15 cents off the center; without detune, almost none.
+    expect(result[1].offShare).toBeGreaterThan(0.4)
+    expect(result[0].offShare).toBeLessThan(0.05)
+  })
+
+  // Steady DC: the output is 0 V exactly while no grain sounds. With
+  // Poisson arrivals of n grains per grain length, a grain sounds
+  // 1 - exp(-n) of the time, and lone runs start n * exp(-n) times per
+  // grain length.
+  for (const sampleRate of [SR, 96000]) {
+    it(`spawns 0.4 + 7.6 * texture ** 2 grains per grain length, at ${sampleRate} Hz`, async () => {
+      for (const texture of [0, 0.25, 0.5]) {
+        const n = grainsPerLength(texture)
+        const out = play(await granular({ size: 0, texture, sampleRate }), steady(0.25, 20, sampleRate))
+        const busy = out.filter((v) => v !== 0).length / out.length
+        expect(busy, `texture ${texture}`).toBeGreaterThan(0.85 * (1 - Math.exp(-n)))
+        expect(busy, `texture ${texture}`).toBeLessThan(Math.min(1, 1.15 * (1 - Math.exp(-n))))
+        if (texture === 0) {
+          const perSecond = nonzeroRuns(out).length / 20
+          const want = (n / sizeSec(0)) * Math.exp(-n)
+          expect(perSecond).toBeGreaterThan(0.85 * want)
+          expect(perSecond).toBeLessThan(1.15 * want)
+        }
+      }
+    })
+  }
+
+  // Texture also sprays the start up to 0.5 s further back. At zero texture
+  // every echo of a click comes one grain length late; at full texture most
+  // come later.
+  it('sprays grains up to 0.5 s back at full texture', async () => {
+    const want = lifeOf(0.5, SR) + 4
+    const late = (delays) => delays.filter((d) => d > want + seconds(0.02)).length / delays.length
+    const still = echoDelays(await granular({ size: 0.5, texture: 0 }), SR, 40, 1)
+    const sprayed = echoDelays(await granular({ size: 0.5, texture: 1 }), SR, 40, 1)
+    expect(still.length).toBeGreaterThan(4)
+    expect(sprayed.length).toBeGreaterThan(100)
+    expect(late(still)).toBe(0)
+    expect(late(sprayed)).toBeGreaterThan(0.6)
+    // 0.5 s of spray, plus a 50 ms grain that may read four times as fast:
+    // under 0.8 s, inside the 1 s between clicks.
+    expect(sprayed.reduce((m, d) => Math.max(m, d), 0)).toBeLessThan(seconds(0.8))
+  })
+
+  // The sum of the grains is divided by the square root of their number,
+  // so the level hardly follows the texture: without that, 6.9 grains at
+  // full texture against 0.4 at zero would be 12 dB louder. Perc grains are
+  // about 14 dB quieter than Smooth ones: the Perc window peaks at 0.20.
+  it('keeps the wet level within 8 dB from zero to full texture, unclipped, and Perc about 14 dB below', async () => {
+    for (const [name, xs] of [
+      ['noise', seededNoise(12)],
+      ['sine', sineWave(220, 12)],
+    ]) {
+      const level = {}
+      for (const [mode, texture] of [
+        [SMOOTH, 0],
+        [SMOOTH, 0.5],
+        [SMOOTH, 1],
+        [PERC, 1],
+      ]) {
+        const out = play(await granular({ size: 0.65, texture, mode }), xs).subarray(seconds(2))
+        expect(out.every(Number.isFinite)).toBe(true)
+        const peak = out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+        expect(peak, `${name} mode ${mode} texture ${texture}`).toBeLessThan(4.9)
+        level[`${mode}/${texture}`] = rms(out) / rms(xs)
+      }
+      const db = (a, b) => 20 * Math.log10(a / b)
+      expect(level['0/0'], name).toBeGreaterThan(0.2)
+      expect(db(level['0/1'], level['0/0']), name).toBeGreaterThan(0)
+      expect(db(level['0/1'], level['0/0']), name).toBeLessThan(8)
+      expect(db(level['0/0.5'], level['0/0']), name).toBeLessThan(8)
+      expect(db(level['1/1'], level['0/1']), name).toBeGreaterThan(-20)
+      expect(db(level['1/1'], level['0/1']), name).toBeLessThan(-9)
+    }
+  })
+
+  it('passes the input unchanged at mix 0 and only grains at mix 1', async () => {
+    const xs = sineWave(330, 1)
+    const dry = play(await granular({ mix: 0 }), xs)
+    expect(span(xs)).toBeGreaterThan(4)
+    expect(worstDiff(dry, xs)).toBeLessThan(1e-5)
+    // Steady 0.25 V: at mix 1 the output is 0 V between grains, so none of
+    // the input leaks through.
+    const wet = play(await granular({ mix: 1 }), steady(0.25, 5))
+    expect(wet.some((v) => v === 0)).toBe(true)
+    expect(wet.some((v) => v > 0.2)).toBe(true)
+  })
+
+  // The grains read at most 1.77 s back (0.5 s of spray plus a 250 ms
+  // reverse grain at four times the speed). So 2 s after the input stops,
+  // every grain reads silence and the output is exactly 0 V.
+  it('ends at exactly 0 V 2 s after the input stops, even at the longest reach', async () => {
+    const engine = await granular({ size: 1, texture: 1, mode: REVERSE, pitch: 4 })
+    const out = play(engine, concat(seededNoise(3), new Float32Array(seconds(5))))
+    expect(span(out.subarray(seconds(3), seconds(3.5)))).toBeGreaterThan(0.1)
+    expect(out.subarray(seconds(5)).every((v) => v === 0)).toBe(true)
+  })
+
+  it('holds the recording while IN2 is high, and records again when it falls', async () => {
+    const [f1, f2] = [1000, 1500]
+    const engine = await granular({ size: 1 })
+    const cv = concat(sineWave(f1, 2), sineWave(f2, 6))
+    const freeze = concat(new Float32Array(seconds(2)), steady(5, 3), new Float32Array(seconds(3)))
+    const out = play(engine, cv, { freeze })
+    const held = out.subarray(seconds(3), seconds(5))
+    const after = out.subarray(seconds(7), seconds(8))
+    expect(span(held)).toBeGreaterThan(0.5)
+    expect(span(after)).toBeGreaterThan(0.5)
+    expect(powerAt(held, f1, SR)).toBeGreaterThan(100 * powerAt(held, f2, SR))
+    expect(powerAt(after, f2, SR)).toBeGreaterThan(100 * powerAt(after, f1, SR))
+  })
+
+  // The bench clock at 120 BPM, 99 % wide, holds the recording except for
+  // 5 ms each half second. Silence that follows plays on from the held
+  // audio; with IN2 off, the output ends at 0 V.
+  it('keeps playing held audio with the bench clock at 120 BPM on IN2', async () => {
+    const tail = {}
+    for (const clocked of [false, true]) {
+      const engine = await granular({ size: 1, texture: 0.5 })
+      engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+      render(engine, 2)
+      if (clocked) engine.setSource(IN2, 'clock', { width: 99 })
+      engine.setSource(CV, 'off')
+      render(engine, 2.5)
+      tail[clocked] = render(engine, 1)
+    }
+    expect(tail[false].every((v) => v === 0)).toBe(true)
+    expect(span(tail[true])).toBeGreaterThan(0.5)
+  })
+
+  // Each rising edge on IN1 starts a grain of one grain length: with the
+  // bench clock at 120 BPM and steady DC in, the output is never 0 V for
+  // the 250 ms after an edge. Stochastic grains (0.4 per grain length)
+  // cover only a third of the time, so without the trigger such a run
+  // after every edge does not happen. The LED flashes at each new grain.
+  it('starts a grain at each clock edge on IN1, at 120 BPM', async () => {
+    const engine = await granular({ size: 1 })
+    const life = lifeOf(1, SR)
+    engine.setSource(CV, 'voltage', { volts: 0.25 })
+    engine.setSource(IN1, 'clock')
+    const blocks = Math.ceil(seconds(6) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const clock = new Float32Array(blocks * BLOCK)
+    const lights = []
+    for (let b = 0; b < blocks; b++) {
+      out.set(engine.process()[0].buf, b * BLOCK)
+      clock.set(engine.inputs[IN1].buf, b * BLOCK)
+      lights.push(engine.lights()[0])
+    }
+    // The first edge is at 0.5 s: the clock is high at sample 0, and a
+    // trigger that starts high gives no edge.
+    const edges = risingEdges(clock)
+    expect(edges.length).toBe(11)
+    for (const e of edges) {
+      expect(out.subarray(e + 1, e + life - 1).every((v) => v !== 0)).toBe(true)
+      // ledFlash is 1 at the spawn and loses 1/e in 13 ms (12 Hz).
+      expect(lights[Math.floor(e / BLOCK)]).toBeGreaterThan(0.7)
+    }
+  })
+
+  // Press and release the Character button: one block down, one up.
+  function pressMode(engine) {
+    engine.setControl(MODE, 1)
+    render(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    render(engine, BLOCK / SR)
+  }
+
+  it('steps the character with the button, and the setting and the button share it', async () => {
+    const engine = await granular()
+    // A Rack BooleanTrigger starts high, so the button needs one block up
+    // before its first press.
+    render(engine, BLOCK / SR)
+    for (const want of [PERC, REVERSE, SMOOTH]) {
+      pressMode(engine)
+      expect(engine.settings()[MODE_SETTING]).toBe(want)
+    }
+    engine.setSetting(MODE_SETTING, REVERSE)
+    pressMode(engine)
+    expect(engine.settings()[MODE_SETTING]).toBe(SMOOTH)
+  })
+
+  it('plays on after a NaN on IN1 or IN2, in each character', async () => {
+    for (const mode of [SMOOTH, PERC, REVERSE]) {
+      for (const jack of [IN1, IN2]) {
+        const engine = await granular({ mode, texture: 0.5, mix: 1 })
+        engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+        render(engine, 1)
+        engine.setSource(jack, 'voltage', { volts: NaN })
+        const bad = render(engine, 0.2)
+        expect(bad.every(Number.isFinite), `mode ${mode} jack ${jack}`).toBe(true)
+        engine.setSource(jack, 'off')
+        const out = render(engine, 1)
+        expect(out.every(Number.isFinite), `mode ${mode} jack ${jack}`).toBe(true)
+        expect(span(out), `mode ${mode} jack ${jack}`).toBeGreaterThan(mode === PERC ? 0.2 : 1)
+        expect(shareAbove(out, 4.9), `mode ${mode} jack ${jack}`).toBe(0)
+      }
+    }
+  })
+
+  // Not seen from the output: the core now snaps its smoothers to their
+  // targets, so a texture, mix or pitch back at 0 no longer leaves them in
+  // the subnormal range (the host measurement found all three at about
+  // 2e-43 after 60 s), and it clamps NaN parameters, which the glue never
+  // sends.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

@@ -1,13 +1,11 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <GranularCore.h>  // Shared granular DSP (also used by mod2-granular firmware)
 
 /*
 	Granular — live-buffer granular delay / cloud textures.
 
-	Port of firmwares/mod2-granular/mod2-granular.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-granular/mod2-granular.ino (HAGIWO Mod2,
+	RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Granular firmware:
@@ -25,12 +23,26 @@
 	physically-present controls here. Wet/dry (hold BUTTON + POT1) becomes the
 	dead third knob's proper Mix control; grain pitch (hold BUTTON + POT2), which
 	has no spare knob on the 4 HP panel, lives in the right-click context menu
-	(same approach as mod2-comb's damping). The record buffer is sized for Rack's
-	engine rate. The grain character persists in the patch (firmware: flash).
+	(same approach as mod2-comb's damping). The menu slider is continuous, but
+	the core snaps it to the same five pitches as the firmware. With no shift
+	layer, the size and texture knobs need no pickup. The grain character
+	persists in the patch (firmware: flash). Also:
+	- The button changes the character when it goes down. The firmware acts
+	  when a short press (under 600 ms, no pot moved) comes up.
+	- The LED only flickers per grain. The firmware also blinks the new
+	  character's number (1 to 3 flashes) after a press.
+	- The audio input has no DC blocker. The firmware needs one to remove the
+	  ADC's bias; a Rack signal has none.
+	- IN1 fires on a rise through 1 V (Schmitt trigger, 0.1 V to rearm), and
+	  IN2 freezes above 1 V. The firmware reads both jacks as digital pins.
+	- The record buffer holds 4.8 s at Rack's engine rate, as the firmware's
+	  holds 4.8 s at 36,621 Hz. Grain lengths, spawn rates, spray and pitch
+	  are set in seconds and semitones, so they match the firmware at any
+	  rate.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-granular/mod2-granular.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-granular/mod2-granular.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */

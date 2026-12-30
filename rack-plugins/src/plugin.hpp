@@ -148,6 +148,7 @@ extern Model* modelKarplus;
 extern Model* modelReverb;
 extern Model* modelDelay;
 extern Model* modelGlitchDelay;
+extern Model* modelGranular;
 // WIP: Claude-generated maddie synths originals, excluded from the build.
 // See the matching WIP block in plugin.cpp for how to re-enable one.
 // extern Model* modelTapeEcho;
@@ -158,7 +159,6 @@ extern Model* modelGlitchDelay;
 // extern Model* modelReverseDelay;
 // extern Model* modelGlitchDelay;
 // extern Model* modelReverb;
-// extern Model* modelGranular;
 // extern Model* modelPitchShifter;
 // extern Model* modelSpectralFreeze;
 // extern Model* modelFx;

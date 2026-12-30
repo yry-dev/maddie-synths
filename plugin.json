@@ -552,6 +552,17 @@
         "Effect",
         "Granular"
       ]
+    },
+    {
+      "slug": "mod2-granular",
+      "name": "Granular",
+      "description": "Live-buffer granular processor: up to eight grains of 10 to 250 ms, read from the last 1.8 s of a 4.8 s recording, with a texture knob that raises the grain rate, the position spray and the pitch jitter together. Smooth, percussive and reverse grains, grain pitch in octaves and fifths, a trigger input that adds a grain on each clock and a freeze gate that holds the recording. Port of the mod2-granular firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Granular",
+        "Effect",
+        "Delay"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -609,17 +620,6 @@
         "Delay",
         "Effect",
         "Granular"
-      ]
-    },
-    {
-      "slug": "mod2-granular",
-      "name": "Granular",
-      "description": "Live-buffer granular delay / cloud textures. Port of the mod2-granular firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Granular",
-        "Effect",
-        "Delay"
       ]
     },
     {
