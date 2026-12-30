@@ -202,7 +202,7 @@ inline bool fxGateIsBypass(uint8_t algo) {
 // Shift stop where a full-scale input at the center knobs would clip more
 // often than with no trim. To reach the band, Ring Mod now clips a
 // full-scale sine on 5 to 13 % of its samples (none before) and Chorus on
-// up to 1.7 %. A cut goes as far as the band allows where it takes peaks
+// up to 1.9 %. A cut goes as far as the band allows where it takes peaks
 // off (Phaser, Reverb).
 //
 // Average level before the trim, dB at 36,621 Hz (48 kHz where it differs
@@ -227,7 +227,10 @@ inline bool fxGateIsBypass(uint8_t algo) {
 //   Ring Mod     -5.5 -4.9 -5.5 (-5.2)      +2.7  -2.8 -2.2 -2.8 (-2.5)
 //   Wavefolder   +0.9 +0.9 +0.3             -0.5  +0.4 +0.4 -0.2
 //   Reverb       -1.6 -2.0 (-1.4 -1.9)      -0.8  -2.4 -2.8 (-2.2 -2.7); a
-//                                             saw peaked at 1.15, now 1.05
+//                                             saw peaked at 1.15, now 1.05.
+//                                             An average over 4 s: its
+//                                             modulation moves a 1 s
+//                                             reading by about 1 dB
 //   Freeze       -0.3 0.0 -0.8              0
 //   Glitch Delay -0.3 (-1.0 to -1.2)        0
 //   Karplus      -2.3 +2.6 -1.8             +2.0 -2.5 +2.0  -0.3 +0.1 +0.2
@@ -239,7 +242,8 @@ inline bool fxGateIsBypass(uint8_t algo) {
 // test tone sits on one of its modes at the center knob (sine +6.1 dB, saw
 // +5.8 dB, noise -28.4 dB); a sine off the modes reads -25 to -57 dB. Its
 // trim stays 1. Resonator Comb misses the band at -4.1 dB: noise in it
-// peaks at 0.78 of full scale, so +1.5 dB is as far as it goes.
+// peaks at 0.78 of full scale before the trim and at 0.92 after it, so
+// +1.5 dB is as far as it goes.
 //
 // A strike (Resonator; Karplus Pluck and Drone), 4 a second with no input,
 // is compared by its peak, not its RMS: its peak stands about 23 dB above
