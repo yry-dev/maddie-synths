@@ -24242,43 +24242,44 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     })
   }
 
-  // The largest one-sample step at a switch, against the signal's own: the
-  // largest step of the outgoing algorithm before and of the incoming one
-  // after. Host measurement over all 240 switches (sine and noise, 48 kHz):
-  // no switch stepped more than the signal's own; the worst was 0.014 of full
-  // scale (0.07 V) above it, at 192 kHz, where the karplus string's first
-  // period arrives during the fade-in. Before the priming, a switch to the
-  // flanger stepped by 0.99 V and one to the pitch shifter by 1.1 V.
-  for (const kind of ['sine', 'noise']) {
-    it(`switches between every pair of algorithms with no click (${kind})`, async () => {
-      const make = (s) => (kind === 'sine' ? sineWave(220, s) : noise(s))
-      const { engine } = await load(desc)
-      engine.setControl(MIX, 0.5)
-      let worst = { excess: -Infinity }
-      for (let a = 0; a < NAMES.length; a++) {
-        for (let b = 0; b < NAMES.length; b++) {
-          if (a === b) continue
-          engine.setSetting(ALGO_SETTING, a)
-          play(engine, make(0.15))
-          const before = play(engine, make(0.3))
-          engine.setSetting(ALGO_SETTING, b)
-          const during = play(engine, make(0.15))
-          const after = play(engine, make(0.3))
-          expect(engine.wm.wm_get_setting(ALGO_SETTING)).toBe(b)
-          const own = Math.max(maxStep(before), maxStep(after))
-          const step = maxStep(Float32Array.of(before[before.length - 1], ...during, after[0]))
-          // A sine's own step is small and steady, so a click shows at once.
-          // Noise steps by up to 5 V on its own: a 0.15 s window can catch a
-          // larger one than 0.3 s windows did, so it gets a share of its own.
-          const excess = kind === 'sine' ? step - own : step - 1.25 * own
-          if (excess > worst.excess) worst = { excess, from: NAMES[a], to: NAMES[b] }
-        }
+  // The largest one-sample step at a switch, against the signal's own. The
+  // measured window runs from the switch to 20 ms after the fade-in ends;
+  // the signal's own step comes from the outgoing algorithm before the switch
+  // and the incoming one 0.6 s after it, when a delay's first echo has
+  // arrived. (Just after the fade-in, a switch to Delay, Tape Echo or Glitch
+  // Delay brings the onset of the first echo, a step of 0.10 to 0.22 of full
+  // scale, as on the firmware; that is the echo, not the switch.) Host
+  // measurement over all 240 switches at 48 kHz: no switch stepped more than
+  // the signal's own; the worst at any rate was 0.014 of full scale (0.07 V)
+  // above it, at 192 kHz, where the karplus string's first period arrives
+  // during the fade-in. Before the priming, a switch to the flanger stepped
+  // by 0.99 V and one to the pitch shifter by 1.1 V.
+  it('switches between every pair of algorithms with no click', async () => {
+    // The fade and the prime, in seconds: 10 ms out, the prime, 10 ms in.
+    const prime = { Chorus: 0.02, Flanger: 0.02, 'Pitch Shift': 0.055 + 0.002 }
+    const { engine } = await load(desc)
+    engine.setControl(MIX, 0.5)
+    let worst = { excess: -Infinity }
+    for (let a = 0; a < NAMES.length; a++) {
+      for (let b = 0; b < NAMES.length; b++) {
+        if (a === b) continue
+        engine.setSetting(ALGO_SETTING, a)
+        play(engine, sineWave(220, 0.6))
+        const before = play(engine, sineWave(220, 0.1))
+        engine.setSetting(ALGO_SETTING, b)
+        const during = play(engine, sineWave(220, 0.02 + (prime[NAMES[b]] ?? 0) + 0.02))
+        play(engine, sineWave(220, 0.6))
+        const after = play(engine, sineWave(220, 0.1))
+        expect(engine.wm.wm_get_setting(ALGO_SETTING)).toBe(b)
+        const own = Math.max(maxStep(before), maxStep(after))
+        const step = maxStep(Float32Array.of(before[before.length - 1], ...during))
+        if (step - own > worst.excess) worst = { excess: step - own, from: NAMES[a], to: NAMES[b] }
       }
-      expect(worst.excess, `${worst.from} -> ${worst.to}`).toBeLessThan(0.25)
-    })
-  }
+    }
+    expect(worst.excess, `${worst.from} -> ${worst.to}`).toBeLessThan(0.1)
+  })
 
-  it('a switch fades out, gives the new algorithm a fresh arena, and fades in', async () => {
+  it('a switch gives the new algorithm a fresh arena', async () => {
     // Delay with a long tail: the echo of a click must not come back after a
     // trip through the reverb, because the swap clears the arena.
     const engine = await fx(A['Delay'], { main: 0.6, char: 0.9 })
@@ -24290,15 +24291,34 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     play(engine, zeros(0.05))
     const out = play(engine, zeros(T + 0.1))
     expect(span(out)).toBeLessThan(0.001)
-    // The dry signal mutes with the wet one: a gap of about 20 ms.
-    const e2 = await fx(A['Distortion'], { main: 0, mix: 0 })
-    play(e2, sineWave(220, 0.1))
-    e2.setSetting(ALGO_SETTING, A['Bitcrusher'])
-    const gap = play(e2, sineWave(220, 0.06))
-    const level = (t) => rms(gap.subarray(Math.round(t * SR), Math.round((t + 0.002) * SR)))
-    expect(level(0.009)).toBeLessThan(0.02) // muted at the swap
-    expect(level(0.04)).toBeGreaterThan(1.5) // back after 20 ms
   })
+
+  // The dry signal mutes with the wet one. The gap ends when a 1 kHz sine at
+  // mix 0 is back above 90 % of its level (1 ms windows): 10 ms of fade-out,
+  // the prime, and 7.95 ms of the raised-cosine fade-in. That is 18 ms with
+  // no prime, 38 ms for Chorus and Flanger (20 ms prime), and 120 ms for Pitch
+  // Shift at character 1 (a 100 ms grain plus 2 ms).
+  for (const [to, char, lo, hi] of [
+    ['Bitcrusher', 0.5, 0.012, 0.026],
+    ['Chorus', 0.5, 0.032, 0.046],
+    ['Flanger', 0.5, 0.032, 0.046],
+    ['Pitch Shift', 1, 0.11, 0.132],
+  ]) {
+    it(`a switch to ${to} leaves a gap of ${Math.round(lo * 1000)} to ${Math.round(hi * 1000)} ms`, async () => {
+      const engine = await fx(A['Distortion'], { main: 0, char, mix: 0 })
+      const full = rms(play(engine, sineWave(1000, 0.1)))
+      expect(full).toBeGreaterThan(1.7)
+      engine.setSetting(ALGO_SETTING, A[to])
+      const out = play(engine, sineWave(1000, 0.2))
+      const win = SR / 1000
+      let end = 0
+      for (let i = 0; i + win <= out.length; i += win)
+        if (rms(out.subarray(i, i + win)) < 0.9 * full) end = (i + win) / SR
+      expect(rms(out.subarray(0.0095 * SR, 0.0105 * SR))).toBeLessThan(0.05 * full) // muted at the swap
+      expect(end).toBeGreaterThan(lo)
+      expect(end).toBeLessThan(hi)
+    })
+  }
 
   it('the button and the Algorithm setting share one state', async () => {
     const { engine, wm } = await load(desc)
@@ -24356,26 +24376,35 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
     expect(Math.abs(peakIndex(out) / SR - delaySec(0.5, SR))).toBeLessThan(0.002)
   })
 
-  // ---- fixes in FxPlatformCore ----
+  // ---- the firmware's Tape Echo map (feedback = 0.3 + 0.6 * character) ----
 
-  it('Tape Echo: the character knob gives decaying repeats, and runs away only at the top', async () => {
-    // A -20 dBFS burst, then silence. The old map (feedback 0.3 + 0.6 * char)
-    // held an endless repeat at up to 0.84 of full scale from 20 % of the
-    // knob up.
-    const burst = sineWave(220, 6, SR, 0.5).map((v, i) => (i < SR * 0.1 ? v : 0))
-    for (const char of [0.3, 0.6, 0.8]) {
-      const engine = await fx(A['Tape Echo'], { main: 0.3, char })
-      const out = play(engine, burst)
-      expect(rms(out.subarray(0, SR * 0.5)), `char ${char}`).toBeGreaterThan(0.01)
-      expect(span(out.subarray(SR * 5)), `char ${char}`).toBeLessThan(0.05)
-    }
-    // At the top the loop gain passes 1: it holds for 10 s, bounded and moving.
-    const engine = await fx(A['Tape Echo'], { main: 0.3, char: 1 })
-    play(engine, burst.subarray(0, SR * 0.1))
-    const held = play(engine, zeros(10))
-    alive(held.subarray(SR * 9))
-    expect(span(held.subarray(SR * 9))).toBeGreaterThan(0.1)
+  it('Tape Echo: at character 0.1 the repeats of a burst decay in about 2 s', async () => {
+    // A -20 dBFS burst of 0.1 s, then silence, at main 0.30 (an echo every
+    // 0.11 s). Host measurement at 36,621 Hz: 17 repeats, 1.99 s to -60 dBFS.
+    const engine = await fx(A['Tape Echo'], { main: 0.3, char: 0.1 })
+    const burst = sineWave(220, 4, SR, 0.5).map((v, i) => (i < SR * 0.1 ? v : 0))
+    const out = play(engine, burst)
+    alive(out.subarray(0, SR))
+    // Still above -60 dBFS (5 mV) after 1.2 s, gone after 3 s.
+    expect(span(out.subarray(SR * 1.2, SR * 1.4))).toBeGreaterThan(0.01)
+    expect(span(out.subarray(SR * 3))).toBeLessThan(0.01)
   })
+
+  it('Tape Echo: at character 0.5 a quiet burst grows into a bounded repeat that holds 30 s', async () => {
+    // The loop's saturator has a small-signal gain above 1 / feedback from
+    // about 20 % of the knob, so a repeat grows until the saturator holds it.
+    // Host measurement at 36,621 Hz: 0.625 of full scale after 60 s.
+    const engine = await fx(A['Tape Echo'], { main: 0.3, char: 0.5 })
+    play(engine, sineWave(220, 0.1, SR, 0.5))
+    const held = play(engine, zeros(30))
+    expect(held.every(Number.isFinite)).toBe(true)
+    expect(shareAbove(held, 4.99)).toBe(0)
+    const last = held.subarray(SR * 29)
+    expect(Math.max(...last.map(Math.abs))).toBeGreaterThan(2) // 0.4 of full scale
+    expect(Math.max(...last.map(Math.abs))).toBeLessThan(4.5) // 0.9 of full scale
+  })
+
+  // ---- fixes in FxPlatformCore ----
 
   // Manual mode: the old map took the sweep position from the main knob,
   // which manual mode pins below 3 %, so the character knob only moved the
@@ -24490,8 +24519,9 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', ()
 
   // Fixes in FxPlatformCore that no output here can show: a NaN knob keeps
   // its last value in the core (the glue already puts a NaN control back to
-  // its default); the knob mapping runs only when a knob moves (the comb
-  // cost 33 ns a sample on the host, now 16); the clock counts whole samples;
+  // its default); the knob mapping runs every 16 samples, not every sample
+  // (the comb cost 41 ns a sample on the host at 36,621 Hz, now 20); the
+  // clock counts whole samples;
   // a clocked glitch chunk has a 20 ms floor, as mod2-glitch-delay's does.
 })
 

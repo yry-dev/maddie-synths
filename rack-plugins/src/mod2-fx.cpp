@@ -22,11 +22,36 @@
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
 		OUT       -> audio output
 
+	What IN1 (edge) and IN2 (gate, above 1 V) do in each algorithm:
+		Delay         IN1 clock (main knob picks a ratio)  IN2 hold
+		Distortion    IN1 unused                           IN2 bypass
+		Bitcrusher    IN1 unused                           IN2 bypass
+		Chorus        IN1 unused                           IN2 bypass
+		Resonator     IN1 strike                           IN2 damp
+		Tape Echo     IN1 clock                            IN2 tape-stop splice
+		Flanger       IN1 restart the sweep                IN2 bypass
+		Phaser        IN1 restart the sweep                IN2 bypass
+		Ring Mod      IN1 sync the carrier                 IN2 octave down
+		Wavefolder    IN1 unused                           IN2 bypass
+		Reverb        IN1 unused                           IN2 freeze the tail
+		Freeze        IN1 recapture                        IN2 freeze
+		Glitch Delay  IN1 clock                            IN2 force a glitch
+		Karplus       IN1 pluck                            IN2 mute
+		Comb          IN1 unused                           IN2 choke the feedback
+		Pitch Shift   IN1 unused                           IN2 bypass
+	Three differ from the single modules: Freeze (mod2-freeze freezes on IN1
+	and recaptures on IN2), Pitch Shift (mod2-pitch-shifter drops an octave on
+	IN2) and Bitcrusher (mod2-bitcrusher clocks the crusher from IN1). Every
+	IN1 edge also measures the clock period, in every algorithm: after a
+	switch to Delay, Tape Echo or Glitch Delay, the interval of the last
+	strikes or plucks sets the time until 3.75 s pass with no edge.
+
 	Only one algorithm runs at a time; all of them share a single int16 arena
 	(2.5 s at the engine rate) that the platform hands to whichever core is
 	active. A switch fades out over 10 ms, clears the arena, lets the new core
 	fill its short delay line muted, and fades in over 10 ms: a gap of 20 to
-	122 ms with no click. The algorithm and every sub-mode persist in the
+	122 ms. The fade itself does not click; a switch to a delay then brings
+	the first echo of the input. The algorithm and every sub-mode persist in the
 	patch (firmware: flash).
 
 	Divergences from the firmware:
@@ -34,6 +59,8 @@
 	  audio input) and sets the mix with BUTTON held and POT1 turned, then
 	  holds POT1's main value until the pot comes back to it (pickup). Here
 	  POT1 is always the main parameter.
+	- The knobs are not smoothed. The firmware smooths POT1 and POT2 with a
+	  one-pole (0.2 per pass of loop()).
 	- The button steps the algorithm when it goes down. The firmware acts on
 	  the release of a press shorter than 350 ms; a press of 800 ms or longer
 	  fires the per-algorithm action (the next sub-mode), which is a context

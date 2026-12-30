@@ -33,10 +33,12 @@
 // until its short delay line holds audio (chorus and flanger 20 ms, pitch
 // shift one grain, others not at all; see primeSec()), and fades in over
 // 10 ms. The dry signal is muted with the wet one, so a switch leaves a gap
-// of 20 to 122 ms. With a steady sine or noise at the input, no switch steps
-// the output by more than the signal's own largest step plus 0.014 (of full
-// scale; the karplus string's first period at 192 kHz, measured on the
-// host). This "all-members + one arena" layout was chosen over a union because
+// of 20 to 122 ms. With a steady sine or noise at the input, the fade and the
+// prime step the output by no more than the signal's own largest step plus
+// 0.014 of full scale (the karplus string's first period at 192 kHz,
+// measured on the host). After the fade-in, a switch to Delay, Tape Echo or
+// Glitch Delay brings the onset of the first echo of the input, a step of
+// 0.10 to 0.22 of full scale, as before. This "all-members + one arena" layout was chosen over a union because
 // the per-core state is small enough that the union saves little, keeps the
 // code trivially safe (no manual lifetime management / placement-new), and the
 // firmware still fits RP2350 RAM once the arena is bounded (see kFxArenaSec).
@@ -230,18 +232,20 @@ struct FxPlatformCore {
   bool  clockValid = false;
 
   // ---- control mapping cache ----
-  // applyParams() maps the knobs through powf/log2f mappers. It runs only
-  // when an input to those mappers moves; on other samples only the mix and
-  // the gate go to the core. Without the cache the comb cost 33 ns a sample
-  // on the host against 11 ns for the bare core.
+  // applyParams() maps the knobs through powf/log2f mappers. They run once
+  // every kMapEvery samples, and at once on a change of algorithm, sub-mode,
+  // clock period or dt; on other samples only the mix and the gate go to the
+  // core. A threshold on knob travel saved nothing on the hardware: the ADC
+  // noise on a still pot crossed it on nearly every sample. Run on every
+  // sample, the mappers made the comb cost 33 ns a sample on the host, against
+  // 11 ns for the bare core.
+  static constexpr uint8_t kMapEvery = 16;  // 0.44 ms at 36,621 Hz
   bool paramsDirty = true;
-  float mappedPot1 = -1.0f, mappedPot2 = -1.0f, mappedDt = -1.0f;
+  uint8_t mapCountdown = 0;
+  float mappedDt = -1.0f;
   float mappedPeriod = -1.0f;
   uint8_t mappedMode = 0xFF;
   bool mappedClock = false;
-  // A knob move smaller than this keeps the cached mapping: 1/10 of one
-  // count of the hardware's 10-bit pot.
-  static constexpr float kCtlStep = 1e-4f;
 
   // ---- LED activity follower (uniform across every algorithm) ----
   float ledEnv = 0.0f;
@@ -415,20 +419,21 @@ struct FxPlatformCore {
   }
 
   // Map the two normalised controls + wet + gate onto the active core's own
-  // parameters. Called every sample; the mapping itself runs only when one of
-  // its inputs moves (see paramsDirty), the mix and the gate every time.
+  // parameters. Called every sample; the mapping itself runs every kMapEvery
+  // samples or at once on a discrete change (see paramsDirty), the mix and
+  // the gate every time. A knob therefore moves the core in steps of 0.44 ms
+  // at the hardware rate; the cores smooth their parameters.
   void applyParams(float dt) {
     const uint8_t m = modeOf[algo];
-    if (!paramsDirty &&
-        (fabsf(pot1 - mappedPot1) > kCtlStep || fabsf(pot2 - mappedPot2) > kCtlStep ||
-         dt != mappedDt || m != mappedMode || clockValid != mappedClock ||
-         clockPeriod != mappedPeriod))
+    if (dt != mappedDt || m != mappedMode || clockValid != mappedClock ||
+        clockPeriod != mappedPeriod || mapCountdown == 0)
       paramsDirty = true;
+    else
+      mapCountdown--;
     if (paramsDirty) {
       mapParams(dt);
       paramsDirty = false;
-      mappedPot1 = pot1;
-      mappedPot2 = pot2;
+      mapCountdown = kMapEvery - 1;
       mappedDt = dt;
       mappedMode = m;
       mappedClock = clockValid;
@@ -504,25 +509,23 @@ struct FxPlatformCore {
         resonator.mode = m;
         break;
 
-      case FX_TAPE: {
+      case FX_TAPE:
         tape.timeSec = clockValid
                          ? clampf(clockPeriod * delayFxClockRatio(pot1), 0.010f, maxSec)
                          : tapeEchoTimeSec(pot1, maxSec);
         // Worn tape gives more repeats: the character knob raises the age and
-        // the loop gain together. The loop's saturator has a small-signal gain
-        // of (1.5 + 2 age)(1 + 1.5 age) / tanh(1.5 + 2 age): 1.65 at age 0 and
-        // 8.75 at age 1 (see tapeEchoFeedback()). The old map, feedback =
-        // 0.3 + 0.6 * character, ignored it: from 20 % of the knob a -20 dBFS
-        // burst grew into an endless repeat at up to 0.84 of full scale. The
-        // feedback now divides that gain out, so the small-signal loop gain is
-        // 0.3 .. 1.05 and the tape runs away only at the top of the knob, as
-        // the delay does.
+        // the feedback together. This is the firmware's map and its sound.
+        // The loop's saturator has a small-signal gain of (1.5 + 2 age) *
+        // (1 + 1.5 age) / tanh(1.5 + 2 age), 1.65 at age 0 and 8.75 at age 1
+        // (see tapeEchoFeedback()). So from about 20 % of the knob a quiet
+        // repeat grows until the saturator holds it, and the loop sustains
+        // (about 0.6 of full scale at 50 %, measured at 36,621 Hz); below that
+        // the repeats decay. Whether the map should keep the loop gain below 1
+        // over more of the knob is the owner's open decision; mod2-tape-echo
+        // has the same loop.
         tape.age = pot2;
-        const float hard = 1.5f + 2.0f * pot2;
-        const float satGain = hard * (1.0f + 1.5f * pot2) / tanhf(hard);
-        tape.feedback = (0.30f + 0.75f * pot2) / satGain;
+        tape.feedback = 0.30f + 0.60f * pot2;
         break;
-      }
 
       case FX_FLANGER:
         // Manual mode (the main knob fully down): the character knob sweeps by
