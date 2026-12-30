@@ -19196,6 +19196,518 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-delay'))('mod2-delay behavio
   })
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-glitch-delay'))('mod2-glitch-delay behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-glitch-delay')
+  const [TIME, CHAOS, MIX, PALETTE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [PALETTE_SETTING, FEEDBACK_SETTING, DET_SETTING] = [0, 1, 2]
+  const [SKIPS, REVERSE, STUTTER, ALL] = [0, 1, 2, 3]
+  const saw = (level = 4) => ['audio', { wave: 0, pitch: 110, level, mode: 0 }]
+
+  // The control laws, as the core's mappers state them. The delay time, which
+  // is also the chunk length, runs from 20 ms to 4 s on an exponential curve.
+  // The feedback setting's step is a tenth of the Rack slider, and the loop
+  // gain is 0.98 times the slider. With the deterministic loop off, a chunk
+  // glitches with a chance of 0.9 * chaos, and the palette's weights then
+  // pick the kind (core table kGlitchPaletteWeights, rows: skip, reverse,
+  // stutter, tape cut).
+  const timeSec = (knob) => 0.02 * 200 ** knob
+  const loopGain = (step) => (0.98 * step) / 10
+  const WEIGHTS = {
+    [SKIPS]: [0.7, 0, 0, 0.3],
+    [REVERSE]: [0.15, 0.8, 0, 0.05],
+    [STUTTER]: [0.05, 0, 0.7, 0.25],
+    [ALL]: [0.3, 0.25, 0.25, 0.2],
+  }
+
+  // feedback is the Feedback setting's step: 0 to 10, each 10 %.
+  async function glitch({
+    time = 0.3,
+    chaos = 0,
+    mix = 1,
+    palette = ALL,
+    feedback = 0,
+    det = 0,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(CHAOS, chaos)
+    engine.setControl(MIX, mix)
+    engine.setSetting(PALETTE_SETTING, palette)
+    engine.setSetting(FEEDBACK_SETTING, feedback)
+    engine.setSetting(DET_SETTING, det)
+    return engine
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources. `in1` and `in2` give IN1 and IN2 (an array, or one voltage for
+  // the whole run); they are low otherwise. Returns the output, with the LED
+  // after each block as `.lights`.
+  function play(engine, xs, { in1 = 0, in2 = 0 } = {}) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    const fillJack = (jack, v, i, n) => {
+      const buf = engine.inputs[jack].buf
+      if (typeof v === 'number') buf.fill(v)
+      else {
+        buf.fill(0)
+        buf.set(v.subarray(i, i + n))
+      }
+    }
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      fillJack(IN1, in1, i, n)
+      fillJack(IN2, in2, i, n)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // The blocks where the LED starts a flash. A glitch sets it to full and it
+  // then falls to 0 in 50 ms, so it rises only when a new glitch starts.
+  function flashBlocks(lights) {
+    const at = []
+    for (let b = 0; b < lights.length; b++) if (lights[b] > (b ? lights[b - 1] : 0) + 0.1) at.push(b)
+    return at
+  }
+
+  // The taps one click made: the centroid of each run of samples above
+  // `level` volts, in ms after sample `start`. A tap between two samples
+  // splits the click over both, so the centroid is the fractional delay.
+  function tapsAfter(out, start, sampleRate, level = 0.01) {
+    const taps = []
+    let i = start
+    while (i < out.length) {
+      if (out[i] > level) {
+        let s = 0
+        let w = 0
+        while (i < out.length && out[i] > level) {
+          s += (i - start) * out[i]
+          w += out[i]
+          i++
+        }
+        taps.push(((s / w) * 1000) / sampleRate)
+      } else i++
+    }
+    return taps
+  }
+
+  // A rising ramp from -1.5 V to +1.5 V that starts again every second. The
+  // output then shows where the read head is and how fast it moves: the
+  // ramp's slope out of a plain read, minus the slope out of a reversed one.
+  // Small, so the soft clip on the write stays out of the way.
+  function ramp(sampleRate, seconds) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (let i = 0; i < xs.length; i++) xs[i] = 3 * ((i / sampleRate) % 1) - 1.5
+    return xs
+  }
+
+  // Share of 1 ms windows of the output whose slope, against the ramp's own
+  // slope, falls near each read speed: 1, -1, 0.5, 2. A window with a jump in
+  // it (a crossfade, a skip, the ramp starting again) counts for none.
+  function readSpeeds(out, sampleRate) {
+    const w = Math.round(sampleRate / 1000)
+    const own = (3 / sampleRate) * w
+    const near = { 1: 0, '-1': 0, 0.5: 0, 2: 0 }
+    let total = 0
+    for (let i = 0; i + w < out.length; i += w) {
+      let jump = false
+      for (let k = i + 1; k <= i + w; k++) if (Math.abs(out[k] - out[k - 1]) > 0.02) jump = true
+      total++
+      if (jump) continue
+      const r = (out[i + w] - out[i]) / own
+      for (const v of [1, -1, 0.5, 2]) if (Math.abs(r - v) < 0.15 * Math.abs(v)) near[v]++
+    }
+    for (const v in near) near[v] /= total
+    return near
+  }
+
+  it('starts with the audio source on the CV jack, IN1 and IN2 off, at All, 40 % feedback and the loop on', async () => {
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'audio'])
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([ALL, 4, 1])
+    // A fresh page plays the bench audio (its default: a plucked 110 Hz saw)
+    // through 166 ms chunks with some glitches: the output moves and is not
+    // the input.
+    engine.setSource(CV, 'audio', { wave: 0, pitch: 110, level: 5, mode: 1 })
+    const r = run(engine, 3)
+    expect(span(r.input)).toBeGreaterThan(5)
+    expect(span(r.out)).toBeGreaterThan(2)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(1)
+  })
+
+  // At chaos 0 it is a plain delay. The core reads the line before it writes
+  // the new sample, so the tap is the whole delay time, not one sample short.
+  for (const sampleRate of [SR, 44100]) {
+    it(`puts a click out at 0.02 * 200 ** knob s with chaos 0, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.2, 0.4, 0.6, 0.8]) {
+        const engine = await glitch({ time: knob, sampleRate })
+        const xs = new Float32Array(Math.round((timeSec(knob) + 0.05) * sampleRate))
+        xs[0] = 0.5
+        const taps = tapsAfter(play(engine, xs), 0, sampleRate)
+        expect(taps.length, `knob ${knob}`).toBe(1)
+        expect(Math.abs(taps[0] - timeSec(knob) * 1000), `knob ${knob}`).toBeLessThan(0.01)
+      }
+    })
+  }
+
+  it('holds the whole 4 s in its buffer at 192 kHz', async () => {
+    const sampleRate = 192000
+    const engine = await glitch({ time: 1, sampleRate })
+    const xs = new Float32Array(Math.round(4.05 * sampleRate))
+    xs[0] = 0.5
+    const taps = tapsAfter(play(engine, xs), 0, sampleRate)
+    expect(taps.length).toBe(1)
+    expect(Math.abs(taps[0] - 4000)).toBeLessThan(0.01)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats a click with each repeat 0.98 * step / 10 times the last, at ${sampleRate} Hz`, async () => {
+      // 20 ms is a whole number of samples at both rates, so each repeat
+      // lands on one sample plus the spread of the loop's low-pass; the sum
+      // of 9 samples holds it. The soft clip on the write takes 0.3 % off a
+      // 0.5 V click.
+      const d = Math.round(0.02 * sampleRate)
+      const tap = (out, c) => out.subarray(c - 4, c + 5).reduce((a, v) => a + v, 0)
+      for (const step of [2, 5, 8, 10]) {
+        const engine = await glitch({ time: 0, feedback: step, sampleRate })
+        const xs = new Float32Array(4 * d + 10)
+        xs[0] = 0.5
+        const out = play(engine, xs)
+        const [e1, e2, e3] = [tap(out, d), tap(out, 2 * d), tap(out, 3 * d)]
+        expect(e1, `step ${step}`).toBeGreaterThan(0.49)
+        expect(Math.abs(e2 / e1 - loopGain(step)), `step ${step}`).toBeLessThan(0.02 * loopGain(step))
+        // The int16 line truncates each sample: a small third repeat is up
+        // to 0.005 off.
+        expect(Math.abs(e3 / e2 - loopGain(step)), `step ${step}`).toBeLessThan(0.02 * loopGain(step) + 0.005)
+      }
+    })
+  }
+
+  // The loop low-pass keeps the hardware's response at every rate. On the
+  // hardware (36,621 Hz) its pole sits near 26.8 kHz, so a 10 kHz repeat
+  // loses 0.2 dB at 48 kHz and 44.1 kHz. Before the fix the same code made
+  // a 6 kHz low-pass at these rates: 1.3 to 1.8 dB lost on each repeat.
+  for (const sampleRate of [SR, 44100]) {
+    it(`keeps 10 kHz in the repeats, at ${sampleRate} Hz`, async () => {
+      const d = Math.round(0.02 * sampleRate)
+      const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+      const engine = await glitch({ time: 0, feedback: 10, sampleRate })
+      const xs = new Float32Array(4 * d)
+      for (let i = 0; i < d / 2; i++) xs[i] = 0.5 * Math.sin((2 * Math.PI * 10000 * i) / sampleRate)
+      const out = play(engine, xs)
+      const e1 = rms(out.subarray(d + 20, d + d / 2 - 20))
+      const e2 = rms(out.subarray(2 * d + 20, 2 * d + d / 2 - 20))
+      expect(e1).toBeGreaterThan(0.3)
+      const lossDb = 20 * Math.log10(e2 / e1 / loopGain(10))
+      expect(lossDb).toBeGreaterThan(-0.5)
+      expect(lossDb).toBeLessThan(0.05)
+    })
+  }
+
+  it('stays bounded and keeps moving for 10 s at 100 % feedback and full chaos', async () => {
+    for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+      const engine = await glitch({ chaos: 1, feedback: 10, palette })
+      engine.setSource(CV, ...saw(4))
+      const r = run(engine, 10)
+      const last = r.out.subarray(r.out.length - SR)
+      expect(span(r.input.subarray(r.input.length - SR))).toBeGreaterThan(7.9)
+      expect(last.every(Number.isFinite), `palette ${palette}`).toBe(true)
+      // The soft clip on the write holds the loop under full scale: with a
+      // 0.8 input and a loop gain of 0.98, softSat settles near 0.965, 4.83 V.
+      expect(Math.max(...last.map(Math.abs)), `palette ${palette}`).toBeLessThan(4.9)
+      expect(span(last), `palette ${palette}`).toBeGreaterThan(4)
+    }
+  })
+
+  it('is a plain delay at chaos 0: the LED never flashes, in each palette', async () => {
+    for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+      for (const det of [0, 1]) {
+        const engine = await glitch({ chaos: 0, palette, det })
+        const out = play(engine, ramp(SR, 10))
+        expect(
+          out.lights.every((l) => l === 0),
+          `palette ${palette} det ${det}`,
+        ).toBe(true)
+        const speeds = readSpeeds(out.subarray(SR), SR)
+        expect(speeds[1], `palette ${palette} det ${det}`).toBeGreaterThan(0.95)
+      }
+    }
+  })
+
+  // 60 s of 98 ms chunks is 612 chunks. A share near 0.45 then has a
+  // standard deviation of 0.02, so 0.08 is four of them.
+  it('glitches a share of 0.9 * chaos of the chunks with the deterministic loop off', async () => {
+    const chunks = 60 / timeSec(0.3)
+    for (const chaos of [0.25, 0.5, 1]) {
+      const engine = await glitch({ chaos })
+      const out = play(engine, new Float32Array(60 * SR))
+      const share = flashBlocks(out.lights).length / chunks
+      expect(Math.abs(share - 0.9 * chaos), `chaos ${chaos}`).toBeLessThan(0.08)
+    }
+  })
+
+  // The chunk is the delay time in seconds, counted in samples: each chunk
+  // lasts the same at any rate. A phase summed from dt in float drifted by up
+  // to 0.5 % (6.8 ms on a 4 s chunk at 48 kHz, 19 ms at 192 kHz).
+  for (const [sampleRate, knob] of [
+    [SR, 1],
+    [192000, 1],
+    [SR, 0.3],
+    [44100, 0.3],
+  ]) {
+    it(`makes each chunk ${Math.round(timeSec(knob) * 1000)} ms long at ${sampleRate} Hz (IN2 high: every boundary glitches)`, async () => {
+      const engine = await glitch({ time: knob, sampleRate })
+      const seconds = 4.5 * timeSec(knob)
+      const out = play(engine, new Float32Array(Math.round(seconds * sampleRate)), { in2: 5 })
+      const at = flashBlocks(out.lights)
+      expect(at.length).toBe(4)
+      const blockMs = (BLOCK / sampleRate) * 1000
+      for (let k = 1; k < at.length; k++) {
+        // The LED shows a flash at the end of the block it starts in: one
+        // block of jitter each.
+        expect(Math.abs((at[k] - at[k - 1]) * blockMs - timeSec(knob) * 1000)).toBeLessThan(blockMs + 0.01)
+      }
+      // The first boundary is one chunk after the start.
+      expect(Math.abs((at[0] + 1) * blockMs - timeSec(knob) * 1000)).toBeLessThan(blockMs + 0.01)
+      expect(Math.abs(((at[3] - at[0]) * blockMs) / 3 - timeSec(knob) * 1000)).toBeLessThan(blockMs / 2)
+    })
+  }
+
+  it('makes every chunk boundary a glitch while IN2 is high, and none at chaos 0 while it is low', async () => {
+    const engine = await glitch({ time: 0.3 })
+    const half = 20 * SR
+    const in2 = new Float32Array(2 * half)
+    in2.fill(5, 0, half)
+    const out = play(engine, new Float32Array(2 * half), { in2 })
+    const at = flashBlocks(out.lights)
+    const halfBlock = half / BLOCK
+    const chunks = 20 / timeSec(0.3)
+    expect(Math.abs(at.filter((b) => b < halfBlock).length - chunks)).toBeLessThan(1.5)
+    expect(at.filter((b) => b >= halfBlock).length).toBe(0)
+  })
+
+  it('repeats its glitch pattern every 16 chunks with the deterministic loop on, and not with it off', async () => {
+    const L = timeSec(0.3)
+    for (const det of [1, 0]) {
+      const engine = await glitch({ chaos: 0.6, det })
+      const out = play(engine, new Float32Array(Math.round(64 * L * SR + BLOCK)))
+      const blockSec = BLOCK / SR
+      // Chunk number of each flash: the k-th boundary is at k chunks.
+      const chunksHit = flashBlocks(out.lights).map((b) => Math.round(((b + 1) * blockSec) / L))
+      const loops = [0, 1, 2, 3].map((n) =>
+        chunksHit.filter((c) => c > n * 16 && c <= (n + 1) * 16).map((c) => c - n * 16),
+      )
+      expect(loops[0].length, `det ${det}`).toBeGreaterThan(3)
+      const same = loops.every((l) => JSON.stringify(l) === JSON.stringify(loops[0]))
+      expect(same, `det ${det}`).toBe(det === 1)
+    }
+  })
+
+  // wm_reset() reseeds the glitch generator, so a test can count on one
+  // fixed glitch sequence.
+  it('gives the same output after a reset, and on a second load', async () => {
+    const xs = ramp(SR, 3)
+    const engine = await glitch({ chaos: 1, feedback: 5 })
+    const a = play(engine, xs)
+    engine.wm.wm_reset()
+    engine.setSetting(DET_SETTING, 0)
+    engine.setSetting(FEEDBACK_SETTING, 5)
+    const b = play(engine, xs)
+    const c = play(await glitch({ chaos: 1, feedback: 5 }), xs)
+    expect(span(a)).toBeGreaterThan(2)
+    expect(flashBlocks(a.lights).length).toBeGreaterThan(10)
+    expect(worstDiff(a, c)).toBe(0)
+    expect(worstDiff(a, b)).toBe(0)
+  })
+
+  // Each palette's weights times 0.9 give the share of chunks of each kind.
+  // A reversed chunk reads the ramp backwards (speed -1), a tape cut at half
+  // or double speed, and the rest at speed 1. Crossfades and jumps take a few
+  // % of the windows, so the bounds are wide; 306 chunks give a standard
+  // deviation of at most 0.03.
+  it('plays each glitch kind in the share its palette weights give', async () => {
+    for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+      const engine = await glitch({ chaos: 1, palette })
+      const speeds = readSpeeds(play(engine, ramp(SR, 30)).subarray(SR), SR)
+      const [, rev, , tape] = WEIGHTS[palette].map((w) => 0.9 * w)
+      expect(Math.abs(speeds[-1] - rev), `palette ${palette} reverse`).toBeLessThan(0.1)
+      expect(Math.abs(speeds[0.5] - tape / 2), `palette ${palette} half speed`).toBeLessThan(0.06)
+      expect(Math.abs(speeds[2] - tape / 2), `palette ${palette} double speed`).toBeLessThan(0.06)
+      expect(speeds[1] + speeds[-1] + speeds[0.5] + speeds[2], `palette ${palette}`).toBeGreaterThan(0.8)
+    }
+  })
+
+  // A stutter chunk after a stutter chunk plays the same audio again: the
+  // output equals itself one chunk earlier. With the ramp, any other chunk
+  // differs from the one before by 3 V/s times the chunk, 0.29 V. A chunk
+  // repeats when it and the one before are both stutters: (0.9 * 0.7)^2 of
+  // the chunks in the Stutter palette, (0.9 * 0.25)^2 in All.
+  it('repeats a chunk in place on consecutive stutters', async () => {
+    const L = Math.round(timeSec(0.3) * SR)
+    for (const [palette, want] of [
+      [STUTTER, (0.9 * 0.7) ** 2],
+      [ALL, (0.9 * 0.25) ** 2],
+      [SKIPS, 0],
+    ]) {
+      const engine = await glitch({ chaos: 1, palette })
+      const out = play(engine, ramp(SR, 30))
+      let same = 0
+      let total = 0
+      for (let i = SR; i < out.length; i++) {
+        total++
+        if (Math.abs(out[i] - out[i - L]) < 0.01 && Math.abs(out[i] - out[i - 1]) < 0.02) same++
+      }
+      expect(Math.abs(same / total - want), `palette ${palette}`).toBeLessThan(0.1)
+    }
+  })
+
+  it('takes the chunk length from a 120 BPM clock on IN1, and goes back to the knob when it stops', async () => {
+    // Knob 0.5 picks a ratio of 2/3 of the 0.5 s period: 333 ms chunks. The
+    // knob alone gives 283 ms. IN2 high makes every boundary flash.
+    const engine = await glitch({ time: 0.5 })
+    engine.setSource(IN2, 'voltage', { volts: 5 })
+    engine.setSource(IN1, 'clock')
+    const blockMs = (BLOCK / SR) * 1000
+    const intervals = (lights) => {
+      const at = flashBlocks(lights)
+      return at.slice(1).map((b, k) => (b - at[k]) * blockMs)
+    }
+    // The first period is known at the second edge, 1 s in.
+    run(engine, 1.5)
+    const clocked = intervals(run(engine, 4).lights)
+    expect(clocked.length).toBeGreaterThan(9)
+    for (const ms of clocked) expect(Math.abs(ms - 333.33)).toBeLessThan(blockMs + 0.01)
+    // Clock off: four periods (2 s) later the knob's 283 ms is back.
+    engine.setSource(IN1, 'off')
+    run(engine, 2.5)
+    const free = intervals(run(engine, 3).lights)
+    for (const ms of free) expect(Math.abs(ms - timeSec(0.5) * 1000)).toBeLessThan(blockMs + 0.01)
+    // Other ratios of the same clock: 1/4 at knob 0 and 2 at knob 1.
+    for (const [knob, ms] of [
+      [0, 125],
+      [1, 1000],
+    ]) {
+      const e = await glitch({ time: knob })
+      e.setSource(IN2, 'voltage', { volts: 5 })
+      e.setSource(IN1, 'clock')
+      run(e, 1.5)
+      const got = intervals(run(e, 5).lights)
+      expect(got.length).toBeGreaterThan(2)
+      for (const g of got) expect(Math.abs(g - ms), `knob ${knob}`).toBeLessThan(blockMs + 0.01)
+    }
+  })
+
+  it('steps the palette setting with the button', async () => {
+    const { engine } = await load(desc)
+    const press = () => {
+      engine.setControl(PALETTE, 1)
+      engine.process()
+      engine.setControl(PALETTE, 0)
+      engine.process()
+    }
+    expect(engine.settings()[PALETTE_SETTING]).toBe(ALL)
+    // The button's trigger starts uninitialized: run a block first, as a
+    // page does before a reader can press anything.
+    engine.process()
+    press()
+    expect(engine.settings()[PALETTE_SETTING]).toBe(SKIPS)
+    press()
+    expect(engine.settings()[PALETTE_SETTING]).toBe(REVERSE)
+    engine.setSetting(PALETTE_SETTING, STUTTER)
+    press()
+    expect(engine.settings()[PALETTE_SETTING]).toBe(ALL)
+  })
+
+  it('passes the input at mix 0 and half the echo at mix 0.5', async () => {
+    const engine = await glitch({ chaos: 1, mix: 0 })
+    engine.setSource(CV, ...saw(4))
+    const r = run(engine, 2)
+    expect(span(r.input)).toBeGreaterThan(7.9)
+    expect(worstDiff(r.out, r.input)).toBeLessThan(1e-5)
+    const half = await glitch({ time: 0, mix: 0.5 })
+    const xs = new Float32Array(Math.round(0.03 * SR))
+    xs[0] = 0.5
+    const out = play(half, xs)
+    expect(Math.abs(out[0] - 0.25)).toBeLessThan(1e-4)
+    expect(Math.abs(out[960] - 0.25)).toBeLessThan(1e-3)
+  })
+
+  it('ends at exactly 0 V after the input stops', async () => {
+    for (const chaos of [0, 0.4, 1]) {
+      const engine = await glitch({ chaos, feedback: 4 })
+      engine.setSource(CV, ...saw(4))
+      run(engine, 1)
+      engine.setSource(CV, 'off')
+      run(engine, 10)
+      const tail = run(engine, 1).out
+      expect(
+        tail.every((v) => v === 0),
+        `chaos ${chaos}`,
+      ).toBe(true)
+    }
+  })
+
+  it('plays on after a NaN on IN1 or IN2, in each palette', async () => {
+    for (const jack of [IN1, IN2]) {
+      for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+        const engine = await glitch({ chaos: 0.6, palette, feedback: 5 })
+        engine.setSource(CV, ...saw(4))
+        engine.setSource(IN1, 'clock')
+        run(engine, 1.5)
+        engine.setSource(jack, 'voltage', { volts: NaN })
+        const bad = run(engine, 0.5)
+        expect(bad.out.every(Number.isFinite), `jack ${jack} palette ${palette}`).toBe(true)
+        engine.setSource(jack, jack === IN1 ? 'clock' : 'off')
+        run(engine, 1)
+        const r = run(engine, 1)
+        expect(span(r.out), `jack ${jack} palette ${palette}`).toBeGreaterThan(2)
+        expect(shareAbove(r.out, 4.99), `jack ${jack} palette ${palette}`).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  it('puts a NaN control back to its default: 0.4 on the time knob is a 166 ms delay', async () => {
+    const engine = await glitch({ time: 0 })
+    engine.setControl(TIME, NaN)
+    const xs = new Float32Array(Math.round(0.25 * SR))
+    xs[0] = 0.5
+    const taps = tapsAfter(play(engine, xs), 0, SR)
+    expect(taps.length).toBe(1)
+    expect(Math.abs(taps[0] - timeSec(0.4) * 1000)).toBeLessThan(0.01)
+  })
+
+  // The core also snaps its smoothers to their targets, so that none of them
+  // sits in the subnormal range after a control goes to 0. With steady
+  // controls that changes no output sample, so no test here can see it; the
+  // host measurement found the feedback, mix and chaos smoothers at 2e-43
+  // after 60 s of silence before the fix, and at 0 after. A stutter repeat
+  // now moves its anchor by the whole samples since the last boundary, not
+  // by the fractional chunk length: with the chunk counted in samples the two
+  // differ by less than one sample, so no test here can see that either.
+  // The core's NaN guards on its controls are also out of reach: the glue
+  // puts a NaN control back to its default before the core sees it.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

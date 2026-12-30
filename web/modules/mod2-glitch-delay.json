@@ -1,0 +1,99 @@
+{
+  "slug": "mod2-glitch-delay",
+  "name": "Glitch Delay",
+  "description": "Glitch delay: a delay of 20 ms to 4 s, cut into chunks one delay time long, for the audio on the CV jack. At each chunk boundary a roll against the second knob, Chaos, picks a plain repeat, a skip, a reversed chunk, a stutter or a tape-cut splice; at 0 it is a plain delay. The first knob sets the delay time (with a clock on IN1, a ratio of the clock period), the third the mix, the button or the Palette setting the glitch kinds, and the Feedback setting the repeats. A gate on IN2 makes every chunk boundary a glitch.",
+  "panel": { "svg": "mod2-glitch-delay.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Delay time / chunk length (20 ms → 4 s; clocked: division)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "index": 1,
+      "name": "Chaos (glitch probability + intensity)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.4,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Glitch palette (Skips / Reverse / Stutter / All)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    { "index": 0, "name": "Palette", "default": 3, "choices": ["Skips", "Reverse", "Stutter", "All"] },
+    {
+      "index": 1,
+      "name": "Feedback",
+      "default": 4,
+      "choices": ["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"]
+    },
+    { "index": 2, "name": "Deterministic loop (repeatable glitches)", "default": 1, "choices": ["Off", "On"] }
+  ],
+  "lights": [{ "index": 0, "name": "Glitch", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock (chunk length = a ratio of the clock period)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Force-glitch gate (>1 V: every chunk boundary glitches)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Glitch Delay by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

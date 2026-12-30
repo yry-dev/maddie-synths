@@ -57,6 +57,8 @@ first. Do the items in order, one at a time.
 - [ ] mod2-reverse-delay
 - [ ] mod2-glitch-delay
 - [ ] mod2-reverb (all steps done but step 8: listen in Rack and on the page)
+- [ ] mod2-glitch-delay (all steps done but step 8: listen in Rack and on the page)
+- [ ] mod2-reverb
 
 ## 5. Buffer and spectral effects
 

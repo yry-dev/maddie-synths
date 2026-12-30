@@ -67,6 +67,7 @@ void init(Plugin* p) {
 	p->addModel(modelKarplus);
 	p->addModel(modelReverb);
 	p->addModel(modelDelay);
+	p->addModel(modelGlitchDelay);
 	// WIP: the modules below are Claude-generated maddie synths originals (no
 	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
 	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
@@ -79,6 +80,7 @@ void init(Plugin* p) {
 	// p->addModel(modelStutter);
 	// p->addModel(modelReverseDelay);
 	// p->addModel(modelGlitchDelay);
+	// p->addModel(modelReverb);
 	// p->addModel(modelGranular);
 	// p->addModel(modelPitchShifter);
 	// p->addModel(modelSpectralFreeze);

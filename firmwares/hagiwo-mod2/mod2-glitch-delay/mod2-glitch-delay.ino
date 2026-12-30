@@ -12,9 +12,9 @@ re-read, or a half/double-speed tape-cut. Two read heads with a ~3 ms
 raised-cosine crossfade make every jump click-free. The per-chunk RNG reseeds
 from the chunk index modulo a 16-chunk loop, so over a repeating musical loop
 the same chunks glitch the same way every pass (great for live sets). A clock on
-IN1 quantises chunk boundaries to musical divisions of the period ({1/4, 1/3,
-1/2, 2/3, 3/4, 1, 1.5, 2}x picked by POT1). IN2 is a force-glitch gate
-(guaranteed event while high). Short button presses cycle the glitch palette
+IN1 sets the chunk length to a musical ratio of its period ({1/4, 1/3, 1/2,
+2/3, 3/4, 1, 1.5, 2}x picked by POT1); the chunks do not start on clock edges.
+IN2 is a force-glitch gate (each chunk boundary while high is a glitch). Short button presses cycle the glitch palette
 (Skips / Reverse / Stutter / All); long presses (>=0.6 s) tap the tempo. Hold
 BUTTON + turn POT1 for wet/dry, BUTTON + turn POT2 for feedback (both persisted
 to flash with the palette). DSP lives in the shared sc::GlitchDelayCore (also
@@ -43,8 +43,8 @@ Key Variables:
       ║   (BTN)   ║   BTN (GPIO6) - short: palette; long: tap; hold+POT1/2: wet/fb
       ║           ║
       ╠═══════════╣
-      ║ I1     I2 ║   IN1 (GPIO7) - clock in (chunk boundaries lock to divisions)
-      ║ (o)   (o) ║   IN2 (GPIO0) - force-glitch gate (HIGH = guaranteed event)
+      ║ I1     I2 ║   IN1 (GPIO7) - clock in (chunk length = a ratio of the period)
+      ║ (o)   (o) ║   IN2 (GPIO0) - force-glitch gate (HIGH = each boundary glitches)
       ║           ║
       ║ OUT    CV ║   CV  (A2)    - AUDIO INPUT (~36.6 kHz ADC sampling)
       ║ (o)   (o) ║   OUT (GPIO1) - PWM audio (~36.6 kHz)

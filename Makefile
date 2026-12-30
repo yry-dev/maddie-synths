@@ -219,6 +219,7 @@ EMCC_FLAGS := -O2 -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti \
 # 192 kHz.
 WASM_MEMORY_DEFAULT := 1MB
 WASM_MEMORY_mod2-delay := 2MB
+WASM_MEMORY_mod2-glitch-delay := 2MB
 
 # The Mutable Instruments web modules (Tiny Braids and Tiny Tides) compile the
 # external STMLIB, TIDES and BRAIDS libraries (poetaster/arduinoMI packaging;
