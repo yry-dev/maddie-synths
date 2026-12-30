@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <PhaserCore.h>  // Shared phaser DSP (also used by mod2-phaser firmware)
 
 /*
 	Phaser — 4/6/8-stage allpass phaser.
 
-	Port of firmwares/mod2-phaser/mod2-phaser.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-phaser/mod2-phaser.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Phaser firmware:
@@ -28,11 +25,29 @@
 	turn POT2 = sweep depth) has no spare knob at all, so Depth lives in the
 	context menu. In manual mode (Rate fully CCW) the Resonance knob sweeps
 	by hand and the feedback amount freezes, exactly as on hardware. The
-	stage count persists in the patch (firmware: flash).
+	stage count persists in the patch (firmware: flash; it also stores the
+	mix and the depth there).
+	The firmware runs at 36,621 Hz. The core sets the allpass corners and the
+	LFO rate in hertz, so they are the same at any rate. Two things in the
+	feedback loop are set per sample, so they move with the rate: the DC
+	blocker's corner (11.6 Hz at 36,621 Hz, 15.3 Hz at 48 kHz, 30.6 Hz at
+	96 kHz), and the one-sample delay, which puts the resonant peaks at
+	slightly different frequencies at each rate.
+	With no shift layer, the button changes the stage count when it goes
+	down; the firmware waits for the release of a short press (under
+	600 ms), and it makes POT1 and POT2 pick up their old values after a
+	shift turn. The LED only follows the LFO; the firmware also blinks the
+	new stage count on it (one, two or three flashes). IN1 uses a Schmitt
+	trigger (high at 1 V, low at 0.1 V) and IN2 a voltage threshold (high
+	above 1 V); the firmware reads both as digital pins. The firmware smooths
+	its pots, but a Rack knob is not smoothed, so a jump of the Resonance
+	knob in manual mode moves the sweep at once. As on the firmware, the audio
+	input goes through a DC blocker with an 11.67 Hz corner
+	(sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-phaser/mod2-phaser.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-phaser/mod2-phaser.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -63,6 +78,7 @@ struct Phaser : Mod2Module {
 
 	// Phaser state lives in the shared core (same DSP as the firmware).
 	sc::PhaserCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger retrigTrigger;
 	dsp::BooleanTrigger stagesButton;
@@ -84,6 +100,7 @@ struct Phaser : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.stageSel = sc::PHASER_4;
 	}
@@ -127,12 +144,16 @@ struct Phaser : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).
+		// audioIn() turns a NaN into silence; the clamp below would make it
+		// +5 V.
 		if (inputs[BYPASS_INPUT].getVoltage() > 1.f)
-			out = in;
+			out = sc::audioIn(in);
 
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <WavefolderCore.h>  // Shared folder DSP (also used by mod2-wavefolder firmware)
 
 /*
 	Wavefolder — digital West-Coast (Serge / Buchla-style) folder.
 
-	Port of firmwares/mod2-wavefolder/mod2-wavefolder.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-wavefolder/mod2-wavefolder.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Wavefolder firmware:
@@ -27,11 +24,17 @@
 	firmware's second shift layer (BUTTON + POT2 → post-fold low-pass) has no
 	free knob slot on the 3-pot panel, so the Rack port leaves the post-fold
 	tone wide open (the folder's brightest setting); the curve persists in the
-	patch (firmware: flash).
+	patch (firmware: flash). With no shift layer, the button changes the curve
+	when it goes down; the firmware waits for the release of a short press.
+	The firmware blinks the LED to show the new curve's number after a change,
+	and it holds a pot's value after a shift layer until the pot crosses that
+	value again; the Rack port needs neither. As on the firmware, the audio
+	input goes through a DC blocker with an 11.67 Hz corner
+	(sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-wavefolder/mod2-wavefolder.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-wavefolder/mod2-wavefolder.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -60,6 +63,7 @@ struct Wavefolder : Mod2Module {
 
 	// Fold state lives in the shared core (same DSP as the firmware).
 	sc::WavefolderCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::BooleanTrigger modeButton;
 
@@ -81,6 +85,7 @@ struct Wavefolder : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.mode = sc::WAVEFOLDER_REFLECT;
 		core.toneHz = sc::wavefolderToneHz(1.f);
 		core.reset();
@@ -112,7 +117,9 @@ struct Wavefolder : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

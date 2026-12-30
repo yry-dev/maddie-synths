@@ -100,14 +100,20 @@ struct PitchTracker {
     int minLag = (int)(fs4 / 1000.0f);  // 1 kHz ceiling
     if (minLag < 4) minLag = 4;
     int maxLag = (int)(fs4 / 50.0f);    // 50 Hz floor
-    if (maxLag > kBufLen - kWin) maxLag = kBufLen - kWin;
+    // The peak test below reads one lag past maxLag.
+    if (maxLag > kBufLen - kWin - 1) maxLag = kBufLen - kWin - 1;
 
     float e0 = 0.0f;
     for (int i = 0; i < kWin; i++) e0 += buf[i] * buf[i];
 
+    // Only a local peak of r can be the period. Without this test, the
+    // octave guard stopped on the rising slope before the peak, so a sine
+    // read up to 4% sharp, and a pitch below the 50 Hz floor read as the
+    // 1 kHz ceiling (r is high at the shortest lags of a slow wave).
     float bestR = 0.0f;
-    int bestLag = 0;
-    for (int lag = minLag; lag <= maxLag; lag++) {
+    float bestLag = 0.0f;  // fractional lag of the chosen peak
+    float r2 = 0.0f, r1 = 0.0f;  // r at lag-2 and lag-1
+    for (int lag = minLag - 1; lag <= maxLag + 1; lag++) {
       float xy = 0.0f, ee = 0.0f;
       for (int i = 0; i < kWin; i++) {
         const float b = buf[i + lag];
@@ -116,19 +122,28 @@ struct PitchTracker {
       }
       // NSDF-style normalization: 2*sum(x*y) / (sum(x^2) + sum(y^2)).
       const float r = 2.0f * xy / (e0 + ee + 1e-9f);
-      // Prefer the shortest lag that is nearly as good as the best so far
-      // (octave-error guard): only replace on a clear improvement.
-      if (r > bestR * 1.05f) {
-        bestR = r;
-        bestLag = lag;
+      // Is lag-1 a peak? (needs r at lag-2, so skip the first two lags)
+      if (lag >= minLag + 1 && r1 >= r2 && r1 > r) {
+        // A parabola through the three points gives the peak between lags.
+        const float den = r2 - 2.0f * r1 + r;
+        const float d = den < 0.0f ? 0.5f * (r2 - r) / den : 0.0f;
+        const float peak = r1 - 0.25f * (r2 - r) * d;
+        // Prefer the shortest lag that is nearly as good as the best so far
+        // (octave-error guard): only replace on a clear improvement.
+        if (peak > bestR * 1.05f) {
+          bestR = peak;
+          bestLag = (float)(lag - 1) + d;
+        }
       }
+      r2 = r1;
+      r1 = r;
     }
 
     pos = 0;
     ready = false;  // re-arm (after the search: push() was paused)
 
-    if (bestLag == 0 || bestR < 0.55f || e0 < 1e-4f) return 0.0f;
-    return fs4 / (float)bestLag;
+    if (bestLag <= 0.0f || bestR < 0.55f || e0 < 1e-4f) return 0.0f;
+    return fs4 / bestLag;
   }
 };
 
@@ -182,6 +197,9 @@ struct RingModCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN would go to the output, where the platform clamp makes it full
+    // scale (see audioIn in sc_math.h).
+    in = audioIn(in);
     if (mode == RINGMOD_TRACK) tracker.push(in);
 
     // Carrier frequency by mode, slewed (phase stays continuous anyway,
@@ -197,9 +215,14 @@ struct RingModCore {
     phase += slewHz * dt;
     phase -= floorf(phase);
 
-    // Carrier: sine -> triangle -> square morph.
+    // Carrier: sine -> triangle -> square morph. The triangle runs a
+    // quarter cycle ahead of `phase` so that it peaks with the sine: out of
+    // phase, the morph cancelled itself, and the level fell 4 dB at shape
+    // 0.3. In phase, a hard sync also starts every shape at zero.
     const float s = sinf(kTwoPi * phase);
-    const float t = 1.0f - 4.0f * fabsf(phase - 0.5f);
+    float tp = phase + 0.25f;
+    if (tp >= 1.0f) tp -= 1.0f;
+    const float t = 1.0f - 4.0f * fabsf(tp - 0.5f);
     float carrier;
     if (shape < 0.5f) {
       carrier = s + (t - s) * (shape * 2.0f);

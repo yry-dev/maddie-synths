@@ -5,14 +5,18 @@ One firmware, many effects: the MOD2 answer to an FX Aid / Pico DSP. A short
 button press cycles the algorithm and the LED blinks its ID (index+1 flashes);
 every algorithm uses the identical control mapping so each effect is immediately
 familiar. Audio comes in on the CV jack (sampled by the RP2350 ADC inside the
-~36.6 kHz PWM ISR, per firmwares/mod2-fx/README.md). POT1 is the main parameter,
+~36.6 kHz PWM ISR, per firmwares/hagiwo-mod2/mod2-fx/README.md). POT1 is the main parameter,
 POT2 the character; hold BUTTON + turn POT1 for wet/dry mix (persisted to flash
 with the algorithm). IN1 is a clock / tap / trigger (per algorithm), IN2 a gate
 action (freeze / hold / bypass / damp, per algorithm), and a long button press
-fires the per-algorithm action (cycles that effect's sub-mode). Only ONE
-algorithm runs at a time; all of them share a single ~2.5 s int16 arena, and
-switching mutes for ~10 ms while the incoming effect is re-initialised so it
-never clicks. All 16 planned algorithms are hosted (delay, distortion,
+fires the per-algorithm action (cycles that effect's sub-mode). A clock on
+IN1 sets the time of Delay, Tape Echo and Glitch Delay while its last edge is
+less than four periods old; then POT1 takes over. A clock that comes back
+after a pause takes over at its second edge. Only ONE
+algorithm runs at a time; all of them share a single ~2.5 s int16 arena. A
+switch fades the output out over 10 ms, re-initialises the incoming effect,
+lets it fill its short delay line muted, and fades in over 10 ms: a gap of
+20 to 122 ms, with no click. All 16 planned algorithms are hosted (delay, distortion,
 bitcrusher, chorus, resonator, tape echo, flanger, phaser, ring mod, wavefolder,
 reverb, freeze, glitch delay, karplus, comb, pitch shift).
 DSP lives in the shared sc::FxPlatformCore (also used by the VCV Rack port).
@@ -51,6 +55,24 @@ Key Variables:
 Version History:
   - 1.0 Initial FX platform firmware (maddie synths original, shared
         FxPlatformCore hosting all 16 sc effect cores)
+  - 1.1 Tape Echo: the character knob sets the loop gain, 0.30 + 0.90 *
+        character^2, together with the tape age. The repeats decay up to
+        about 90 % of the knob and sustain above it. Before, a quiet repeat
+        grew without end from about 20 % of the knob.
+  - 1.2 The IN1 clock follows the rule of the single delay firmwares: it
+        sets the time until four periods pass with no edge (before: 3.75 s),
+        and a clock that comes back after a pause takes over at its second
+        edge (before: at its first, with the pause as the period). Periods
+        up to 2.5 s count, as before; the 30 ms floor on a period is gone
+        (the delay times keep their own floors of 10 and 20 ms).
+  - 1.3 Even levels: a fixed trim on each algorithm's wet signal, -3 to
+        +4.3 dB, brings the level at the center knobs and full wet within
+        3 dB of the input. The second Chorus (-3.4 dB) and Resonator Comb
+        (-4.1 dB) miss, where a louder trim would clip; Resonator Modal's
+        level depends on the pitch. The dry signal does not change. Phaser
+        and Reverb are 3 and 0.8 dB quieter and clip less. Full drive or
+        feedback with a loud input reaches the output clamp in more places
+        (see FxPlatformCore.h).
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -68,6 +90,17 @@ HAGIWO MOD2 (Seeed Xiao RP2350)
 #include <EEPROM.h>          // persisted algorithm + wet/dry + per-algo sub-modes
 #include <Mod2Common.h>      // Shared MOD2 pin map, PWM-audio setup and helpers
 #include <FxPlatformCore.h>  // Shared FX platform (also used by rack-plugins/src/mod2-fx.cpp)
+
+/* Timing switch. Set it to 1 (here, or with -DMOD2_TIMING_DEBUG=1) to print
+   the worst and the average time of one audio interrupt over USB serial,
+   once a second; see README.md. Off by default: with 0 the compiler leaves
+   out every line of it, and the firmware is the same as without it. */
+#ifndef MOD2_TIMING_DEBUG
+#define MOD2_TIMING_DEBUG 0
+#endif
+#if MOD2_TIMING_DEBUG
+#include "hardware/timer.h"  // time_us_32()
+#endif
 
 /* ============================== constants ============================== */
 constexpr float POT_MOVE_THRESHOLD = 0.04f;   // pot travel that counts as "moved"
@@ -113,6 +146,16 @@ volatile bool    g_algoReq   = false;
 volatile uint8_t g_algoReqTo = 0;
 volatile bool    g_actionReq = false;
 
+#if MOD2_TIMING_DEBUG
+/* ISR -> loop: interrupt times in microseconds. The ISR runs on the same
+   core as loop(), so loop() reads and clears the first three with
+   interrupts off. The worst time of each algorithm counts from boot. */
+volatile uint32_t g_isrWorstUs = 0;
+volatile uint32_t g_isrSumUs   = 0;
+volatile uint32_t g_isrCount   = 0;
+volatile uint32_t g_isrWorstUsOf[sc::FX_ALGO_COUNT] = {0};
+#endif
+
 /* =======================================================================
  *  PWM interrupt service routine (~36.6 kHz)
  *  All DSP + core-state mutation happens here so loop() only ever writes the
@@ -121,6 +164,9 @@ volatile bool    g_actionReq = false;
  * ==================================================================== */
 void __isr onPwmWrap()
 {
+#if MOD2_TIMING_DEBUG
+  const uint32_t t0 = time_us_32();
+#endif
   /* --- audio input: sample the CV jack at the audio rate ------------- */
   const int raw = analogRead(mod2::CV_PIN);
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
@@ -152,8 +198,55 @@ void __isr onPwmWrap()
                      force >= 0 ? (uint16_t)force
                                 : (uint16_t)(core.ledLevel() * mod2::PWM_FS));
 
+#if MOD2_TIMING_DEBUG
+  /* The sample that swaps the algorithm clears the arena: it counts for
+     the incoming algorithm. */
+  const uint32_t us = time_us_32() - t0;
+  if (us > g_isrWorstUs) g_isrWorstUs = us;
+  const uint8_t a = core.algorithm();
+  if (us > g_isrWorstUsOf[a]) g_isrWorstUsOf[a] = us;
+  g_isrSumUs += us;
+  g_isrCount++;
+#endif
+
   pwm_clear_irq(sliceIRQ);
 }
+
+#if MOD2_TIMING_DEBUG
+/* Once a second: the worst and the average interrupt time since the last
+   print (then both start again), the algorithm that runs now (its blink
+   code, index + 1), and the worst time of each algorithm since boot. One
+   audio period is 27.3 us. */
+static void printTiming()
+{
+  static uint32_t lastPrintMs = 0;
+  const uint32_t now = millis();
+  if (now - lastPrintMs < 1000) return;
+  lastPrintMs = now;
+
+  noInterrupts();
+  const uint32_t worst = g_isrWorstUs;
+  const uint32_t sum = g_isrSumUs;
+  const uint32_t count = g_isrCount;
+  g_isrWorstUs = 0;
+  g_isrSumUs = 0;
+  g_isrCount = 0;
+  interrupts();
+
+  Serial.print("isr us: worst ");
+  Serial.print(worst);
+  Serial.print(" avg ");
+  Serial.print(count ? (float)sum / (float)count : 0.0f, 2);
+  Serial.print(" (budget 27.3) algo ");
+  Serial.print(core.algorithm() + 1);
+  Serial.print(" | worst by algo since boot:");
+  for (uint8_t i = 0; i < sc::FX_ALGO_COUNT; i++) {
+    Serial.print(' ');
+    Serial.print(g_isrWorstUsOf[i]);
+  }
+  Serial.println();
+}
+#endif
 
 /* =======================================================================
  *  Guarded pot read — the ISR reads A2 through the same ADC mux (see the
@@ -173,6 +266,9 @@ static float readPotGuarded(uint8_t pin)
  * ==================================================================== */
 void setup()
 {
+#if MOD2_TIMING_DEBUG
+  Serial.begin(115200);
+#endif
   pinMode(A0, INPUT);                       // main / wet-dry (shifted)
   pinMode(A1, INPUT);                       // character
   pinMode(A2, INPUT);                       // audio input
@@ -315,4 +411,8 @@ void loop()
     EEPROM.commit();
     dirty = false;
   }
+
+#if MOD2_TIMING_DEBUG
+  printTiming();
+#endif
 }

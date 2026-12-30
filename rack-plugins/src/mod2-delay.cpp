@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <DelayFxCore.h>  // Shared delay DSP (also used by mod2-delay firmware)
 
 /*
 	Delay — clean/dirty mono digital delay.
 
-	Port of firmwares/mod2-delay/mod2-delay.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-delay/mod2-delay.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Delay firmware:
@@ -17,7 +14,7 @@
 		BUTTON    -> repeat colour: Clean / Dirty
 		LED       -> blinks at the delay time
 		IN1       -> clock in (delay locks to musical divisions of the period)
-		IN2       -> hold gate (>1 V = infinite repeat, input muted)
+		IN2       -> hold gate (>1 V = infinite repeat, no new input)
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
 		OUT       -> audio output
 
@@ -25,13 +22,27 @@
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control, and
 	the button's long-press tap-tempo is dropped (patch a clock into IN1
-	instead). The delay buffer is sized for Rack's engine rate, so 5 s is
-	available at any sample rate. The repeat colour persists in the patch
-	(firmware: flash).
+	instead). The repeat colour persists in the patch (firmware: flash).
+	Further divergences:
+	- The button changes the colour when it goes down. The firmware changes
+	  it on release, because a long press is a tap there.
+	- The LED does not blink the colour's number after a change.
+	- The knobs are not smoothed and have no pickup. The firmware smooths its
+	  pots and, after the shift layer or a tap, holds the time until POT1
+	  comes back to where it was.
+	- IN1 and IN2 read voltages (IN1: Schmitt trigger at 0.1 V and 1 V;
+	  IN2: above 1 V). The firmware reads them as digital pins.
+	- The clock follows the firmware's rule, with the same clock follower
+	  (sc::ClockFollower): the time follows IN1 for four clock periods
+	  after an edge, then goes back to the knob, and a clock that comes
+	  back takes over at its second edge. Here the clock also stops at once
+	  when the cable is pulled out (isConnected()).
+	- The delay buffer is sized for Rack's engine rate, so 5 s is available
+	  at any sample rate. The firmware's buffer holds 5 s at 36,621 Hz.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-delay/mod2-delay.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-delay/mod2-delay.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -63,12 +74,15 @@ struct Delay : Mod2Module {
 
 	// Delay state lives in the shared core (same DSP as the firmware).
 	sc::DelayFxCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger modeButton;
-	float clockTimer = 0.f;   // seconds since the last IN1 edge
-	float clockPeriod = 0.f;  // measured IN1 period (0 = none yet)
+	// The firmware's clock rule: the time follows IN1 while its last edge is
+	// less than four periods old, and less than MAX_DELAY_SEC old. Counted in
+	// whole samples, as the firmware counts (see sc::ClockFollower).
+	sc::ClockFollower clock;
 	float blinkTimer = 0.f;
 
 	Delay() {
@@ -99,10 +113,13 @@ struct Delay : Mod2Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override {
 		updateArena(e.sampleRate);
+		clock.reset();  // a period in samples at the old rate is wrong now
 	}
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
+		clock.reset();
 		core.mode = sc::DELAYFX_CLEAN;
 	}
 
@@ -126,24 +143,21 @@ struct Delay : Mod2Module {
 		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f))
 			core.mode = (core.mode + 1) % sc::DELAYFX_MODE_COUNT;
 
-		// IN1 patched = clock sync: the time knob picks a musical ratio of
-		// the measured period, exactly as on hardware.
+		// IN1 = clock sync: the time knob picks a musical ratio of the
+		// measured period, as on hardware. Two edges more than MAX_DELAY_SEC
+		// apart are not a clock (firmware behavior).
+		bool clocked = false;
 		if (inputs[CLOCK_INPUT].isConnected()) {
-			clockTimer += args.sampleTime;
-			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockTimer < MAX_DELAY_SEC)
-					clockPeriod = clockTimer;
-				clockTimer = 0.f;
-			}
+			const bool edge = clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
+			clocked = clock.process(edge, (uint32_t)(MAX_DELAY_SEC * args.sampleRate));
 		}
 		else {
-			clockTimer = 0.f;
-			clockPeriod = 0.f;
+			clock.reset();
 		}
 
 		const float timeKnob = params[TIME_PARAM].getValue();
-		if (clockPeriod > 0.f)
-			core.timeSec = clamp(clockPeriod * sc::delayFxClockRatio(timeKnob),
+		if (clocked)
+			core.timeSec = clamp(clock.period * args.sampleTime * sc::delayFxClockRatio(timeKnob),
 			                     0.010f, MAX_DELAY_SEC);
 		else
 			core.timeSec = sc::delayFxTimeSec(timeKnob, MAX_DELAY_SEC);
@@ -153,7 +167,9 @@ struct Delay : Mod2Module {
 		core.hold = inputs[HOLD_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

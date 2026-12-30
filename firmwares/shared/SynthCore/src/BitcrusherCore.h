@@ -139,6 +139,9 @@ struct BitcrusherCore {
   // rising edge — audio-rate FM of the crush); otherwise the internal phase
   // accumulator runs at rateHz.
   float process(float in, float dt, bool useExtClock = false, bool extTick = false) {
+    // A NaN would go to the output, where the platform clamp makes it full
+    // scale (see audioIn in sc_math.h).
+    in = audioIn(in);
     bool capture = false;
     if (useExtClock) {
       capture = extTick;

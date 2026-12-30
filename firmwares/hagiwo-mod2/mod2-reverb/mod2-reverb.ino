@@ -7,16 +7,17 @@ Dattorro-style figure-8 tank (input-diffusion allpasses -> two cross-coupled
 delay branches with damping one-poles, two branches gently LFO-modulated to
 kill metallic ring) lives in the shared sc::ReverbCore (also used by the VCV
 Rack port). POT1 sets Size (delay-line scaling + Hall pre-delay), POT2 sets
-Decay (feedback gain; the top of the range is musically infinite). Short button
+Decay (feedback gain; RT60 under 1 s to about 40 s at the top). Short button
 presses switch mode: Hall (long, dark) / Plate (shorter, brighter, denser).
 Hold BUTTON + turn POT1 for wet/dry mix and BUTTON + turn POT2 for damping /
 tone (both persisted to flash with the mode). A long press latches FREEZE
-(infinite tail); IN2 is a momentary FREEZE gate. The LED pulses slowly in Hall
+(holds the tail, which fades about 10 dB a minute); IN2 is a momentary
+FREEZE gate. The LED pulses slowly in Hall
 and quickly in Plate, its brightness following the tail level.
 
 Key Variables:
   A0 -> Size (delay scaling + pre-delay) (BTN held: wet/dry mix)
-  A1 -> Decay (feedback gain; top ~ infinite) (BTN held: damping/tone)
+  A1 -> Decay (feedback gain; RT60 up to ~40 s) (BTN held: damping/tone)
   A2 -> AUDIO INPUT (POT3 is therefore unavailable)
 
       ╔═══════════╗
@@ -38,7 +39,7 @@ Key Variables:
       ║           ║
       ╠═══════════╣
       ║ I1     I2 ║   IN1 (GPIO7) - (spare)
-      ║ (o)   (o) ║   IN2 (GPIO0) - freeze gate (HIGH = infinite tail)
+      ║ (o)   (o) ║   IN2 (GPIO0) - freeze gate (HIGH = hold the tail)
       ║           ║
       ║ OUT    CV ║   CV  (A2)    - AUDIO INPUT (~36.6 kHz ADC sampling)
       ║ (o)   (o) ║   OUT (GPIO1) - PWM audio (~36.6 kHz)

@@ -114,6 +114,126 @@ struct DcBlocker {
   }
 };
 
+// The MOD2 audio rate, 150 MHz / 4096 (mod2::AUDIO_FS; this header cannot
+// include Mod2Common).
+constexpr float kMod2AudioFs = 150000000.0f / 4096.0f;  // 36621.09 Hz
+
+// --------------------------------------------------
+// The MOD2 effects' input DC blocker, for a host at any rate (the Rack
+// modules and the web glue). Each MOD2 effect firmware puts its ADC input
+// through a DcBlocker at kMod2AudioFs: alpha 0.998, a corner of 11.67 Hz.
+// This filter keeps that corner, and the gain of 2 / (1 + 0.998) above it,
+// at every rate. The firmware keeps its own DcBlocker unchanged. A new
+// sample time only gives a new coefficient on the next sample; the state
+// carries on (a Rack sample-rate change does not clear it).
+// --------------------------------------------------
+struct InputDcBlocker {
+  float x1 = 0.0f, y1 = 0.0f;
+  float alpha = 0.998f;  // pole at the current rate
+  float gain = 1.0f;     // keeps the hardware's gain above the corner
+  float dt = -1.0f;      // sample time that alpha and gain were made for
+
+  void reset() { x1 = y1 = 0.0f; }
+
+  float process(float in, float dtNow) {
+    if (dtNow != dt) {
+      dt = dtNow;
+      alpha = expf(logf(0.998f) * kMod2AudioFs * dt);
+      gain = (1.0f + alpha) / (1.0f + 0.998f);
+    }
+    // audioIn() first: a NaN, an infinity or a huge sample becomes 0 and
+    // never reaches the state.
+    in = audioIn(in);
+    const float out = in - x1 + alpha * y1;
+    x1 = in;
+    // In silence the state decays toward 0; snap it there before it turns
+    // subnormal.
+    y1 = fabsf(out) < 1e-20f ? 0.0f : out;
+    return y1 * gain;
+  }
+};
+
+// --------------------------------------------------
+// The clock rule of the MOD2 clocked delays (delay, glitch delay, tape echo,
+// reverse delay), for the Rack modules and the web glue. A period is the
+// number of samples from one rising edge to the next, if it is under
+// `limit`. The clock sets the time from its second edge on. When its last
+// edge is kLostPeriods periods old, or `limit` samples old, it lets go and
+// forgets the period: a clock that comes back takes over again at its
+// second edge. Time counts in whole samples: a float sum of dt drifts.
+// --------------------------------------------------
+struct ClockFollower {
+  static constexpr uint32_t kLostPeriods = 4;
+  uint32_t since = UINT32_MAX;  // samples since the last edge (UINT32_MAX: none)
+  uint32_t period = 0;          // samples between the last two edges (0: none)
+
+  void reset() {
+    since = UINT32_MAX;
+    period = 0;
+  }
+
+  // Advance one sample; `edge` is a rising edge on this sample. Returns true
+  // while the clock sets the time.
+  bool process(bool edge, uint32_t limit) {
+    if (since != UINT32_MAX) since++;
+    if (edge) {
+      // The first edge only starts the count. An edge `limit` samples or more
+      // after the last one is no period, and the old period must not lead on.
+      period = since < limit ? since : 0;
+      since = 0;
+    } else if (since != UINT32_MAX &&
+               (since >= limit || (period > 0 && since >= kLostPeriods * period))) {
+      reset();
+    }
+    return period > 0;
+  }
+};
+
+// --------------------------------------------------
+// The MOD2 LED blink code: after a button press, the LED flashes a count
+// (for example the new mode's number, mode + 1), 120 ms on and 120 ms off.
+// A dark phase follows the last flash too, so the count reads as n dark
+// gaps when the LED was lit before the press. Then the LED goes back to its
+// normal display. Time is in seconds, so the sketch's loop() can pass the
+// milliseconds that passed, and a Rack module or the web glue its dt per
+// sample or per block.
+// --------------------------------------------------
+struct BlinkCode {
+  static constexpr float kPhaseSec = 0.12f;
+  static constexpr uint8_t kMaxFlashes = 127;  // 2 * 127 phases fit a uint8_t
+  uint8_t phasesLeft = 0;  // phases still to show; even = on, 0 = no blink
+  float phaseSec = 0.0f;   // seconds left in this phase
+
+  void start(uint8_t flashes) {
+    if (flashes > kMaxFlashes) flashes = kMaxFlashes;
+    phasesLeft = (uint8_t)(2 * flashes);
+    phaseSec = kPhaseSec;
+  }
+  void reset() { phasesLeft = 0; }
+  bool active() const { return phasesLeft > 0; }
+
+  // Advance `dt` seconds. A NaN dt ends the blink: every comparison with a
+  // NaN is false, so without this check the blink would hold for good.
+  void process(float dt) {
+    if (phasesLeft == 0) return;
+    if (dt != dt) {
+      phasesLeft = 0;
+      return;
+    }
+    phaseSec -= dt;
+    while (phaseSec <= 0.0f && phasesLeft > 0) {
+      phasesLeft--;
+      phaseSec += kPhaseSec;
+    }
+  }
+
+  // The LED level: the blink while it runs, else `normal`.
+  float level(float normal) const {
+    if (phasesLeft == 0) return normal;
+    return (phasesLeft & 1) ? 0.0f : 1.0f;
+  }
+};
+
 // --------------------------------------------------
 // Fixed 2-pole low-pass used to smooth the PWM output before the DAC.
 // Matches mod2::OutputLpBiquad (same hard-coded coefficients).

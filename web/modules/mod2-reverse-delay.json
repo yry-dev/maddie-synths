@@ -1,0 +1,120 @@
+{
+  "slug": "mod2-reverse-delay",
+  "name": "Reverse Delay",
+  "description": "Reverse Delay: plays the audio on the CV jack back in reversed chunks, with swelling pre-echo trails. The first knob sets the chunk (100 ms to 2 s, or a ratio of the clock on IN1), the second the feedback, which reverses each repeat again, the third the mix. The button or the Mode setting picks Reverse, Alternating (forward and reversed chunks in turn) or Octave-up, and the Swell setting shapes the blend between overlapping chunks. A gate on IN2 turns new chunks forward.",
+  "panel": { "svg": "mod2-reverse-delay.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Chunk time (100 ms → 2 s; clocked: division)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Feedback",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.4,
+      "unit": "%",
+      "displayScale": 95
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Mode (Reverse / Alternating / Octave-up)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    { "index": 0, "name": "Mode", "default": 0, "choices": ["Reverse", "Alternating", "Octave-up"] },
+    {
+      "index": 1,
+      "name": "Swell (blend between chunks)",
+      "default": 7,
+      "choices": [
+        "0%",
+        "5%",
+        "10%",
+        "15%",
+        "20%",
+        "25%",
+        "30%",
+        "35%",
+        "40%",
+        "45%",
+        "50%",
+        "55%",
+        "60%",
+        "65%",
+        "70%",
+        "75%",
+        "80%",
+        "85%",
+        "90%",
+        "95%",
+        "100%"
+      ]
+    }
+  ],
+  "lights": [{ "index": 0, "name": "Reverse sweep", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock (locks chunk time to musical divisions)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Direction-flip gate (>1 V = forward pockets)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Reverse Delay by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

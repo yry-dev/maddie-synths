@@ -1,0 +1,108 @@
+{
+  "slug": "mod2-spectral-freeze",
+  "name": "Spectral Freeze",
+  "description": "Spectral Freeze: a gate on IN2 holds the spectrum of the audio on the CV jack as an endless, beating pad, and a trigger on IN1 grabs a new one. Each frequency bin plays at its centre, so a frozen tone moves to the nearest bins, within 46.9 Hz at 48 kHz (35.8 Hz on the hardware). The first knob adds a shimmer of random phase, the second tilts the spectrum darker or brighter, and the button or the Mode setting picks a single frame, an average of about four frames, or a slow random drift of the bins.",
+  "panel": { "svg": "mod2-spectral-freeze.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Shimmer (random phase while frozen)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.3,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 1,
+      "name": "Spectral tilt (dark → bright, flat at noon)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Mode (Single / Averaged / Drifting)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    { "index": 0, "name": "Mode", "default": 0, "choices": ["Single", "Averaged", "Drifting"] },
+    {
+      "index": 1,
+      "name": "Freeze attack",
+      "default": 3,
+      "choices": ["5 ms", "9 ms", "17 ms", "30 ms", "55 ms", "100 ms", "0.18 s", "0.33 s", "0.60 s", "1.1 s", "2 s"]
+    }
+  ],
+  "lights": [
+    {
+      "index": 0,
+      "name": "Freeze: bright and breathing while frozen, dim and following the input while live",
+      "x": 5.34,
+      "y": 87.92,
+      "color": "#4cff4c"
+    }
+  ],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Capture trigger (grab a new spectrum while frozen)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 1,
+      "name": "Freeze gate (>1 V = frozen)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3,
+      "defaultSource": "clock"
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-7.5, 7.5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Spectral Freeze by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

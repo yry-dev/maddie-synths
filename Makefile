@@ -210,8 +210,21 @@ WEB_MODULES := $(basename $(notdir $(wildcard $(WEB_DIR)/modules/*.cpp)))
 WEB_WASM := $(WEB_MODULES:%=$(WEB_DIR)/public/wasm/%.wasm)
 WEB_PANELS := $(WEB_MODULES:%=$(WEB_DIR)/public/panels/%.svg)
 EMCC_FLAGS := -O2 -std=c++17 -Wall -Wextra -fno-exceptions -fno-rtti \
-	--no-entry -sSTANDALONE_WASM -sINITIAL_MEMORY=1MB -sSTACK_SIZE=64KB \
+	--no-entry -sSTANDALONE_WASM -sSTACK_SIZE=64KB \
 	-sALLOW_MEMORY_GROWTH=0 -I $(SHARED_LIB_DIR)/SynthCore/src
+
+# Memory of one wasm file. It cannot grow, so a web module with a long delay
+# buffer asks for more here: one line per module, WASM_MEMORY_<name> := <size>,
+# a multiple of 64KB. The buffer is static storage in the glue, sized for
+# 192 kHz.
+WASM_MEMORY_DEFAULT := 1MB
+WASM_MEMORY_mod2-delay := 2MB
+WASM_MEMORY_mod2-glitch-delay := 2MB
+WASM_MEMORY_mod2-granular := 2MB
+WASM_MEMORY_mod2-tape-echo := 2MB
+WASM_MEMORY_mod2-freeze := 3MB
+WASM_MEMORY_mod2-reverse-delay := 2MB
+WASM_MEMORY_mod2-fx := 2MB
 
 # The Mutable Instruments web modules (Tiny Braids and Tiny Tides) compile the
 # external STMLIB, TIDES and BRAIDS libraries (poetaster/arduinoMI packaging;
@@ -247,7 +260,7 @@ web-embed: web-wasm
 $(WEB_DIR)/public/wasm/%.wasm: $(WEB_DIR)/modules/%.cpp $(WEB_DIR)/modules/web_module.h \
 		$(wildcard $(SHARED_LIB_DIR)/SynthCore/src/*.h)
 	@mkdir -p $(dir $@)
-	$(EMCC) $(EMCC_FLAGS) $< -o $@
+	$(EMCC) $(EMCC_FLAGS) -sINITIAL_MEMORY=$(or $(WASM_MEMORY_$*),$(WASM_MEMORY_DEFAULT)) $< -o $@
 
 # A web module shows the Rack module's labeled panel; it never has its own.
 $(WEB_DIR)/public/panels/%.svg: $(RACK_PLUGIN_DIR)/res/%.svg

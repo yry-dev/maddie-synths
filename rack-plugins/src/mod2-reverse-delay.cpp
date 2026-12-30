@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <ReverseDelayCore.h>  // Shared reverse-delay DSP (also used by mod2-reverse-delay firmware)
 
 /*
 	Reverse Delay — classic ambient reverse echo.
 
-	Port of firmwares/mod2-reverse-delay/mod2-reverse-delay.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-reverse-delay/mod2-reverse-delay.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Reverse Delay firmware:
@@ -24,18 +21,34 @@
 	Deviations from hardware: the firmware's wet/dry lives on a shift layer
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control. The
-	firmware's other shift layer (BUTTON + POT2 = grain "swell"/fade-in amount)
-	has no free knob, so it is exposed on the right-click context menu (default
+	firmware's other shift layer (BUTTON + POT2 = "swell", the shape of the
+	blend between overlapping chunks) has no free knob, so it is exposed on the right-click context menu (default
 	0.35, as on the firmware); the button's long-press tap-tempo is dropped
-	(patch a clock into IN1 instead). The reverse buffer is sized for Rack's
-	engine rate, so the full 2 s chunk is available at any sample rate. The mode
-	persists in the patch (firmware: flash).
+	(patch a clock into IN1 instead). The mode and the swell persist in the
+	patch (firmware: flash, with the mix).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a press shorter than 600 ms, and it
+	makes POT1 and POT2 pick up their old values after a shift turn. The LED
+	only ramps with the sweep; the firmware also blinks the new mode's number
+	(1 to 3 flashes) on it.
+	IN1 and IN2 are digital pins on the hardware. Here IN1 is a Schmitt
+	trigger (high above 1 V, low below 0.1 V) and IN2 is high above 1 V.
+	The chunk follows the IN1 clock by the firmware's rule, with the same
+	clock follower (sc::ClockFollower): two edges less than 2 s apart give
+	a period, POT1 takes over again when the last edge is 4 periods old or
+	2 s old, and a clock that comes back takes over at its second edge.
+	Here the clock also lets go at once when the cable is pulled out
+	(isConnected()).
+	As on the firmware, the audio input goes through a DC blocker with an
+	11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate). The
+	reverse buffer holds 4 s at Rack's engine rate (the firmware's holds 4 s
+	at 36,621 Hz), so the full 2 s chunk is available at any sample rate.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-reverse-delay/mod2-reverse-delay.ino, a maddie synths
-	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
-	no conditions on derivative works.
+	Port of firmwares/hagiwo-mod2/mod2-reverse-delay/mod2-reverse-delay.ino, a
+	maddie synths original for the HAGIWO Mod2 platform released under CC0 1.0;
+	CC0 places no conditions on derivative works.
 */
 
 struct ReverseDelay : Mod2Module {
@@ -63,13 +76,16 @@ struct ReverseDelay : Mod2Module {
 
 	// Reverse-delay state lives in the shared core (same DSP as the firmware).
 	sc::ReverseDelayCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger modeButton;
-	float clockTimer = 0.f;   // seconds since the last IN1 edge
-	float clockPeriod = 0.f;  // measured IN1 period (0 = none yet)
-	float swell = 0.35f;      // grain fade-in amount (firmware: BUTTON + POT2)
+	// The firmware's clock rule. It counts whole samples, as the firmware
+	// does: a float sum of sampleTime drifts (2 ms on a 1.99 s period at
+	// 48 kHz). See sc::ClockFollower.
+	sc::ClockFollower clock;
+	float swell = 0.35f;      // blend between chunks (firmware: BUTTON + POT2)
 
 	ReverseDelay() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -100,10 +116,15 @@ struct ReverseDelay : Mod2Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override {
 		updateArena(e.sampleRate);
+		// A period counted in samples at the old rate would set a wrong chunk
+		// until the next edge.
+		clock.reset();
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
+		clock.reset();
 		core.mode = sc::REVDLY_REVERSE;
 		swell = 0.35f;
 	}
@@ -132,24 +153,21 @@ struct ReverseDelay : Mod2Module {
 		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f))
 			core.mode = (core.mode + 1) % sc::REVDLY_MODE_COUNT;
 
-		// IN1 patched = clock sync: the time knob picks a musical ratio of the
-		// measured period, exactly as on hardware.
+		// IN1 = clock sync: the time knob picks a musical ratio of the
+		// measured period, as on hardware. Two edges less than 2 s apart
+		// give a period (firmware).
+		bool clocked = false;
 		if (inputs[CLOCK_INPUT].isConnected()) {
-			clockTimer += args.sampleTime;
-			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockTimer < sc::kReverseMaxChunkSec * 4.f)
-					clockPeriod = clockTimer;
-				clockTimer = 0.f;
-			}
+			const bool edge = clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
+			clocked = clock.process(edge, (uint32_t)(sc::kReverseMaxChunkSec * args.sampleRate));
 		}
 		else {
-			clockTimer = 0.f;
-			clockPeriod = 0.f;
+			clock.reset();
 		}
 
 		const float timeKnob = params[TIME_PARAM].getValue();
-		if (clockPeriod > 0.f)
-			core.chunkSec = clamp(clockPeriod * sc::reverseClockRatio(timeKnob),
+		if (clocked)
+			core.chunkSec = clamp((float)clock.period * args.sampleTime * sc::reverseClockRatio(timeKnob),
 			                      sc::kReverseMinChunkSec, sc::kReverseMaxChunkSec);
 		else
 			core.chunkSec = sc::reverseChunkSec(timeKnob);
@@ -160,7 +178,9 @@ struct ReverseDelay : Mod2Module {
 		core.flip = inputs[FLIP_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 
@@ -192,7 +212,7 @@ struct ReverseDelayWidget : ModuleWidget {
 	void appendContextMenu(Menu* menu) override {
 		ReverseDelay* module = getModule<ReverseDelay>();
 		menu->addChild(new MenuSeparator);
-		menu->addChild(createMenuLabel("Swell (grain fade-in)"));
+		menu->addChild(createMenuLabel("Swell (blend between chunks)"));
 		menu->addChild(new SwellSlider(module));
 		appendMod2PanelMenu(menu, module);
 	}

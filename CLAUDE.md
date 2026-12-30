@@ -161,7 +161,9 @@ with a package manager (pnpm) and a test framework (Vitest).
   `choices`. A control may carry a `page` (a setting index and value) so that
   paged knobs share one hole (`web/src/lib/pages.js`). An input may set
   `defaultSource`, the bench source it starts with (for example `"clock"` on a
-  sequencer's clock jack); an input without one starts Off. The glue copies
+  sequencer's clock jack); an input without one starts Off. The `audio` bench
+  source (a tone, steady or plucked on each beat) is offered only on an input
+  of kind `audio`. The glue copies
   Rack's I/O helpers from the `wm::` stand-ins in `web_module.h` (`clamp`,
   `SchmittTrigger`, `BooleanTrigger`, `PulseGenerator`, `SmoothLight`). The
   page reads only the JSON, so it has no module-specific code. Every output

@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <CombCore.h>  // Shared comb DSP (also used by mod2-comb firmware)
 
 /*
 	Comb — tuned feedforward / feedback comb filter.
 
-	Port of firmwares/mod2-comb/mod2-comb.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-comb/mod2-comb.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Comb firmware:
@@ -15,7 +12,12 @@
 		POT2 (A1) -> Feedback (bipolar: CCW negative comb, CW positive)
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> mode: Feedback / Feedforward / Both (nested all-pass)
-		LED       -> follows the comb's resonant energy
+		LED       -> the ring (the part that recirculates), not the input:
+		             dark with Feedback at the center, brighter toward
+		             either end, fades as the ring dies, dark while IN2 is
+		             high; blinks the mode's number on a press. In Both a
+		             center knob still passes a delayed copy of the input,
+		             which does not recirculate, so the LED is dark.
 		IN1       -> (spare on hardware; no port here)
 		IN2       -> feedback kill gate (>1 V = choke the ring)
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
@@ -27,11 +29,32 @@
 	second shift layer (hold BUTTON + turn POT2 = damping) has no spare knob on
 	the 4 HP panel, so Damping lives in the context menu, as does the firmware's
 	long-press semitone-quantize toggle. The mode + quantize flag persist in the
-	patch (firmware: flash).
+	patch (firmware: flash, with the mix and the damping).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press (under 600 ms), toggles
+	the quantize on a long press, and makes POT1 and POT2 pick up their old
+	values after a shift turn. As on the firmware, a press blinks the new
+	mode's number on the LED (mode + 1 flashes, 120 ms on and off, and
+	120 ms dark after the last, from sc::BlinkCode); here the blink starts
+	on the press. The firmware blinks
+	twice for a quantize toggle. Here the Quantize menu item shows its own
+	state, so it does not blink, and a patch load does not blink either.
+	IN2 uses a voltage threshold (high above 1 V); the firmware reads it
+	as a digital pin. As on the firmware, the audio input goes through a
+	DC blocker with an 11.67 Hz corner (sc::InputDcBlocker keeps that
+	corner at every rate), so an offset on the input does not build up in
+	the loop.
+	The delay arena is sized for Rack's engine rate; the firmware runs at
+	36,621 Hz. The core keeps the tuning at any rate, and gives the damping
+	low-pass the hardware's response in hertz, so the ring sounds as it does
+	on the hardware. As on the hardware, the first 60 % of the Damping
+	slider leaves the ring as it is. The line's linear interpolation damps
+	the high harmonics less at a higher rate, so with little damping a ring
+	is a little brighter at 96 kHz (see CombCore.h).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-comb/mod2-comb.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-comb/mod2-comb.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -61,10 +84,12 @@ struct Comb : Mod2Module {
 
 	// Comb state lives in the shared core (same DSP as the firmware).
 	sc::CombCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 	bool quantize = true;  // semitone-quantized tune (firmware: long-press toggle)
 
 	dsp::BooleanTrigger modeButton;
+	sc::BlinkCode blink;  // the firmware's mode-number blink code
 
 	Comb() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -98,6 +123,8 @@ struct Comb : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
+		blink.reset();
 		core.mode = sc::COMB_FEEDBACK;
 		quantize = true;
 	}
@@ -124,8 +151,10 @@ struct Comb : Mod2Module {
 	}
 
 	void process(const ProcessArgs& args) override {
-		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f))
+		if (modeButton.process(params[MODE_PARAM].getValue() > 0.5f)) {
 			core.mode = (core.mode + 1) % sc::COMB_MODE_COUNT;
+			blink.start(core.mode + 1);
+		}
 
 		// Same pot mappings as the firmware.
 		core.freqHz = sc::combFreqHz(params[TUNE_PARAM].getValue(), quantize);
@@ -135,12 +164,16 @@ struct Comb : Mod2Module {
 		core.fbKill = inputs[FBKILL_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 
-		// LED follows the comb's resonant energy, as on hardware.
-		lights[ENERGY_LIGHT].setBrightness(core.ledLevel());
+		// The LED shows the ring, or the blink code while it runs, as on the
+		// hardware.
+		blink.process(args.sampleTime);
+		lights[ENERGY_LIGHT].setBrightness(blink.level(core.ledLevel()));
 	}
 };
 

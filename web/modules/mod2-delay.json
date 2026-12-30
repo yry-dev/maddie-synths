@@ -1,0 +1,90 @@
+{
+  "slug": "mod2-delay",
+  "name": "Delay",
+  "description": "Delay: a mono digital delay from 10 ms to 5 s for the audio on the CV jack. The first knob sets the time, the second the feedback (up to 110 %, where the repeats grow to a steady, soft-limited level), and the third the mix. The button or the Repeat setting picks clean repeats or dirty ones, which saturate and grow darker on each pass. A clock on IN1 sets the time to a ratio of its period, and a gate on IN2 holds the repeats with no new input.",
+  "panel": { "svg": "mod2-delay.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Delay time (10 ms → 5 s; clocked: division)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 1,
+      "name": "Feedback (soft-limited past 100%)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.4,
+      "unit": "%",
+      "displayScale": 110
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.5,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Repeat colour (Clean / Dirty)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [{ "index": 0, "name": "Repeat", "default": 0, "choices": ["Clean", "Dirty"] }],
+  "lights": [{ "index": 0, "name": "Delay time (blinks once per repeat)", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Clock (locks time to musical divisions)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Hold gate (>1 V = infinite repeat)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "defaultSource": "audio",
+      "x": 14.71,
+      "y": 112.28
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Delay by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

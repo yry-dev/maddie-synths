@@ -1,13 +1,11 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <ResonatorCore.h>  // Shared resonator DSP (also used by mod2-resonator firmware)
 
 /*
 	Resonator — Rings-like tuned resonator bank.
 
-	Port of firmwares/mod2-resonator/mod2-resonator.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-resonator/mod2-resonator.ino
+	(HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Resonator firmware:
@@ -27,13 +25,27 @@
 	second shift layer (hold BUTTON + turn POT2 = damping / decay time) has no
 	spare knob at all, so Damping lives in the context menu. The button's
 	long-press strike is dropped — trigger IN1 instead. The mode persists in
-	the patch (firmware: flash).
+	the patch (firmware: flash, with the mix and the damping).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press (under 600 ms) and makes
+	POT1 and POT2 pick up their old values after a shift turn. The LED only
+	follows the bank's energy; the firmware also blinks the new mode's
+	number on it. IN1 and IN2 use voltage thresholds (a strike on a rise
+	through 1 V, the damp gate high above 1 V); the firmware reads both as
+	digital pins. As on the firmware, the audio input goes through a DC
+	blocker with an 11.67 Hz corner (sc::InputDcBlocker keeps that corner
+	at every rate), so an offset on the input does not reach the comb and
+	sympathetic loops, which pass DC.
+	The delay arena is sized for Rack's engine rate; the firmware runs at
+	36,621 Hz. The core keeps the hardware's decay times, loop filters and
+	strike level at any rate. The comb and string loops play in tune; on
+	the old firmware they were flat, by up to 124 cents on high notes.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-resonator/mod2-resonator.ino, a maddie synths
-	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
-	no conditions on derivative works.
+	Port of firmwares/hagiwo-mod2/mod2-resonator/mod2-resonator.ino, a
+	maddie synths original for the HAGIWO Mod2 platform released under CC0
+	1.0; CC0 places no conditions on derivative works.
 */
 
 struct Resonator : Mod2Module {
@@ -62,6 +74,7 @@ struct Resonator : Mod2Module {
 
 	// Resonator state lives in the shared core (same DSP as the firmware).
 	sc::ResonatorCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger strikeTrigger;
@@ -100,6 +113,7 @@ struct Resonator : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		core.mode = sc::RESONATOR_MODAL;
 	}
 
@@ -135,7 +149,9 @@ struct Resonator : Mod2Module {
 		core.dampGate = inputs[DAMP_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

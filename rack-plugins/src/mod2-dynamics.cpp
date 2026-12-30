@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <DynamicsCore.h>  // Shared dynamics DSP (also used by mod2-dynamics firmware)
 
 /*
 	Dynamics — one-knob compressor + limiter (+ trigger ducker).
 
-	Port of firmwares/mod2-dynamics/mod2-dynamics.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-dynamics/mod2-dynamics.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Dynamics firmware:
@@ -28,10 +25,18 @@
 	Output trim is left at unity in Rack — the Amount curve already makes up
 	the level, and Rack patches have headroom. The mode persists in the patch
 	(firmware: flash).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press, and it makes POT1 and
+	POT2 pick up their old values after a shift turn. The LED only meters
+	the gain reduction; the firmware also blinks the new mode's number on
+	it. IN1 uses a Schmitt trigger (high above 1 V, low below 0.1 V) and IN2
+	a voltage threshold (high above 1 V); the firmware reads both as digital
+	pins. As on the firmware, the audio input goes through a DC blocker with
+	an 11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-dynamics/mod2-dynamics.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-dynamics/mod2-dynamics.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -61,6 +66,7 @@ struct Dynamics : Mod2Module {
 
 	// Dynamics state lives in the shared core (same DSP as the firmware).
 	sc::DynamicsCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger duckTrigger;
 	dsp::BooleanTrigger modeButton;
@@ -82,6 +88,7 @@ struct Dynamics : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::DYN_COMPRESSOR;
 	}
@@ -117,7 +124,9 @@ struct Dynamics : Mod2Module {
 		core.outTrim = 1.f;  // firmware's output-trim shift layer -> unity here
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

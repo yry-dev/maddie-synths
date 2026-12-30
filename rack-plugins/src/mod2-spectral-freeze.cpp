@@ -1,14 +1,11 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <SpectralFreezeCore.h>  // Shared spectral-freeze DSP (also used by mod2-spectral-freeze firmware)
 
 /*
 	Spectral Freeze — FFT-domain infinite sustain / phase-vocoder freeze.
 
-	Port of firmwares/mod2-spectral-freeze/mod2-spectral-freeze.ino (HAGIWO
-	Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-spectral-freeze/mod2-spectral-freeze.ino
+	(HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Spectral Freeze firmware:
@@ -25,15 +22,30 @@
 	Deviations from hardware: the firmware's wet/dry (frozen vs live) lives on a
 	shift layer (hold BUTTON + turn POT1) because POT3's pin is the audio input;
 	here the physically-present-but-dead third knob becomes a proper Mix control.
-	On hardware the FFT frames run on the second core behind ring buffers; in
-	Rack the phase-vocoder burst runs inline at each 256-sample hop boundary. The
-	freeze mode persists in the patch (firmware: flash). Reconstruction latency
-	is ~one FFT window (768 samples), irrelevant for a freeze effect.
+	The second shift layer (hold BUTTON + turn POT2 = freeze attack) has no
+	spare knob, so the attack lives in the context menu. The freeze mode
+	persists in the patch (firmware: flash; it also stores the mix and the
+	attack there). With no shift layer, the button changes the mode when it
+	goes down; the firmware waits for the release of a short press (under
+	600 ms), and it makes POT1 and POT2 pick up their old values after a shift
+	turn. The LED only shows the freeze; the firmware also blinks the new
+	mode's number on it. IN1 and IN2 use a voltage threshold (IN1 a Schmitt
+	trigger at 0.1 V and 1 V, IN2 high above 1 V); the firmware reads both as
+	digital pins. As on the firmware, the audio input goes through a DC
+	blocker with an 11.67 Hz corner (sc::InputDcBlocker keeps that corner at
+	every rate).
+
+	The firmware runs the FFT frames in loop() behind ring buffers; here the
+	whole frame runs inline in process() at each 256-sample hop, so one sample
+	in 256 costs about 10 to 16 us. The frame is 1024 samples at any rate, so
+	the latency (exactly 1024 samples: 28 ms on the hardware, 21 ms at 48 kHz)
+	and the bin width (35.8 Hz on the hardware, 46.9 Hz at 48 kHz) move with
+	the sample rate. The core keeps every time in seconds and the tilt in Hz.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-spectral-freeze/mod2-spectral-freeze.ino, a maddie synths
-	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
+	Port of firmwares/hagiwo-mod2/mod2-spectral-freeze/mod2-spectral-freeze.ino,
+	a maddie synths original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
 
@@ -63,6 +75,7 @@ struct SpectralFreeze : Mod2Module {
 
 	// Freeze DSP lives in the shared core (same STFT as the firmware).
 	sc::SpectralFreezeCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger captureTrigger;
 	dsp::BooleanTrigger modeButton;
@@ -85,6 +98,7 @@ struct SpectralFreeze : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::SPFREEZE_SINGLE;
 	}
@@ -122,7 +136,9 @@ struct SpectralFreeze : Mod2Module {
 		core.freeze = inputs[FREEZE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.5f, 1.5f) * 5.f);
 

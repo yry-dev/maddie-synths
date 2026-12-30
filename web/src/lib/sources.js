@@ -22,9 +22,23 @@ export const TRIGGER_SECONDS = 0.01
 
 export const LFO_SHAPES = ['Sine', 'Triangle', 'Saw', 'Square']
 
+export const AUDIO_WAVES = ['Saw', 'Square', 'Sine', 'Noise']
+
+export const AUDIO_MODES = ['Steady', 'Plucked']
+
+// Time constant of the Plucked audio source's decay. At 120 BPM a beat lasts
+// 0.5 s, so the tone falls to about 13% before the next pluck. That is slow
+// enough to hear a delay or reverb tail and fast enough to leave a gap.
+const PLUCK_DECAY_SECONDS = 0.25
+
+// A pluck rises to full level over about this long. A jump in one sample
+// would click.
+const PLUCK_ATTACK_SECONDS = 0.001
+
 // The source kinds and their parameters. The page builds its source controls
-// from this list. `voctOnly` marks a source that only makes sense on a 1 V/oct
-// jack.
+// from this list. `only` limits a source to input jacks of one kind: the
+// note sequence makes sense only on a 1 V/oct jack, and the audio source only
+// on an audio jack. A source with no `only` suits every jack.
 export const SOURCE_KINDS = {
   off: { label: 'Off', params: [] },
   clock: {
@@ -46,10 +60,21 @@ export const SOURCE_KINDS = {
   },
   sequence: {
     label: 'Note sequence',
-    voctOnly: true,
+    only: 'voct',
     params: [
       { key: 'notes', label: 'Notes (semitones)', text: true, default: '0 7 12 3' },
       { key: 'octave', label: 'Octave', min: -2, max: 3, step: 1, default: 0, unit: 'V' },
+    ],
+  },
+  audio: {
+    label: 'Audio',
+    only: 'audio',
+    params: [
+      { key: 'wave', label: 'Wave', choices: AUDIO_WAVES, default: 0 },
+      { key: 'pitch', label: 'Pitch', min: 20, max: 2000, step: 1, default: 110, unit: 'Hz' },
+      // Peak volts. The wave is bipolar, so +/-5 V matches Rack audio.
+      { key: 'level', label: 'Level', min: 0, max: 5, step: 0.05, default: 5, unit: 'V' },
+      { key: 'mode', label: 'Mode', choices: AUDIO_MODES, default: 1 },
     ],
   },
 }
@@ -57,7 +82,7 @@ export const SOURCE_KINDS = {
 // The source kinds offered for a jack of the given kind ('trigger', 'cv',
 // 'voct' and so on, from the module's JSON file).
 export function sourceKindsFor(jackKind) {
-  return Object.keys(SOURCE_KINDS).filter((k) => !SOURCE_KINDS[k].voctOnly || jackKind === 'voct')
+  return Object.keys(SOURCE_KINDS).filter((k) => !SOURCE_KINDS[k].only || SOURCE_KINDS[k].only === jackKind)
 }
 
 // The source kind that an input jack starts with on a new bench: the jack's
@@ -99,6 +124,22 @@ export function createTransport(sampleRate, bpm = 120) {
     advance(n) {
       this.beat += n * this.beatsPerSample()
     },
+  }
+}
+
+// One sample of the audio source's wave, from -1 to 1. The saw and the square
+// are naive (not band-limited), so they alias at high pitch. That is fine for a
+// bench tone, and it keeps the worklet code short.
+function audioValue(wave, phase) {
+  switch (wave) {
+    case 1:
+      return phase < 0.5 ? 1 : -1
+    case 2:
+      return Math.sin(2 * Math.PI * phase)
+    case 3:
+      return 2 * Math.random() - 1
+    default:
+      return 2 * phase - 1
   }
 }
 
@@ -195,6 +236,35 @@ export function createSource(kind = 'off', params = {}) {
         for (let i = 0; i < n; i++) {
           const idx = Math.floor(t.beat + i * step) % notes.length
           out[i] = p.octave + notes[idx] / 12
+        }
+      }
+      break
+    }
+
+    case 'audio': {
+      // `env` is the Plucked decay. Each new beat of the transport sets it back
+      // to 1, and `gain` follows it through the short attack. The phase and
+      // the envelope live here, so update() keeps both.
+      let phase = 0
+      let env = 1
+      let gain = 0
+      let lastBeat = -1
+      source.fill = (out, n, t) => {
+        const inc = p.pitch / t.sampleRate
+        const step = t.beatsPerSample()
+        const decay = Math.exp(-1 / (PLUCK_DECAY_SECONDS * t.sampleRate))
+        const attack = 1 - Math.exp(-1 / (PLUCK_ATTACK_SECONDS * t.sampleRate))
+        for (let i = 0; i < n; i++) {
+          const beat = Math.floor(t.beat + i * step)
+          if (beat !== lastBeat) {
+            lastBeat = beat
+            env = 1
+          }
+          gain += (env - gain) * attack
+          out[i] = p.level * audioValue(p.wave, phase) * (p.mode === 1 ? gain : 1)
+          env *= decay
+          phase += inc
+          phase -= Math.floor(phase)
         }
       }
       break

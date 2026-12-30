@@ -14,20 +14,27 @@
 // together; grain size, grain pitch (quantised octaves/fifths) and wet/dry are
 // separate. Three grain characters: SMOOTH (raised-cosine window), PERC (the
 // same window times an exponential decay -> percussive expodec) and REVERSE
-// (window, buffer read backwards). Grains spawn either stochastically from the
-// density macro or on demand via triggerGrain() (IN1 external clock on
-// hardware). freeze stops recording so the held buffer is granulated.
+// (window, buffer read backwards). The PERC window peaks at 0.20, a third of
+// the way into the grain, so PERC grains are about 14 dB quieter than SMOOTH
+// ones. Grains spawn stochastically from the density macro, at least 0.4
+// grains per grain length even at zero texture, and triggerGrain() (IN1
+// external clock on hardware) adds one more grain on each call. freeze stops
+// recording so the held buffer is granulated.
 //
 // Windows are computed with an incremental unit-vector rotation (one sinf/cosf
 // per grain *spawn*, then 4 mul / 2 add per sample) — never a per-sample cosf.
-// Overlap is soft-normalised by 1/sqrt(active grains) so density does not clip.
+// Overlap is soft-normalised by 1/sqrt(active grains) so density does not clip:
+// with noise in, the wet level rises only 2.8 dB from zero to full texture,
+// and the wet peak stays below 0.9 of full scale.
 //
 // The record buffer is a caller-provided int16 arena over which this core does
 // its own absolute-index circular addressing (grains need to move forward and
 // backward through the buffer, unlike a plain delay tap). Size it for
 // kGranularBufferSec of audio via granularArenaSamples(fs) — ~4.8 s / ~350 KB
 // int16 at the firmware's 36.6 kHz (the README RAM budget), a std::vector on
-// Rack.
+// Rack. Grains read only the newest 1.77 s of it (0.5 s of spray plus a
+// 250 ms grain at four times the speed, reversed while recording); the rest
+// holds older audio that no grain reaches.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -96,7 +103,13 @@ struct GranularCore {
   struct Grain {
     bool active = false;
     bool perc = false;      // character captured at spawn (PERC decay applied)
-    float readIdx = 0.0f;   // absolute fractional index into buf [0, len)
+    // Read head: an integer index into buf [0, len) and a fraction [0, 1).
+    // One float index cannot do this: above 131,072 its step is 1/64 of a
+    // sample, so the read rate rounds to a multiple of 1/64 and a grain
+    // plays out of tune (a fifth down 11.5 cents sharp at 36,621 Hz, 51
+    // cents sharp at 192 kHz, where the buffer passes 524,288).
+    uint32_t pos = 0;
+    float frac = 0.0f;
     float rate = 1.0f;      // buffer samples advanced per output sample
     float dir = 1.0f;       // +1 forward, -1 reverse
     uint32_t age = 0;       // samples elapsed
@@ -165,7 +178,9 @@ struct GranularCore {
   void spawnGrain(float fs) {
     if (len < 32) return;
     // Pick a free slot, else steal the grain closest to finishing (max age
-    // fraction) so the freshest onsets survive.
+    // fraction) so the freshest onsets survive. A stolen grain stops at once,
+    // mid-window: at full texture this happens hundreds of times a second and
+    // steps the output by up to 0.29 of full scale (a crackle).
     int slot = -1;
     float worst = -1.0f;
     for (int i = 0; i < kGranularMaxGrains; i++) {
@@ -182,7 +197,7 @@ struct GranularCore {
     if (life < 2) life = 2;
 
     // Pitch: quantised base + density-scaled jitter (a random octave/fifth
-    // jump plus a few cents of detune). Keeps it lush without going sour.
+    // jump plus up to 50 cents of detune at full texture).
     const float d = clampf(sDensity, 0.0f, 1.0f);
     float semi = sPitch;
     if (rand01() < d * 0.5f) {
@@ -208,13 +223,19 @@ struct GranularCore {
     if (startDelay > maxDelay) startDelay = maxDelay;
     if (startDelay < 1.0f) startDelay = 1.0f;
 
-    float ridx = (float)writeIdx - startDelay;
-    while (ridx < 0.0f) ridx += (float)len;
-    while (ridx >= (float)len) ridx -= (float)len;
+    // startDelay < len, so one wrap puts the start inside the buffer.
+    const uint32_t whole = (uint32_t)startDelay;
+    float frac = (float)whole + 1.0f - startDelay;  // in (0, 1]
+    uint32_t pos = (writeIdx + len - whole - 1) % len;
+    if (frac >= 1.0f) {
+      frac -= 1.0f;
+      if (++pos >= len) pos = 0;
+    }
 
     g.active = true;
     g.perc = (mode == GRAN_PERC);
-    g.readIdx = ridx;
+    g.pos = pos;
+    g.frac = frac;
     g.rate = rate;
     g.dir = reverse ? -1.0f : 1.0f;
     g.age = 0;
@@ -231,24 +252,43 @@ struct GranularCore {
     ledFlash = 1.0f;
   }
 
+  // One step of a one-pole smoother. Near its target the step snaps to it:
+  // toward a target of 0 (texture or mix fully down, pitch back to unity)
+  // the value would decay into the subnormal range and stay there.
+  static inline void smoothTo(float& x, float target, float coef) {
+    x += (target - x) * coef;
+    if (fabsf(target - x) < 1e-6f) x = target;
+  }
+
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    in = audioIn(in);  // a NaN would reach the dry path and the buffer (sc_math.h)
     if (!buf || len < 32) return in;
     const float fs = 1.0f / dt;
 
+    // The parameters in their documented ranges. clampNanHi keeps a NaN out
+    // of the smoothers, where it would stay. The size range also keeps every
+    // grain clear of the write head: the longest grain at the highest pitch
+    // spans 0.25 s * 4.12 = 1.03 s of buffer, and starts at most 1.53 s
+    // back, well inside the 4.8 s buffer.
+    const float tSize = clampNanHi(sizeSec, 0.010f, 0.250f);
+    const float tDensity = clampNanHi(density, 0.0f, 1.0f);
+    const float tPitch = clampNanHi(pitchSemi, -12.0f, 12.0f);
+    const float tMix = clampNanHi(mix, 0.0f, 1.0f);
+
     // ---- smooth every user parameter (no zipper) --------------------------
     if (!primed) {
-      sSize = sizeSec;
-      sDensity = density;
-      sPitch = pitchSemi;
-      sMix = mix;
+      sSize = tSize;
+      sDensity = tDensity;
+      sPitch = tPitch;
+      sMix = tMix;
       primed = true;
     } else {
       const float c = onePoleCoef(20.0f, dt);
-      sSize += (sizeSec - sSize) * c;
-      sDensity += (density - sDensity) * c;
-      sPitch += (pitchSemi - sPitch) * c;
-      sMix += (mix - sMix) * c;
+      smoothTo(sSize, tSize, c);
+      smoothTo(sDensity, tDensity, c);
+      smoothTo(sPitch, tPitch, c);
+      smoothTo(sMix, tMix, c);
     }
 
     // ---- record (unless frozen) -------------------------------------------
@@ -284,14 +324,11 @@ struct GranularCore {
       if (!g.active) continue;
 
       // Fractional read with linear interpolation (circular).
-      uint32_t i0 = (uint32_t)g.readIdx;
-      if (i0 >= len) i0 = len - 1;
-      uint32_t i1 = i0 + 1;
-      if (i1 >= len) i1 = 0;
-      const float fr = g.readIdx - floorf(g.readIdx);
+      const uint32_t i0 = g.pos;
+      const uint32_t i1 = (i0 + 1 < len) ? i0 + 1 : 0;
       const float s0 = (float)buf[i0] * invLen;
       const float s1 = (float)buf[i1] * invLen;
-      const float sample = s0 + (s1 - s0) * fr;
+      const float sample = s0 + (s1 - s0) * g.frac;
 
       // Window (incremental Hann) * optional percussive decay.
       float env = 0.5f - 0.5f * g.cx;
@@ -306,10 +343,21 @@ struct GranularCore {
       g.cy = ny;
       g.envAmp = flush(g.envAmp * g.envMul);
 
-      // Advance the read position (circular).
-      g.readIdx += g.dir * g.rate;
-      while (g.readIdx >= (float)len) g.readIdx -= (float)len;
-      while (g.readIdx < 0.0f) g.readIdx += (float)len;
+      // Advance the read position (circular). The rate is at most 4.12
+      // samples per sample, far less than len, so one wrap is enough.
+      if (g.dir > 0.0f) {
+        const float f = g.frac + g.rate;
+        const uint32_t k = (uint32_t)f;  // f >= 0, so this is floor(f)
+        g.frac = f - (float)k;
+        g.pos += k;
+        if (g.pos >= len) g.pos -= len;
+      } else {
+        const float f = g.frac - g.rate + 5.0f;  // + 5 keeps f >= 0
+        const uint32_t k = (uint32_t)f;
+        g.frac = f - (float)k;
+        const uint32_t back = 5u - k;  // samples to step back, 0 .. 5
+        g.pos = (g.pos >= back) ? g.pos - back : g.pos + len - back;
+      }
 
       if (++g.age >= g.life) g.active = false;
     }

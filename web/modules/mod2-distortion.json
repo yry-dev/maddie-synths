@@ -1,0 +1,80 @@
+{
+  "slug": "mod2-distortion",
+  "name": "Distortion",
+  "description": "Distortion: the audio on the CV jack is driven into a shaper, and the output level stays near the input level. The button changes the algorithm (Soft, Hard, Tube, Foldback, Fuzz), and a gate on IN2 passes the dry input.",
+  "panel": { "svg": "mod2-distortion.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Drive (1× → ~50× pre-gain)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.3
+    },
+    {
+      "index": 1,
+      "name": "Tone (dark ← → bright)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.5
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 1,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Algorithm (Soft / Hard / Tube / Foldback / Fuzz)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [],
+  "lights": [{ "index": 0, "name": "Output level", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Bypass gate (>1 V = dry)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 1,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Distortion by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

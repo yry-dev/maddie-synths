@@ -54,6 +54,15 @@ inline bool isFiniteF(float x) {
   return isfinite(x) != 0;
 }
 
+// An audio input sample that is safe to feed a filter. A NaN, an infinity or
+// an absurd level becomes silence. One such sample would otherwise sit in a
+// filter state for good: a NaN never decays, and the platform's output clamp
+// then holds the output at full scale until a reset. Cores work in -1..1, so
+// the limit is far above any real signal.
+inline float audioIn(float x) {
+  return fabsf(x) < 1.0e4f ? x : 0.0f;
+}
+
 // Three-position selector from a normalised 0..1 control. Boundaries mirror the
 // firmware's mod1::select3FromAdc (ADC thresholds 340 and 681 over 0..1023), so
 // firmware (pass adc/1023) and VCV Rack (pass the 0..1 knob) agree exactly.

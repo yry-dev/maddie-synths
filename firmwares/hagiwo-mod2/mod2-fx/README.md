@@ -53,6 +53,60 @@ spectral, which need block processing and careful memory layout (see those plans
 | BUTTON long | Per-algorithm action |
 | LED | Algorithm ID blink code; activity while running |
 
+**Levels.** Each algorithm's wet signal goes through a fixed trim (firmware 1.3),
+so that with both knobs at the center and full wet the algorithms play within
+3 dB of the input. Two sub-modes miss: the second Chorus at -3.4 dB and
+Resonator Comb at -4.1 dB, where a louder trim would clip. Resonator Modal's
+level depends on the pitch (a tone on one of its modes rings louder than the
+input, a tone between them nearly vanishes), so it has no trim. A strike of
+Resonator or Karplus is compared by its peak: its peaks already match or pass a
+half-scale sine's. The table, the method and the measured numbers are in
+`kFxWetTrim` in `FxPlatformCore.h`.
+
+**Clock on IN1.** Delay, Tape Echo and Glitch Delay take their time from a clock
+on IN1, by the rule of the single delay firmwares: the clock sets the time while
+its last edge is less than four periods old, then POT1 takes over. A clock that
+comes back after a pause takes over at its second edge. Edges more than 2.5 s
+apart are no clock. Every edge measures the period, in every algorithm, so the
+interval of strikes or plucks sets the delay time after a switch to a delay.
+
+## Timing switch
+
+The switch `MOD2_TIMING_DEBUG` measures how long the audio interrupt takes on the
+hardware. It is off by default; with it off, the firmware is byte for byte the same
+as without it. To turn it on, set `#define MOD2_TIMING_DEBUG 1` near the top of
+`mod2-fx.ino`, or pass the define to `arduino-cli` from the repo root:
+
+```sh
+arduino-cli compile --config-file arduino-cli.yaml \
+  --fqbn rp2040:rp2040:seeed_xiao_rp2350 --libraries firmwares/shared \
+  --build-property "compiler.cpp.extra_flags=-DMOD2_TIMING_DEBUG=1" \
+  --output-dir dist/mod2-fx-timing firmwares/hagiwo-mod2/mod2-fx
+```
+
+Upload the build and open the USB serial port at 115200 baud (for example
+`arduino-cli monitor -p <port> -c baudrate=115200`). Once a second the firmware
+prints one line:
+
+```text
+isr us: worst <us> avg <us> (budget 27.3) algo <1-16> | worst by algo since boot: <16 values>
+```
+
+- `worst` and `avg`: the longest and the average time of one audio interrupt since
+  the last line, in microseconds. Both start again after each line.
+- `budget`: one audio period, 27.3 us at 36,621 Hz. An interrupt that takes longer
+  delays the next one. `loop()` (the pots, the button, the flash saves) runs only in
+  the time that the interrupts leave, so the average must stay well under it.
+- `algo`: the blink code of the running algorithm (index + 1).
+- `worst by algo since boot`: the longest interrupt of each algorithm, in blink-code
+  order. Step through the algorithms to fill it in. The interrupt that swaps the
+  algorithm clears the 2.5 s arena and counts for the incoming algorithm, so expect
+  one long value for each algorithm you switched to.
+
+The clock is `time_us_32()`, so each time has a resolution of 1 us; it does not
+include the entry into the interrupt and the exit from it. With the switch on, the
+firmware uses 1,064 bytes more flash and 88 bytes more RAM.
+
 ## Platform features (beyond individual effects)
 
 - Preset storage: 8–16 slots in flash (algorithm + parameters), double-buffered writes.

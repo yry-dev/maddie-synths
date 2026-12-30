@@ -15,8 +15,10 @@
 // the low end mono-solid. The LED breathes with the main LFO (ledLevel()).
 //
 // The delay memory is a caller-provided int16 arena over sc::DelayLine —
-// static SRAM in firmware, a std::vector sized per engine rate in Rack. Size
-// it for kChorusBufferSec of audio (chorusArenaSamples()).
+// static SRAM in firmware, a std::vector sized per engine rate in Rack, and a
+// static array sized for 192 kHz in the web glue. Size it for kChorusBufferSec
+// of audio (chorusArenaSamples()). The longest tap is 8.5 ms (Ensemble at full
+// depth), so 20 ms leaves room to spare.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -93,6 +95,9 @@ struct ChorusCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN or an infinity has no int16 value for the delay line, and it
+    // would reach the output on the dry path as one full-scale sample.
+    in = audioIn(in);
     line.write(in);
 
     // Chorus II runs its one LFO faster and deeper than I; Ensemble keeps
@@ -125,7 +130,11 @@ struct ChorusCore {
     }
 
     // Gentle ~150 Hz high-pass on the wet path only.
+    // In silence the delay line reads exactly 0, and the low-pass state
+    // would decay into the subnormal range and stay there. Near its input
+    // it snaps to it; the error is below 1e-6 (-120 dB).
     wetHpLp += (wetSig - wetHpLp) * onePoleCoef(150.0f, dt);
+    if (fabsf(wetSig - wetHpLp) < 1e-6f) wetHpLp = wetSig;
     wetSig -= wetHpLp;
 
     return in + (wetSig - in) * wet;

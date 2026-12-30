@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <KarplusCore.h>  // Shared karplus DSP (also used by mod2-karplus firmware)
 
 /*
 	Karplus — dedicated Karplus-Strong plucked-string voice / processor.
 
-	Port of firmwares/mod2-karplus/mod2-karplus.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-karplus/mod2-karplus.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Karplus firmware:
@@ -25,13 +22,35 @@
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control. The
 	second shift layer (hold BUTTON + turn POT2 = excitation colour) has no
-	spare knob, so Colour lives in the context menu. The button's long-press
-	pluck is dropped — trigger IN1 instead. The mode persists in the patch
-	(firmware: flash).
+	spare knob, so Colour lives in the context menu. The mode persists in the
+	patch (firmware: flash, with the mix and the color).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press (under 600 ms), plucks
+	the string on a long press, and makes POT1 and POT2 pick up their old
+	values after a shift turn. The long-press pluck is dropped here; trigger
+	IN1 instead. The LED only follows the string's energy; the firmware also
+	blinks the new mode's number on it. IN1 and IN2 use voltage thresholds
+	(IN1 a Schmitt trigger at 0.1 V and 1 V, IN2 high above 1 V); the
+	firmware reads them as digital pins. As on the firmware, the audio input
+	goes through a DC blocker with an 11.67 Hz corner (sc::InputDcBlocker
+	keeps that corner at every rate), so an offset on the input does not
+	reach the string.
+	The delay arena is sized for Rack's engine rate; the firmware runs at
+	36,621 Hz. The core keeps the tuning at any rate, and gives the damping
+	low-pass, the color low-pass and the DC blocker the hardware's response
+	in hertz, so the string sounds as it does on the hardware. As on the
+	hardware, the first 13 % of the Damping knob leaves the low-pass as it
+	is. Two things still move with the rate. The line's linear
+	interpolation damps the high notes less at a higher rate: with no
+	damping, the fundamental of A5 rings for 2.1 s (T60) at 36,621 Hz and
+	5.6 s at 96 kHz. And the pluck's noise burst is one random value per
+	sample, so at a higher rate more of its power lies above the damping
+	low-pass: an A3 pluck at full color and 50 % damping rings 3.0 dB
+	quieter at 96 kHz than at 36,621 Hz.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-karplus/mod2-karplus.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-karplus/mod2-karplus.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -62,6 +81,7 @@ struct Karplus : Mod2Module {
 
 	// Karplus state lives in the shared core (same DSP as the firmware).
 	sc::KarplusCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger pluckTrigger;
@@ -100,6 +120,7 @@ struct Karplus : Mod2Module {
 
 	void onReset() override {
 		core.reset();
+		inputDc.reset();
 		core.mode = sc::KARPLUS_PLUCK;
 	}
 
@@ -135,7 +156,9 @@ struct Karplus : Mod2Module {
 		core.dampGate = inputs[DAMP_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

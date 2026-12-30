@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <TremoloCore.h>  // Shared tremolo DSP (also used by mod2-tremolo firmware)
 
 /*
 	Tremolo — LFO-driven VCA (amplitude modulation), clock-syncable.
 
-	Port of firmwares/mod2-tremolo/mod2-tremolo.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-tremolo/mod2-tremolo.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Tremolo firmware:
@@ -25,11 +22,13 @@
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control, and
 	the button's long-press tap-tempo is dropped (patch a clock into IN1
-	instead). The LFO shape persists in the patch (firmware: flash).
+	instead). The LFO shape persists in the patch (firmware: flash). As on the
+	firmware, the audio input goes through a DC blocker with an 11.67 Hz corner
+	(sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-tremolo/mod2-tremolo.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-tremolo/mod2-tremolo.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -59,6 +58,7 @@ struct Tremolo : Mod2Module {
 
 	// Tremolo state lives in the shared core (same DSP as the firmware).
 	sc::TremoloCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::SchmittTrigger resetTrigger;
@@ -86,6 +86,7 @@ struct Tremolo : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.shape = sc::TREMOLO_SINE;
 	}
@@ -140,7 +141,9 @@ struct Tremolo : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

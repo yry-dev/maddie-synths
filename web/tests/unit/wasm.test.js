@@ -119,6 +119,40 @@ const rackClamp = (x, lo, hi) => Math.max(Math.min(x, hi), lo)
 const span = (xs) => xs.reduce((m, v) => Math.max(m, v), -Infinity) - xs.reduce((m, v) => Math.min(m, v), Infinity)
 const mean = (xs) => xs.reduce((a, v) => a + v, 0) / xs.length
 
+// The input DC blocker of the MOD2 feedback effects (comb, karplus, delay,
+// tape echo, reverb, resonator, fx), as the firmware has it at 36,621.09 Hz:
+// y = x - x1 + a * y1 with a = 0.998. The web modules keep its corner at
+// every rate, a = 0.998 ** (36621.09 / rate), and scale y by
+// g = (1 + a) / 1.998, the hardware's gain above the corner. Signals are in
+// volts; the filter is linear, so the scale does not matter.
+function inputDcBlock(xs, sampleRate) {
+  const a = 0.998 ** (36621.09 / sampleRate)
+  const g = (1 + a) / 1.998
+  let x1 = 0
+  let y1 = 0
+  return xs.map((x) => {
+    y1 = x - x1 + a * y1
+    x1 = x
+    return y1 * g
+  })
+}
+
+// The signal that leaves the input DC blocker as `xs`: a test that sends
+// it has the core see `xs` itself. A click becomes the click plus a small
+// steady offset, (1 - a) / g of its size.
+function inputDcUnblock(xs, sampleRate) {
+  const a = 0.998 ** (36621.09 / sampleRate)
+  const g = (1 + a) / 1.998
+  let x1 = 0
+  let y1 = 0
+  return xs.map((v) => {
+    const y = v / g
+    x1 = y - a * y1 + x1
+    y1 = y
+    return x1
+  })
+}
+
 // Total distance a signal travels, in volts: a measure of how fast it moves.
 function travel(xs) {
   let t = 0
@@ -577,6 +611,160 @@ describe.runIf(modules.some((m) => m.slug === 'mod1-butterfly'))('mod1-butterfly
 // A 32-bit float, as the C++ computes each step. The references below round
 // each result with f(), so they follow the wasm closely.
 const f = Math.fround
+
+// The gain of the input DC blocker at `hz`: |H| = g |1 - e^-jw| /
+// |1 - a e^-jw|, with a = 0.998 ** (36621.09 / rate) and g = (1 + a) / 1.998.
+function inputDcGain(hz, sampleRate) {
+  const a = 0.998 ** (36621.09 / sampleRate)
+  const w = (2 * Math.PI * hz) / sampleRate
+  return (
+    (((1 + a) / 1.998) * Math.hypot(1 - Math.cos(w), Math.sin(w))) / Math.hypot(1 - a * Math.cos(w), a * Math.sin(w))
+  )
+}
+
+// `span` (volts) as the core gets it, after the input DC blocker, with
+// `before` the input that came just before it. The blocker forgets its start
+// in about 0.1 s (a time constant of 13.6 ms), so `before` needs no more
+// than that.
+function afterInputDcBlocker(before, span, sampleRate) {
+  const dc = inputDcBlocker32(sampleRate)
+  for (const v of before) dc.process(f(v / 5))
+  return Float32Array.from(span, (v) => f(dc.process(f(v / 5)) * 5))
+}
+
+// The input as the core gets it, in volts: a float32 copy of the input DC
+// blocker that follows the CV jack block by block. A wm_reset() clears the
+// wasm's blocker; call reset() with it.
+function dryMirror(sampleRate) {
+  let dc = inputDcBlocker32(sampleRate)
+  return {
+    block: (buf) => Float32Array.from(buf, (v) => f(dc.process(f(v / 5)) * 5)),
+    reset() {
+      dc = inputDcBlocker32(sampleRate)
+    },
+  }
+}
+
+// A float32 copy of the input DC blocker that follows one engine's CV jack.
+// see(buf) takes a block the jack got and returns it as the core gets it.
+// feed(xs) does the reverse: it returns the block to put on the jack so that
+// the core gets `xs` (volts). It works each sample out against the copy's
+// state, so the rounding of the jack values does not add up. A test that
+// gives the core a click, a step or a steady level uses feed(); the input DC
+// blocker would otherwise let it decay. reset() goes with a wm_reset().
+//
+// A steady level makes the jack value ramp: about 73 V per second for each
+// volt the core gets. Nothing clamps the jack, but the glue takes a jack
+// value of 50,000 V or more as a bad sample (sc::audioIn), and the copy and
+// the wasm then go apart. A steady 5 V gets there after about 137 s.
+// inputDcJack() stops a test well before that.
+function inputDcJack(jack) {
+  if (!(Math.abs(jack) < 4e4))
+    throw new Error(`the input DC tracker's jack value ran away to ${jack} V; shorten the test`)
+  return jack
+}
+
+function inputDcTracker(sampleRate) {
+  const dt = f(1 / sampleRate)
+  const a = f(Math.exp(f(f(f(Math.log(f(0.998))) * f(150000000 / 4096)) * dt)))
+  const g = f(f(1 + a) / f(1 + f(0.998)))
+  let x1 = 0
+  let y1 = 0
+  const step = (x) => {
+    if (!(Math.abs(x) < 1e4)) x = 0
+    const y = f(f(x - x1) + f(a * y1))
+    x1 = x
+    y1 = Math.abs(y) < 1e-20 ? 0 : y
+    return f(f(y1 * g) * 5)
+  }
+  return {
+    see: (buf) => Float32Array.from(buf, (v) => step(f(v / 5))),
+    feed(xs) {
+      return Float32Array.from(xs, (v) => {
+        if (!(Math.abs(v) < 5e4)) {
+          // A bad sample goes on as it is: the blocker takes it as 0.
+          step(f(v / 5))
+          return v
+        }
+        const jack = inputDcJack(f((x1 + (v / 5 / g - a * y1)) * 5))
+        step(f(jack / 5))
+        return jack
+      })
+    },
+    reset() {
+      x1 = 0
+      y1 = 0
+    },
+  }
+}
+
+// The tracker of one engine, made on its first use. The engine must not have
+// run before that.
+const dcOf = (engine) => (engine.dc ??= inputDcTracker(engine.transport.sampleRate))
+
+// A bench source whose signal leaves the input DC blocker as a steady
+// `volts`, so that the core gets a steady voltage. The blocker lets no steady
+// voltage through, so the jack gets a ramp (see inputDcUnblock). Each sample
+// is worked out against a float32 copy of the blocker's state, so that the
+// rounding of the ramp does not add up. restart() goes with a wm_reset(),
+// which clears the blocker.
+function steadySource(volts, sampleRate) {
+  const dt = f(1 / sampleRate)
+  const a = f(Math.exp(f(f(f(Math.log(f(0.998))) * f(150000000 / 4096)) * dt)))
+  const g = f(f(1 + a) / f(1 + f(0.998)))
+  let x1 = 0
+  let y1 = 0
+  return {
+    kind: 'steady',
+    params: {},
+    fire() {},
+    update() {},
+    restart() {
+      x1 = 0
+      y1 = 0
+    },
+    // A new level, which the core gets from the next sample on.
+    setLevel(v) {
+      volts = v
+    },
+    fill(out, n) {
+      const want = volts / 5 / g
+      for (let i = 0; i < n; i++) {
+        // The jack's value, and what the glue makes of it: f(volts / 5).
+        const jack = inputDcJack(f((x1 + (want - a * y1)) * 5))
+        const x = f(jack / 5)
+        const y = f(f(x - x1) + f(a * y1))
+        x1 = x
+        y1 = Math.abs(y) < 1e-20 ? 0 : y
+        out[i] = jack
+      }
+    },
+  }
+}
+
+// The glue's output clamp at +/-5 V. The input DC blocker lifts the peaks of
+// a full-scale input a little past it.
+const clamp5 = (xs) => xs.map((v) => rackClamp(v, -5, 5))
+
+// A float32 copy of sc::InputDcBlocker (sc_dsp.h), for the tests that follow
+// a web module sample for sample. The firmware's input DC blocker, alpha
+// 0.998 at 36,621.09 Hz, with the same corner at `sampleRate`.
+function inputDcBlocker32(sampleRate) {
+  const dt = f(1 / sampleRate)
+  const alpha = f(Math.exp(f(f(f(Math.log(f(0.998))) * f(150000000 / 4096)) * dt)))
+  const gain = f(f(1 + alpha) / f(1 + f(0.998)))
+  let x1 = 0
+  let y1 = 0
+  return {
+    process(x) {
+      if (!(Math.abs(x) < 1e4)) x = 0
+      const out = f(f(x - x1) + f(alpha * y1))
+      x1 = x
+      y1 = Math.abs(out) < 1e-20 ? 0 : out
+      return f(y1 * gain)
+    },
+  }
+}
 const TWO_PI = f(6.28318530717958647692)
 
 // envPotDivisor (sc_math.h): the 33-point table and its log interpolation,
@@ -13170,4 +13358,12667 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-braids'))('mod2-braids behav
     const hz = risingZeroCrossings(render(engine, 2)) / 2
     expect(Math.abs(hz - NOTE_44_HZ)).toBeLessThan(1.5)
   })
+})
+
+// ---- MOD2 effects -----------------------------------------------------------
+//
+// An effect reads audio on the CV jack. The bench's audio source feeds it: a
+// steady sine here, so that a change in level comes only from the effect.
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-tremolo'))('mod2-tremolo behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-tremolo')
+  const [RATE, DEPTH, MIX, SHAPE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const steady = ['audio', { wave: 2, pitch: 440, level: 5, mode: 0 }]
+
+  async function tremolo({ rate = 0.5, depth = 0.5, mix = 1, presses = 0, clock = false, bpm = 120 } = {}) {
+    const { engine } = await load(desc)
+    engine.setBpm(bpm)
+    engine.setControl(RATE, rate)
+    engine.setControl(DEPTH, depth)
+    engine.setControl(MIX, mix)
+    engine.setSource(CV, ...steady)
+    if (clock) engine.setSource(IN1, 'clock')
+    // Each press cycles the shape: Sine, Triangle, Square, Ramp. The button's
+    // trigger must see the button up for one block before the first press.
+    engine.process()
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(SHAPE, 1)
+      engine.process()
+      engine.setControl(SHAPE, 0)
+      engine.process()
+    }
+    return engine
+  }
+
+  // LFO cycles per second, from the LED after each block.
+  function ledHz(engine, seconds) {
+    const led = renderBlocks(engine, seconds).lights.map((l) => l[0])
+    return risingEdges(led, 0.5).length / seconds
+  }
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  it('passes the input with no change at depth 0', async () => {
+    const engine = await tremolo({ depth: 0 })
+    // The depth smoother starts at the core's default, so let it settle.
+    const settle = renderJacks(engine, 1)
+    const r = renderJacks(engine, 1)
+    expect(span(r.ins[CV])).toBeGreaterThan(9.9)
+    // The input after the input DC blocker.
+    const dry = afterInputDcBlocker(settle.ins[CV], r.ins[CV], SR)
+    expect(worstDiff(r.outs[0], clamp5(dry))).toBeLessThan(1e-3)
+  })
+
+  it('passes the input with no change at mix 0, at full depth', async () => {
+    const engine = await tremolo({ depth: 1, mix: 0 })
+    const settle = renderJacks(engine, 1)
+    const r = renderJacks(engine, 1)
+    expect(span(r.ins[CV])).toBeGreaterThan(9.9)
+    // The input after the input DC blocker.
+    const dry = afterInputDcBlocker(settle.ins[CV], r.ins[CV], SR)
+    expect(worstDiff(r.outs[0], clamp5(dry))).toBeLessThan(1e-3)
+  })
+
+  it('chops the input to silence for half of each cycle with the square shape at full depth', async () => {
+    const engine = await tremolo({ depth: 1, presses: 2 })
+    render(engine, 1)
+    const out = render(engine, 4)
+    // The peak of each 10 ms window: 440 Hz has more than four cycles in it.
+    const win = 480
+    const peaks = []
+    for (let i = 0; i + win <= out.length; i += win) peaks.push(Math.max(...out.subarray(i, i + win).map(Math.abs)))
+    const quiet = peaks.filter((p) => p < 0.25).length / peaks.length
+    const loud = peaks.filter((p) => p > 4.5).length / peaks.length
+    expect(quiet).toBeGreaterThan(0.35)
+    expect(loud).toBeGreaterThan(0.35)
+  })
+
+  it('runs free at the rate of the knob: 0.1 Hz times 300 to the power of the knob', async () => {
+    const engine = await tremolo({ rate: 1 })
+    render(engine, 1)
+    expect(Math.abs(ledHz(engine, 4) - 30)).toBeLessThan(1)
+  })
+
+  it('runs free at 1.73 Hz with the knob at the middle', async () => {
+    const engine = await tremolo({ rate: 0.5 })
+    render(engine, 1)
+    // 0.1 * 300 ** 0.5 = 1.732 Hz: 34 or 35 cycles in 20 s.
+    expect(Math.abs(ledHz(engine, 20) - 1.732)).toBeLessThan(0.06)
+  })
+
+  it('keeps the clock when the tempo falls to a third', async () => {
+    const engine = await tremolo({ rate: 0.5, clock: true })
+    render(engine, 2)
+    // The next tick comes after three old periods, inside the limit of four.
+    engine.setBpm(40)
+    render(engine, 4)
+    // 40 BPM is a 0.667 Hz clock at 1x; the knob rate would be 1.73 Hz.
+    expect(Math.abs(ledHz(engine, 12) - 0.667)).toBeLessThan(0.1)
+  })
+
+  it('follows a clock on IN1: the knob picks a ratio of the clock rate', async () => {
+    // 120 BPM is a 2 Hz clock. The top of the knob is 4x, the middle is 1x.
+    const fast = await tremolo({ rate: 1, clock: true })
+    render(fast, 2)
+    expect(Math.abs(ledHz(fast, 4) - 8)).toBeLessThan(0.5)
+    const even = await tremolo({ rate: 0.5, clock: true })
+    render(even, 2)
+    expect(Math.abs(ledHz(even, 4) - 2)).toBeLessThan(0.5)
+  })
+
+  it('goes back to the knob rate when the clock stops', async () => {
+    const engine = await tremolo({ rate: 1, clock: true })
+    render(engine, 2)
+    engine.setSource(IN1, 'off')
+    // The clock is lost after four periods (2 s at 120 BPM).
+    render(engine, 3)
+    expect(Math.abs(ledHz(engine, 4) - 30)).toBeLessThan(1)
+  })
+
+  it('restarts the LFO at its peak on an IN2 trigger', async () => {
+    const engine = await tremolo({ rate: 0, depth: 1 })
+    engine.setSource(IN2, 'trigger')
+    // 0.1 Hz: after 4 s the cosine LFO is near its trough.
+    render(engine, 4)
+    expect(engine.lights()[0]).toBeLessThan(0.5)
+    engine.fire(IN2)
+    render(engine, 0.1)
+    expect(engine.lights()[0]).toBeGreaterThan(0.95)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-wavefolder'))('mod2-wavefolder behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-wavefolder')
+  const [FOLD, SYMM, MIX, CURVE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const steady = ['audio', { wave: 2, pitch: 440, level: 5, mode: 0 }]
+  const DT = f(1 / SR)
+  const TWO_PI_F = f(6.28318530717958647692)
+
+  // sc::onePoleCoef (sc_dsp.h).
+  const onePole = (fc, dt) => {
+    const a = f(f(TWO_PI_F * fc) * dt)
+    return a > f(0.99) ? f(0.99) : a
+  }
+
+  // sc::wavefolderReflect and sc::wavefolderCurve (WavefolderCore.h).
+  function reflect(x) {
+    let t = f(f(0.25 * x) - 0.25)
+    t = f(t - Math.floor(t))
+    return f(f(4 * Math.abs(f(t - 0.5))) - 1)
+  }
+  function curve(mode, d) {
+    if (mode === 1) return f(Math.sin(d))
+    if (mode === 2) {
+      let y = d
+      for (let i = 0; i < 4; i++) y = reflect(f(1.5 * y))
+      return y
+    }
+    return reflect(d)
+  }
+
+  // A JS copy of sc::WavefolderCore and the glue's wm_process(), in 32-bit
+  // floats. block() takes one block of the IN2 and CV jacks and the controls,
+  // and returns the output and the LED after the block.
+  function wavefolderRef() {
+    // The glue puts the input through the firmware's input DC blocker first.
+    const inDc = inputDcBlocker32(SR)
+    const c = { foldGain: 1, offset: 0, wet: 1, mode: 0 }
+    const s = { foldGain: 1, offset: 0, toneHz: 18000, wet: 1 }
+    let [prevIn, osLp1, osLp2, toneLp, ledEnv, dcX1, dcY1] = [0, 0, 0, 0, 0, 0, 0]
+    let [comp, lastGain, lastOffset, lastMode, compWait] = [1, -1, 999, 255, 0]
+    let [prevMode, xfade] = [0, 1]
+    let button = 'unset'
+
+    function updateComp() {
+      let acc = 0
+      for (const r of [0.09, 0.17, 0.26, 0.35, 0.43, 0.52, 0.61, 0.71]) {
+        const up = curve(c.mode, f(s.foldGain * f(f(r) + s.offset)))
+        const down = curve(c.mode, f(s.foldGain * f(s.offset - f(r))))
+        acc = f(acc + f(f(up * up) + f(down * down)))
+      }
+      const rms = f(Math.sqrt(f(acc * f(1 / 16))))
+      comp = scClamp(f(f(0.409) / (rms > f(1e-4) ? rms : f(1e-4))), 0.25, 4)
+    }
+
+    function process(x) {
+      const pc = onePole(30, DT)
+      s.foldGain = f(s.foldGain + f(f(c.foldGain - s.foldGain) * pc))
+      s.offset = f(s.offset + f(f(c.offset - s.offset) * pc))
+      s.wet = f(s.wet + f(f(c.wet - s.wet) * pc))
+      if (compWait > 0) {
+        compWait--
+      } else if (
+        Math.abs(f(s.foldGain - lastGain)) > f(0.01) ||
+        Math.abs(f(s.offset - lastOffset)) > f(0.01) ||
+        c.mode !== lastMode
+      ) {
+        ;[lastGain, lastOffset, lastMode] = [s.foldGain, s.offset, c.mode]
+        updateComp()
+        compWait = 7
+      }
+      const crossfading = xfade < 1
+      if (crossfading) xfade = Math.min(f(xfade + f(DT / f(0.005))), 1)
+      const blend = raisedCosine(xfade)
+      const osCoef = onePole(f(f(0.45) / DT), f(DT * 0.25))
+      for (let k = 0; k < 4; k++) {
+        const t = f((k + 1) * 0.25)
+        const d = f(s.foldGain * f(f(prevIn + f(f(x - prevIn) * t)) + s.offset))
+        let y = curve(c.mode, d)
+        if (crossfading) {
+          const yOld = curve(prevMode, d)
+          y = f(yOld + f(f(y - yOld) * blend))
+        }
+        osLp1 = f(osLp1 + f(f(y - osLp1) * osCoef))
+        osLp2 = f(osLp2 + f(f(osLp1 - osLp2) * osCoef))
+      }
+      prevIn = x
+      const folded = f(osLp2 * comp)
+      const dc = f(f(folded - dcX1) + f(f(0.998) * dcY1))
+      ;[dcX1, dcY1] = [folded, dc]
+      toneLp = f(toneLp + f(f(dc - toneLp) * onePole(s.toneHz, DT)))
+      ledEnv = f(ledEnv + f(f(Math.abs(toneLp) - ledEnv) * onePole(20, DT)))
+      return scClamp(f(x + f(f(toneLp - x) * s.wet)), -1.2, 1.2)
+    }
+
+    return {
+      block(bypass, audio, controls) {
+        const down = controls[CURVE] > 0.5
+        if (button === 'low' && down) {
+          prevMode = c.mode
+          c.mode = (c.mode + 1) % 3
+          xfade = 0
+        }
+        button = down ? 'high' : 'low'
+        c.foldGain = f(1 + f(19 * controls[FOLD]))
+        c.offset = f(controls[SYMM] - 0.5)
+        c.wet = controls[MIX]
+        const out = new Float32Array(audio.length)
+        // The input as the core gets it, in volts.
+        const dry = new Float32Array(audio.length)
+        for (let i = 0; i < audio.length; i++) {
+          const x = inDc.process(f(audio[i] / 5))
+          dry[i] = f(x * 5)
+          const y = bypass[i] > 1 ? x : process(x)
+          // The core runs in bypass too; only its output is replaced.
+          if (bypass[i] > 1) process(x)
+          out[i] = f(scClamp(y, -1, 1) * 5)
+        }
+        return { out, dry, light: scClamp(ledEnv, 0, 1) }
+      },
+    }
+  }
+
+  // The wasm and the reference, driven block by block with the same jacks and
+  // controls. run() returns the span it ran: the CV input, the wasm output and
+  // LED, and the reference output and LED.
+  async function wavefolder({ fold = 0.3, symm = 0.5, mix = 1, presses = 0 } = {}) {
+    const { engine } = await load(desc)
+    const ref = wavefolderRef()
+    const controls = [0.3, 0.5, 1, 0].map(f)
+    const set = (i, v) => {
+      engine.setControl(i, v)
+      controls[i] = f(v)
+    }
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * SR) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
+      r.ref = new Float32Array(blocks * BLOCK)
+      r.dry = new Float32Array(blocks * BLOCK)
+      r.lights = []
+      r.refLights = []
+      for (let b = 0; b < blocks; b++) {
+        const out = engine.process()[0].buf
+        const audio = engine.inputs[CV].buf
+        const { out: refOut, dry, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
+        r.input.set(audio, b * BLOCK)
+        r.out.set(out, b * BLOCK)
+        r.ref.set(refOut, b * BLOCK)
+        r.dry.set(dry, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+        r.refLights.push(light)
+      }
+      return r
+    }
+    set(FOLD, fold)
+    set(SYMM, symm)
+    set(MIX, mix)
+    engine.setSource(CV, ...steady)
+    // Each press cycles the curve: Reflect, Sine, Cascade. The button's
+    // trigger must see the button up for one block before the first press.
+    run(BLOCK / SR)
+    for (let i = 0; i < presses; i++) {
+      set(CURVE, 1)
+      run(BLOCK / SR)
+      set(CURVE, 0)
+      run(BLOCK / SR)
+    }
+    return { engine, run, set, controls }
+  }
+
+  // Rising zero crossings per second over one second, after the smoothers and
+  // the DC blocker settle.
+  async function crossingsPerSecond(opts) {
+    const { run } = await wavefolder(opts)
+    run(0.2)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    return risingZeroCrossings(r.out) / (r.out.length / SR)
+  }
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  const cases = [
+    ['Reflect', { fold: 0.5, presses: 0 }],
+    ['Sine', { fold: 0.5, presses: 1 }],
+    ['Cascade', { fold: 0.5, presses: 2 }],
+    ['Reflect again after three presses', { fold: 0.5, presses: 3 }],
+    ['Reflect with the symmetry knob up', { fold: 0.7, symm: 0.8 }],
+    ['Sine with the symmetry knob down', { fold: 0.2, symm: 0.15, presses: 1 }],
+    ['Cascade at half mix', { fold: 0.9, mix: 0.5, presses: 2 }],
+  ]
+  for (const [name, opts] of cases) {
+    it(`matches the core sample for sample: ${name}`, async () => {
+      const { run } = await wavefolder(opts)
+      // The run includes the knob smoothing from the core's defaults.
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(span(r.out)).toBeGreaterThan(2)
+      expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+      expect(worstDiff(r.lights, r.refLights)).toBeLessThan(1e-4)
+    })
+  }
+
+  it('matches the core through each curve change and its crossfade', async () => {
+    const { run, set } = await wavefolder({ fold: 0.6 })
+    const r = [run(0.1)]
+    for (let i = 0; i < 4; i++) {
+      set(CURVE, 1)
+      r.push(run(BLOCK / SR))
+      set(CURVE, 0)
+      r.push(run(0.05))
+    }
+    for (const part of r) expect(worstDiff(part.out, part.ref)).toBeLessThan(1e-3)
+  })
+
+  it('gives each curve its own output', async () => {
+    const outs = []
+    for (const presses of [0, 1, 2]) {
+      const { run } = await wavefolder({ fold: 0.5, presses })
+      outs.push(run(0.3).out)
+    }
+    expect(worstDiff(outs[0], outs[1])).toBeGreaterThan(1)
+    expect(worstDiff(outs[1], outs[2])).toBeGreaterThan(1)
+    expect(worstDiff(outs[0], outs[2])).toBeGreaterThan(1)
+  })
+
+  // Fold gain G = 1 + 19 * knob. Reflect crosses zero where the driven input
+  // is 2k, and each k with |2k| < G gives one rising crossing per input
+  // cycle. Sine crosses zero where the driven input is k * pi.
+  it('does not fold a 5 V sine with the fold knob at 0: one crossing per cycle', async () => {
+    expect(Math.abs((await crossingsPerSecond({ fold: 0 })) - 440)).toBeLessThan(3)
+  })
+
+  it('folds 11 times per cycle with Reflect at a gain of 11', async () => {
+    expect(Math.abs((await crossingsPerSecond({ fold: 10 / 19 })) - 11 * 440)).toBeLessThan(10)
+  })
+
+  it('folds 19 times per cycle with Reflect near the top of the fold knob', async () => {
+    // G = 19.05: the curve crosses zero at each even number, k from -9 to 9.
+    expect(Math.abs((await crossingsPerSecond({ fold: 0.95 })) - 19 * 440)).toBeLessThan(10)
+  })
+
+  // These two tests do not use the JS reference: it copies the core's level
+  // compensation, so it would agree with a wrong one.
+  const rmsVolts = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  it('holds its level at the top of the fold knob, with every curve', async () => {
+    for (const presses of [0, 1, 2]) {
+      const { run } = await wavefolder({ fold: 1, presses })
+      run(0.3)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      // The 5 V sine in has an RMS of 3.54 V. Three probes gave more than
+      // 10 V here, flat against the +/-5 V clamp.
+      expect(rmsVolts(r.out), `curve ${presses}`).toBeGreaterThan(1.5)
+      expect(rmsVolts(r.out), `curve ${presses}`).toBeLessThan(4)
+      expect(shareAbove(r.out, 4.99), `curve ${presses}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('plays as loud with the symmetry knob at 0.2 as at 0.8', async () => {
+    async function level(symm) {
+      const { run } = await wavefolder({ fold: 0, symm })
+      run(0.3)
+      return rmsVolts(run(1).out)
+    }
+    const up = await level(0.8)
+    const down = await level(0.2)
+    expect(up).toBeGreaterThan(1)
+    // Within 1 dB. Probes on the positive side only gave 11 dB.
+    expect(Math.abs(20 * Math.log10(up / down))).toBeLessThan(1)
+  })
+
+  it('folds 7 times per cycle with Sine at a gain of 11', async () => {
+    // |k * pi| < 11 for k from -3 to 3.
+    expect(Math.abs((await crossingsPerSecond({ fold: 10 / 19, presses: 1 })) - 7 * 440)).toBeLessThan(10)
+  })
+
+  it('folds as often as the Cascade curve predicts at a gain of 11', async () => {
+    // Count the rising crossings of the curve itself over one input cycle.
+    let perCycle = 0
+    let last = 0
+    for (let i = 0; i <= 100000; i++) {
+      const y = curve(2, f(11 * Math.sin((2 * Math.PI * i) / 100000)))
+      if (i > 0 && last < 0 && y >= 0) perCycle++
+      last = y
+    }
+    expect(perCycle).toBeGreaterThan(11)
+    expect(Math.abs((await crossingsPerSecond({ fold: 10 / 19, presses: 2 })) - perCycle * 440)).toBeLessThan(10)
+  })
+
+  it('adds even harmonics with the symmetry knob off center, the same amount each way', async () => {
+    async function secondHarmonic(symm) {
+      const { run } = await wavefolder({ fold: 0, symm })
+      run(0.3)
+      const out = run(1).out
+      return powerAt(out, 880, SR) / powerAt(out, 440, SR)
+    }
+    // At gain 1 an offset of +/-0.3 pushes one peak to 1.3, so it folds back
+    // to 0.7 and the other peak does not.
+    const center = await secondHarmonic(0.5)
+    const up = await secondHarmonic(0.8)
+    const down = await secondHarmonic(0.2)
+    expect(center).toBeLessThan(1e-6)
+    expect(up).toBeGreaterThan(1e-3)
+    expect(Math.abs(up - down) / up).toBeLessThan(0.05)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await wavefolder({ fold: 1, mix: 0, presses: 2 })
+    // The mix smoother starts at the core's default of 1, so let it settle.
+    run(1)
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-4)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and folds at 1 V', async () => {
+    const { engine, run } = await wavefolder({ fold: 0.5 })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    const dry = run(0.3)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(0.3)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+    expect(worstDiff(wet.out, wet.ref)).toBeLessThan(1e-3)
+  })
+
+  it('lights the LED with the fold density, and darkens it with no input', async () => {
+    const { engine, run } = await wavefolder({ fold: 0.5 })
+    const lit = run(0.5)
+    expect(lit.lights.at(-1)).toBeGreaterThan(0.2)
+    engine.setSource(CV, 'off')
+    const dark = run(1)
+    expect(dark.lights.at(-1)).toBeLessThan(1e-3)
+    expect(worstDiff(dark.lights, dark.refLights)).toBeLessThan(1e-4)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    const { engine, run, controls } = await wavefolder({ fold: 1 })
+    engine.wm.wm_set_control(FOLD, NaN)
+    controls[FOLD] = f(0.3)
+    const r = run(0.3)
+    expect(span(r.out)).toBeGreaterThan(2)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-distortion'))('mod2-distortion behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-distortion')
+  const [DRIVE, TONE, MIX, ALGO] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [SOFT, HARD, TUBE, FOLD, FUZZ] = [0, 1, 2, 3, 4]
+  const NAMES = ['Soft', 'Hard', 'Tube', 'Foldback', 'Fuzz']
+  const sine = (level, pitch = 440) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const DT = f(1 / SR)
+  const TWO_PI_F = f(6.28318530717958647692)
+
+  // sc::onePoleCoef (sc_dsp.h).
+  const onePole = (fc, dt) => {
+    const a = f(f(TWO_PI_F * fc) * dt)
+    return a > f(0.99) ? f(0.99) : a
+  }
+
+  // sc::distortionDriveGain: 10 to the power of 1.7 times the knob.
+  const driveGain = (knob) => f(Math.pow(10, f(f(1.7) * scClamp(f(knob), 0, 1))))
+
+  // DistortionCore::shape() for a mode and a drive gain.
+  function shape(mode, drive, x) {
+    if (mode === HARD) return scClamp(f(f(1.2) * x), -1, 1)
+    if (mode === TUBE) {
+      const bias = f(f(0.25) + f(f(0.1) * scClamp(f(drive * f(0.05)), 0, 1)))
+      return f(f(Math.tanh(f(x + bias))) - f(Math.tanh(bias)))
+    }
+    if (mode === FOLD) {
+      let t = f(f(f(0.25) * x) + f(0.25))
+      t = f(t - Math.floor(t))
+      return f(f(4 * Math.abs(f(t - 0.5))) - 1)
+    }
+    if (mode === FUZZ) {
+      return x >= 0 ? f(1 - f(Math.exp(f(-2 * x)))) : f(f(-0.8) * f(1 - f(Math.exp(f(f(1.5) * x)))))
+    }
+    return f(Math.tanh(x))
+  }
+
+  // DistortionCore::updateComp(): Foldback probes its peak, the other modes
+  // their end value.
+  function compFor(mode, drive) {
+    const ref = f(0.4)
+    const probe = f(drive * ref)
+    const y = mode === FOLD ? Math.min(probe, 1) : Math.abs(shape(mode, drive, probe))
+    return scClamp(f(ref / (y > f(1e-4) ? y : f(1e-4))), 0.25, 6)
+  }
+
+  // A JS copy of sc::DistortionCore and the glue's wm_process(), in 32-bit
+  // floats. block() takes one block of the IN2 and CV jacks and the controls,
+  // and returns the output and the LED after the block.
+  function distortionRef() {
+    // The glue puts the input through the firmware's input DC blocker first.
+    const inDc = inputDcBlocker32(SR)
+    const c = { drive: 1, tone: 0.5, wet: 1, mode: SOFT }
+    let [prevIn, tiltLp, gateEnv, comp, lastDrive, lastMode, dcX1, dcY1] = [0, 0, 0, 1, -1, 255, 0, 0]
+    let button = 'unset'
+    let led = 0
+
+    function process(x) {
+      if (c.drive !== lastDrive || c.mode !== lastMode) {
+        ;[lastDrive, lastMode] = [c.drive, c.mode]
+        comp = compFor(c.mode, c.drive)
+      }
+      const mid = f(f(0.5) * f(prevIn + x))
+      prevIn = x
+      let y = f(f(0.5) * f(shape(c.mode, c.drive, f(c.drive * mid)) + shape(c.mode, c.drive, f(c.drive * x))))
+      y = f(y * comp)
+      if (c.mode === FUZZ) {
+        gateEnv = f(gateEnv + f(f(Math.abs(x) - gateEnv) * onePole(20, DT)))
+        const g = scClamp(f(gateEnv * f(1 / f(0.03))), 0, 1)
+        y = f(y * f(g * g))
+      }
+      tiltLp = f(tiltLp + f(f(y - tiltLp) * onePole(1200, DT)))
+      y = f(2 * f(f(f(1 - c.tone) * tiltLp) + f(c.tone * f(y - tiltLp))))
+      const dc = f(f(y - dcX1) + f(f(0.998) * dcY1))
+      ;[dcX1, dcY1] = [y, dc]
+      y = scClamp(dc, -1.2, 1.2)
+      return f(x + f(f(y - x) * c.wet))
+    }
+
+    return {
+      block(bypass, audio, controls) {
+        const down = controls[ALGO] > 0.5
+        if (button === 'low' && down) c.mode = (c.mode + 1) % 5
+        button = down ? 'high' : 'low'
+        c.drive = driveGain(controls[DRIVE])
+        c.tone = controls[TONE]
+        c.wet = controls[MIX]
+        const out = new Float32Array(audio.length)
+        // The input as the core gets it, in volts.
+        const dry = new Float32Array(audio.length)
+        for (let i = 0; i < audio.length; i++) {
+          const x = inDc.process(f(audio[i] / 5))
+          dry[i] = f(x * 5)
+          // The core runs in bypass too; only its output is replaced.
+          let y = process(x)
+          if (bypass[i] > 1) y = x
+          out[i] = f(scClamp(y, -1, 1) * 5)
+          // wm::SmoothLight with lambda 30.
+          const b = Math.abs(y)
+          led = b < led ? f(led + f(f(f(b - led) * 30) * DT)) : b
+        }
+        return { out, dry, light: scClamp(led, 0, 1) }
+      },
+    }
+  }
+
+  // The wasm and the reference, driven block by block with the same jacks and
+  // controls. run() returns the span it ran: the CV input, the wasm output and
+  // LED, and the reference output and LED.
+  async function distortion({ drive = 0.3, tone = 0.5, mix = 1, presses = 0, level = 5, pitch = 440 } = {}) {
+    const { engine } = await load(desc)
+    const ref = distortionRef()
+    const controls = [0.3, 0.5, 1, 0].map(f)
+    const set = (i, v) => {
+      engine.setControl(i, v)
+      controls[i] = f(v)
+    }
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * SR) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
+      r.ref = new Float32Array(blocks * BLOCK)
+      r.dry = new Float32Array(blocks * BLOCK)
+      r.lights = []
+      r.refLights = []
+      for (let b = 0; b < blocks; b++) {
+        const out = engine.process()[0].buf
+        const audio = engine.inputs[CV].buf
+        const { out: refOut, dry, light } = ref.block(engine.inputs[IN2].buf, audio, controls)
+        r.input.set(audio, b * BLOCK)
+        r.out.set(out, b * BLOCK)
+        r.ref.set(refOut, b * BLOCK)
+        r.dry.set(dry, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+        r.refLights.push(light)
+      }
+      return r
+    }
+    set(DRIVE, drive)
+    set(TONE, tone)
+    set(MIX, mix)
+    engine.setSource(CV, ...sine(level, pitch))
+    // Each press cycles the algorithm: Soft, Hard, Tube, Foldback, Fuzz. The
+    // button's trigger must see the button up for one block before the first
+    // press.
+    run(BLOCK / SR)
+    for (let i = 0; i < presses; i++) {
+      set(ALGO, 1)
+      run(BLOCK / SR)
+      set(ALGO, 0)
+      run(BLOCK / SR)
+    }
+    return { engine, run, set, controls }
+  }
+
+  // The amplitude of one frequency, in volts. One second of a whole number of
+  // cycles puts the frequency on a Goertzel bin.
+  const amplitudeAt = (out, freq) => 2 * Math.sqrt(powerAt(out, freq, SR))
+
+  // The fundamental of the static shaper, in volts: a 5 V * `amp` sine through
+  // shape() and the level compensation, with no oversampling, no tone tilt and
+  // no DC blocker. At 440 Hz those three change the fundamental by well under
+  // 1 percent with the tone knob at the middle.
+  function staticFundamental(mode, knob, amp = 1) {
+    const drive = driveGain(knob)
+    const comp = compFor(mode, drive)
+    const N = 4096
+    let a1 = 0
+    for (let i = 0; i < N; i++) {
+      const s = Math.sin((2 * Math.PI * i) / N)
+      a1 += shape(mode, drive, f(drive * f(amp * s))) * s
+    }
+    return Math.abs(5 * comp * ((2 * a1) / N))
+  }
+
+  // The RMS of a signal.
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  const cases = [
+    ['Soft', { presses: SOFT }],
+    ['Hard', { drive: 0.6, presses: HARD }],
+    ['Tube', { drive: 0.8, presses: TUBE }],
+    ['Foldback', { drive: 0.7, presses: FOLD }],
+    ['Fuzz', { drive: 1, presses: FUZZ }],
+    ['Soft again after five presses', { drive: 0.5, presses: 5 }],
+    ['Tube with the tone knob at 0', { drive: 0.5, tone: 0, presses: TUBE }],
+    ['Hard with the tone knob at 1', { drive: 0.5, tone: 1, presses: HARD }],
+    ['Foldback at half mix', { drive: 0.9, mix: 0.5, presses: FOLD }],
+    ['Fuzz on a quiet input', { drive: 1, level: 0.05, presses: FUZZ }],
+  ]
+  for (const [name, opts] of cases) {
+    it(`matches the core sample for sample: ${name}`, async () => {
+      const { run } = await distortion(opts)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(1.9 * (opts.level ?? 5))
+      expect(span(r.out)).toBeGreaterThan(0.01)
+      expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+      expect(worstDiff(r.lights, r.refLights)).toBeLessThan(1e-4)
+    })
+  }
+
+  it('matches the core through each algorithm change', async () => {
+    const { run, set } = await distortion({ drive: 0.6 })
+    const r = [run(0.1)]
+    for (let i = 0; i < 6; i++) {
+      set(ALGO, 1)
+      r.push(run(BLOCK / SR))
+      set(ALGO, 0)
+      r.push(run(0.05))
+    }
+    for (const part of r) expect(worstDiff(part.out, part.ref)).toBeLessThan(1e-3)
+  })
+
+  it('gives each algorithm its own output', async () => {
+    const outs = []
+    for (const presses of [SOFT, HARD, TUBE, FOLD, FUZZ]) {
+      const { run } = await distortion({ drive: 0.6, presses })
+      outs.push(run(0.3).out)
+    }
+    for (let a = 0; a < outs.length; a++) {
+      for (let b = a + 1; b < outs.length; b++) expect(worstDiff(outs[a], outs[b])).toBeGreaterThan(0.3)
+    }
+  })
+
+  // The drive knob sets the gain G = 10 ** (1.7 * knob) before the shaper,
+  // and the level compensation scales the output by 0.4 / |shape(0.4 * G)|.
+  for (const [mode, knob] of [
+    [SOFT, 0],
+    [SOFT, 0.5],
+    [HARD, 0],
+    [HARD, 0.1],
+    [HARD, 1],
+    [TUBE, 0.4],
+    [FOLD, 0.3],
+    [FUZZ, 0.6],
+  ]) {
+    it(`gives the fundamental of the shaper formula: ${NAMES[mode]} with the drive knob at ${knob}`, async () => {
+      const { run } = await distortion({ drive: knob, presses: mode })
+      run(0.5)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      const want = staticFundamental(mode, knob)
+      expect(want).toBeGreaterThan(1)
+      expect(Math.abs(amplitudeAt(r.out, 440) - want) / want).toBeLessThan(0.01)
+    })
+  }
+
+  it('flattens Hard into a 2 V square at the top of the drive knob', async () => {
+    // G = 50 clips everything above 1 / 60 of the peak; the compensation is
+    // 0.4, so the square is +/-2 V and its fundamental is 4 / pi * 2 V.
+    const { run } = await distortion({ drive: 1, presses: HARD })
+    run(0.5)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(Math.abs(amplitudeAt(r.out, 440) - (4 / Math.PI) * 2)).toBeLessThan(0.03)
+  })
+
+  it('keeps the Foldback level within 4 dB of a 2 V input across the drive knob', async () => {
+    // A 2 V sine is the compensation's own probe level. The compensation used
+    // to probe the end value, which falls to 0 at a driven probe of 2, 6, 10:
+    // then the level rose 11.7 dB and clipped.
+    for (let knob = 0; knob <= 1.0001; knob += 0.05) {
+      const { run } = await distortion({ drive: knob, level: 2, presses: FOLD })
+      run(0.2)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(3.9)
+      const db = 20 * Math.log10(rms(r.out) / rms(r.input))
+      expect(db).toBeLessThan(1)
+      expect(db).toBeGreaterThan(-4)
+    }
+  })
+
+  it('keeps Foldback off the output clamp with a 5 V input across the drive knob', async () => {
+    // The old probe pushed the fold against the +/-5 V clamp at the nulls.
+    // Below 0.3 the fold gain is low and the peak of the sine itself is at
+    // 5 V, so the test starts there.
+    for (let knob = 0.3; knob <= 1.0001; knob += 0.05) {
+      const { run } = await distortion({ drive: knob, level: 5, presses: FOLD })
+      run(0.2)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(shareAbove(r.out, 4.99), `drive ${knob}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('tilts the tone around 1.2 kHz: the one-pole low band at 0, the high band at 1', async () => {
+    // Tone 0 gives 2 * LP(y), tone 1 gives 2 * (y - LP(y)), where LP is the
+    // one-pole y += a * (x - y) with a = 2 pi * 1200 / 48000.
+    const a = 2 * Math.PI * (1200 / SR)
+    const w = 2 * Math.PI * (440 / SR)
+    const re = 1 - (1 - a) * Math.cos(w)
+    const im = (1 - a) * Math.sin(w)
+    const lp = { re: (a * re) / (re * re + im * im), im: (-a * im) / (re * re + im * im) }
+    const lowGain = 2 * Math.hypot(lp.re, lp.im)
+    const highGain = 2 * Math.hypot(1 - lp.re, -lp.im)
+    // A 2 V input keeps the doubled low band under the output clamp.
+    const flat = staticFundamental(SOFT, 0, 0.4)
+    for (const [tone, gain] of [
+      [0, lowGain],
+      [0.5, 1],
+      [1, highGain],
+    ]) {
+      const { run } = await distortion({ drive: 0, tone, level: 2 })
+      run(0.5)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(3.9)
+      expect(Math.max(...r.out.map(Math.abs))).toBeLessThan(4.9)
+      expect(Math.abs(amplitudeAt(r.out, 440) - flat * gain) / (flat * gain)).toBeLessThan(0.01)
+    }
+    expect(lowGain).toBeGreaterThan(1.8)
+    expect(highGain).toBeLessThan(0.8)
+  })
+
+  it('takes out the DC that Tube and Fuzz make', async () => {
+    for (const mode of [TUBE, FUZZ]) {
+      // The static curve's mean, as the core would give it with no DC blocker.
+      const drive = driveGain(1)
+      const comp = compFor(mode, drive)
+      let dc = 0
+      for (let i = 0; i < 4096; i++) dc += shape(mode, drive, f(drive * Math.sin((2 * Math.PI * i) / 4096)))
+      dc = Math.abs((5 * comp * dc) / 4096)
+      expect(dc).toBeGreaterThan(0.1)
+      const { run } = await distortion({ drive: 1, presses: mode })
+      run(1)
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(Math.abs(mean(r.out))).toBeLessThan(dc / 100)
+    }
+  })
+
+  it('chokes Fuzz on a quiet input: the gate squares the input level over 0.03', async () => {
+    // A 0.05 V sine is 0.01 in the core. Its mean size, 0.02 / pi, sits in
+    // the 20 Hz follower; the gate is (0.02 / pi / 0.03) ** 2 = 0.045.
+    const gate = (0.02 / Math.PI / 0.03) ** 2
+    const { run } = await distortion({ drive: 1, level: 0.05, presses: FUZZ })
+    run(0.5)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(0.099)
+    const want = staticFundamental(FUZZ, 1, 0.01) * gate
+    expect(Math.abs(amplitudeAt(r.out, 440) - want) / want).toBeLessThan(0.02)
+    // At 0.5 V the follower sits above 0.03, so the gate is open.
+    const open = await distortion({ drive: 1, level: 0.5, presses: FUZZ })
+    open.run(0.5)
+    const loud = open.run(1)
+    const openWant = staticFundamental(FUZZ, 1, 0.1)
+    expect(Math.abs(amplitudeAt(loud.out, 440) - openWant) / openWant).toBeLessThan(0.02)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await distortion({ drive: 1, mix: 0, presses: FOLD })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const half = (await distortion({ drive: 0.5, mix: 0.5, presses: TUBE })).run(0.5)
+    const full = (await distortion({ drive: 0.5, mix: 1, presses: TUBE })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and drives at 1 V', async () => {
+    const { engine, run } = await distortion({ drive: 0.7, presses: HARD })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    const dry = run(0.3)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(0.3)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+    expect(worstDiff(wet.out, wet.ref)).toBeLessThan(1e-3)
+  })
+
+  it('lights the LED with the output level, and darkens it with no input', async () => {
+    const { engine, run } = await distortion({ drive: 0.5 })
+    const lit = run(0.5)
+    expect(lit.lights.at(-1)).toBeGreaterThan(0.3)
+    engine.setSource(CV, 'off')
+    const dark = run(1)
+    // The tone filter and the DC blocker ring out in the first half second.
+    expect(Math.max(...dark.out.subarray(SR / 2).map(Math.abs))).toBeLessThan(1e-3)
+    expect(dark.lights.at(-1)).toBeLessThan(1e-3)
+    expect(worstDiff(dark.lights, dark.refLights)).toBeLessThan(1e-4)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    const { engine, run, controls } = await distortion({ drive: 1, presses: HARD })
+    engine.wm.wm_set_control(DRIVE, NaN)
+    controls[DRIVE] = f(0.3)
+    const r = run(0.3)
+    expect(span(r.out)).toBeGreaterThan(2)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-3)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-bitcrusher'))('mod2-bitcrusher behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-bitcrusher')
+  const [RATE, BITS, MIX, STYLE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [TRUNC, DITHER, MASK] = [0, 1, 2]
+  const NAMES = ['truncate', 'dither', 'AND mask']
+  const sine = (level = 5, pitch = 440) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const noise = ['audio', { wave: 3, level: 5, mode: 0 }]
+  const DT = f(1 / SR)
+
+  // The bits knob for a whole bit depth n: sc::bitcrusherBits is 12 - 11 * knob.
+  const bitsKnob = (n) => (12 - n) / 11
+  // The step between two output levels at n bits: 2 ** (1 - n) of 5 V.
+  const stepVolts = (n) => 5 * 2 ** (1 - n)
+
+  // sc::bitcrushQuantTruncN and sc::bitcrushQuantMaskN.
+  const truncN = (x, n) => f(Math.floor(f(x * 2 ** (n - 1))) / 2 ** (n - 1))
+  function maskN(x, n) {
+    const i = Math.trunc(f(scClamp(x, -1, 1) * 32767))
+    const m = i & 0xffff & ((0xffff << (16 - n)) & 0xffff)
+    return f((m >= 0x8000 ? m - 0x10000 : m) * f(1 / 32768))
+  }
+
+  // A JS copy of sc::BitcrusherCore and the glue's wm_process(), in 32-bit
+  // floats. block() takes one block of the jacks and the controls, and
+  // returns the output and the LED after the block. It copies powf only at
+  // the ends of the rate knob, where the exponent is 0 or 1, and in the
+  // dither only at whole bit depths, where the exponent is a whole number.
+  function crusherRef() {
+    // The glue puts the input through the firmware's input DC blocker first.
+    const inDc = inputDcBlocker32(SR)
+    const c = { rateHz: f(36600), bits: 12, mode: TRUNC, wet: 1 }
+    let [phase, held, clockAge, clockPeriod, led] = [1, 0, 10, 0, 0]
+    const rng = { state: 0x9e3779b9 }
+    const clock = rackSchmitt()
+    let button = 'unset'
+
+    function quantize(x) {
+      x = scClamp(x, -1, 1)
+      const b = scClamp(c.bits, 1, 16)
+      if (c.mode === DITHER) {
+        const scale = f(2 ** f(b - 1))
+        const tpdf = f(f(0.5) * f(noise1f(rng) + noise1f(rng)))
+        return scClamp(f(Math.floor(f(f(f(x * scale) + f(0.5)) + tpdf)) / scale), -1, 1)
+      }
+      const n0 = Math.trunc(b)
+      const fr = f(b - n0)
+      const q = c.mode === MASK ? maskN : truncN
+      const lo = q(x, n0)
+      return f(lo + f(f(q(x, n0 + 1) - lo) * fr))
+    }
+
+    function process(x, useExt, tick) {
+      let capture = false
+      if (useExt) capture = tick
+      else {
+        phase = f(phase + f(c.rateHz * DT))
+        if (phase >= 1) {
+          phase = f(phase - Math.floor(phase))
+          capture = true
+        }
+      }
+      if (capture) held = scClamp(quantize(x), -1, 1)
+      return f(x + f(f(held - x) * c.wet))
+    }
+
+    return {
+      block(clockIn, bypass, audio, controls) {
+        const down = controls[STYLE] > 0.5
+        if (button === 'low' && down) c.mode = (c.mode + 1) % 3
+        button = down ? 'high' : 'low'
+        const r = controls[RATE]
+        c.rateHz = f(SR * (r === 0 ? 1 : r === 1 ? f(200 / SR) : NaN))
+        c.bits = f(12 - f(11 * controls[BITS]))
+        c.wet = controls[MIX]
+        const out = new Float32Array(audio.length)
+        // The input as the core gets it, in volts.
+        const dry = new Float32Array(audio.length)
+        for (let i = 0; i < audio.length; i++) {
+          const tick = clock(clockIn[i])
+          if (tick) {
+            clockPeriod = clockAge <= 2.5 ? clockAge : 0
+            clockAge = 0
+          } else if (clockAge < 10) clockAge = f(clockAge + DT)
+          const x = inDc.process(f(audio[i] / 5))
+          dry[i] = f(x * 5)
+          let y = process(x, clockAge < Math.max(f(0.3), f(clockPeriod * 4)), tick)
+          if (bypass[i] > 1) y = x
+          out[i] = f(scClamp(y, -1, 1) * 5)
+          led = smoothLight(led, Math.abs(y), DT)
+        }
+        return { out, dry, light: scClamp(led, 0, 1) }
+      },
+    }
+  }
+
+  // The wasm and the reference, driven block by block with the same jacks and
+  // controls. run() returns the span it ran: the CV input, the wasm output and
+  // LED, and the reference output and LED.
+  async function crusher({ rate = 0, bits = 0, mix = 1, presses = 0, source = sine(), sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    const ref = crusherRef()
+    const controls = [0, 0, 1, 0].map(f)
+    const set = (i, v) => {
+      engine.setControl(i, v)
+      controls[i] = f(v)
+    }
+    // `feed`, if given, goes to the CV jack past the bench sources, with IN1
+    // and IN2 at 0 V.
+    function run(seconds, feed = null) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK) }
+      r.ref = new Float32Array(blocks * BLOCK)
+      r.dry = new Float32Array(blocks * BLOCK)
+      r.lights = []
+      r.refLights = []
+      for (let b = 0; b < blocks; b++) {
+        let out
+        if (feed) {
+          for (const input of engine.inputs) input.buf.fill(0)
+          engine.inputs[CV].buf.set(feed.subarray(b * BLOCK, (b + 1) * BLOCK))
+          engine.wm.wm_process(BLOCK)
+          out = engine.outputs[0].buf
+        } else {
+          out = engine.process()[0].buf
+        }
+        const audio = engine.inputs[CV].buf
+        const { out: refOut, dry, light } = ref.block(engine.inputs[IN1].buf, engine.inputs[IN2].buf, audio, controls)
+        r.input.set(audio, b * BLOCK)
+        r.out.set(out, b * BLOCK)
+        r.ref.set(refOut, b * BLOCK)
+        r.dry.set(dry, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+        r.refLights.push(light)
+      }
+      return r
+    }
+    set(RATE, rate)
+    set(BITS, bits)
+    set(MIX, mix)
+    engine.setSource(CV, ...source)
+    // Each press cycles the style: truncate, dither, AND mask. The button's
+    // trigger must see the button up for one block before the first press.
+    run(BLOCK / SR)
+    for (let i = 0; i < presses; i++) {
+      set(STYLE, 1)
+      run(BLOCK / SR)
+      set(STYLE, 0)
+      run(BLOCK / SR)
+    }
+    return { engine, run, set }
+  }
+
+  // How many times a signal changes value: one for each new sample the
+  // sample-and-hold takes, when the input changes between them. The core's
+  // mix, x + (held - x) * 1, leaves a rounding error of about 1e-7 V on a
+  // held step, so a change must be larger than 1 mV. One 12-bit step is
+  // 2.4 mV.
+  function changes(xs) {
+    let n = 0
+    for (let i = 1; i < xs.length; i++) if (Math.abs(xs[i] - xs[i - 1]) > 1e-3) n++
+    return n
+  }
+
+  // The amplitude of one frequency, in volts. One second of a whole number of
+  // cycles puts the frequency on a Goertzel bin.
+  const amplitudeAt = (out, freq) => 2 * Math.sqrt(powerAt(out, freq, SR))
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  const cases = [
+    ['truncate at 12 bits', {}],
+    ['truncate between 6 and 7 bits', { bits: 0.5 }],
+    ['truncate at 1 bit, 200 Hz', { rate: 1, bits: 1 }],
+    ['dither at 12 bits', { presses: DITHER }],
+    ['dither at 1 bit, 200 Hz', { rate: 1, bits: 1, presses: DITHER }],
+    ['AND mask between 3 and 4 bits', { bits: 0.73, presses: MASK }],
+    ['AND mask at 200 Hz, half mix', { rate: 1, bits: 0.3, mix: 0.5, presses: MASK }],
+    ['truncate again after three presses', { bits: 0.8, presses: 3 }],
+    ['noise into dither at 12 bits', { source: noise, presses: DITHER }],
+  ]
+  for (const [name, opts] of cases) {
+    it(`matches the core sample for sample: ${name}`, async () => {
+      const { run } = await crusher(opts)
+      const r = run(0.5)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      expect(span(r.out)).toBeGreaterThan(1)
+      expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-4)
+      expect(worstDiff(r.lights, r.refLights)).toBeLessThan(1e-4)
+    })
+  }
+
+  it('matches the core through each style change', async () => {
+    const { run, set } = await crusher({ bits: 1, rate: 1 })
+    const parts = [run(0.1)]
+    for (let i = 0; i < 4; i++) {
+      set(STYLE, 1)
+      parts.push(run(BLOCK / SR))
+      set(STYLE, 0)
+      parts.push(run(0.05))
+    }
+    for (const part of parts) expect(worstDiff(part.out, part.ref)).toBeLessThan(1e-4)
+  })
+
+  it('truncates at 12 bits: each output sample is at most one 12-bit step below the input', async () => {
+    const { run } = await crusher()
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    let [below, above] = [0, 0]
+    // The core clamps its input at full scale first.
+    const dry = clamp5(r.dry)
+    r.out.forEach((y, i) => {
+      below = Math.max(below, dry[i] - y)
+      above = Math.max(above, y - dry[i])
+    })
+    expect(below).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(below).toBeGreaterThan(stepVolts(12) / 2)
+    expect(above).toBeLessThan(1e-5)
+  })
+
+  for (const style of [TRUNC, DITHER, MASK]) {
+    for (const n of [1, 3, 6]) {
+      it(`puts every output sample on the ${n}-bit grid, ${stepVolts(n)} V apart: ${NAMES[style]}`, async () => {
+        const { run } = await crusher({ bits: bitsKnob(n), presses: style })
+        const r = run(0.5)
+        expect(span(r.input)).toBeGreaterThan(9.9)
+        const step = stepVolts(n)
+        let off = 0
+        for (const y of r.out) off = Math.max(off, Math.abs(y / step - Math.round(y / step)) * step)
+        expect(off).toBeLessThan(1e-4)
+        // A full-scale sine uses most of the 2 ** n levels.
+        const levels = new Set(r.out.map((y) => Math.round(y / step))).size
+        expect(levels).toBeGreaterThanOrEqual(2 ** n * 0.9)
+        expect(levels).toBeLessThanOrEqual(2 ** n + 1)
+      })
+    }
+  }
+
+  // A steady voltage as the core gets it. The input DC blocker lets no
+  // steady voltage through, so the jack gets the signal that leaves the
+  // blocker as `volts` for `seconds`: a ramp (see inputDcUnblock).
+  const steady = (volts, seconds) =>
+    inputDcUnblock(new Float32Array(Math.ceil((seconds * SR) / BLOCK) * BLOCK).fill(volts), SR)
+
+  it('floors a steady 0.7 V to the 3-bit step below it in truncate and AND mask', async () => {
+    // 3 bits gives a step of 1.25 V: 0.7 V falls to 0 V, -0.7 V to -1.25 V.
+    for (const style of [TRUNC, MASK]) {
+      for (const [volts, want] of [
+        [0.7, 0],
+        [-0.7, -1.25],
+      ]) {
+        const { run } = await crusher({ bits: bitsKnob(3), presses: style, source: ['off'] })
+        const r = run(0.2, steady(volts, 0.2))
+        expect(Math.abs(mean(r.dry) - volts)).toBeLessThan(1e-4)
+        expect(Math.max(...r.out.map((y) => Math.abs(y - want)))).toBeLessThan(1e-4)
+      }
+    }
+  })
+
+  it('dithers a steady 0.7 V at 3 bits: the mean stays at 0.7 V, on three grid levels', async () => {
+    // TPDF dither of one step makes the rounding unbiased.
+    const { run } = await crusher({ bits: bitsKnob(3), presses: DITHER, source: ['off'] })
+    const r = run(0.5, steady(0.7, 0.5))
+    expect(Math.abs(mean(r.dry) - 0.7)).toBeLessThan(1e-4)
+    expect(Math.abs(mean(r.out) - 0.7)).toBeLessThan(0.02)
+    const levels = [...new Set(r.out.map((y) => Math.round(y / 1.25)))].sort()
+    expect(levels).toEqual([0, 1, 2])
+  })
+
+  it('keeps the fundamental of a 2.5 V sine at 3 bits with dither', async () => {
+    const { run } = await crusher({ bits: bitsKnob(3), presses: DITHER, source: sine(2.5) })
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(4.9)
+    expect(Math.abs(amplitudeAt(r.out, 440) - 2.5) / 2.5).toBeLessThan(0.02)
+  })
+
+  it('gives each style its own output for a steady 5 V at 1 bit', async () => {
+    // At 1 bit the grid is -5, 0 and 5 V. Truncate keeps 5 V. AND mask reads
+    // 5 V as the 16-bit word 32767, whose top bit is 0, so it gives 0 V.
+    // Dither gives 0 V when its TPDF value is below -0.5 (a chance of 1 / 8)
+    // and 5 V the rest of the time: a mean of 4.375 V.
+    const want = { [TRUNC]: 5, [DITHER]: 4.375, [MASK]: 0 }
+    for (const style of [TRUNC, DITHER, MASK]) {
+      // 5.001 V: the core clamps the input at 1 (5 V), so the small error
+      // of steady() cannot take it under full scale.
+      const { run } = await crusher({ bits: 1, presses: style, source: ['off'] })
+      const r = run(0.5, steady(5.001, 0.5))
+      expect(Math.abs(mean(r.dry) - 5.001)).toBeLessThan(1e-4)
+      expect(Math.abs(mean(r.out) - want[style])).toBeLessThan(0.05)
+    }
+  })
+
+  for (const [sampleRate, knob] of [
+    [SR, 1],
+    [SR, 0.5],
+    [SR, 0.2],
+    [44100, 0.5],
+  ]) {
+    const hz = sampleRate * (200 / sampleRate) ** knob
+    it(`takes ${hz.toFixed(1)} samples a second with the rate knob at ${knob} and a ${sampleRate} Hz sample rate`, async () => {
+      // sc::bitcrusherRateHz: fs * (200 / fs) ** knob. Noise changes at every
+      // new sample, almost always also at 12 bits.
+      const { run } = await crusher({ rate: knob, source: noise, sampleRate })
+      const r = run(2)
+      expect(span(r.input)).toBeGreaterThan(9.5)
+      expect(Math.abs(changes(r.out) / 2 - hz) / hz).toBeLessThan(0.01)
+    })
+  }
+
+  it('passes each sample at full rate with the rate knob at 0', async () => {
+    const { run } = await crusher({ source: noise })
+    const r = run(0.5)
+    expect(changes(r.out)).toBeGreaterThan(r.out.length * 0.99)
+  })
+
+  it('takes one sample on each rising edge of a clock on IN1, and ignores the rate knob', async () => {
+    // 60000 BPM is a 1 kHz clock.
+    const { engine, run } = await crusher({ source: noise })
+    engine.setBpm(60000)
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(2)
+    expect(Math.abs(changes(r.out) / 2 - 1000)).toBeLessThan(5)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-4)
+  })
+
+  it('holds each sample for the whole beat with the bench clock at 120 BPM', async () => {
+    // A 2 Hz clock is slower than the 0.3 s window. From the second edge the
+    // window is four periods, so the rate knob at 0 (every sample) never
+    // takes over between edges.
+    const { engine, run } = await crusher({ source: noise })
+    engine.setSource(IN1, 'clock')
+    run(1.6)
+    const r = run(4)
+    expect(span(r.input)).toBeGreaterThan(9)
+    expect(Math.abs(changes(r.out) - 8)).toBeLessThanOrEqual(1)
+  })
+
+  it('goes back to the rate knob four periods after a slow clock stops', async () => {
+    const { engine, run } = await crusher({ source: noise })
+    engine.setSource(IN1, 'clock')
+    run(1.6)
+    engine.setSource(IN1, 'off')
+    // The last edge came at 1.5 s. Four periods of 0.5 s end at 3.5 s.
+    expect(changes(run(1.8).out)).toBe(0)
+    run(0.2)
+    const free = run(0.5)
+    expect(changes(free.out)).toBeGreaterThan(free.out.length * 0.99)
+  })
+
+  it('holds for 0.3 s after the last edge on IN1, then goes back to the rate knob', async () => {
+    const { engine, run } = await crusher({ source: noise })
+    engine.setBpm(60000)
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    engine.setSource(IN1, 'off')
+    // The last edge came at most 1 ms before the source went off.
+    const held = run(0.28)
+    expect(changes(held.out)).toBe(0)
+    run(0.05)
+    const free = run(0.5)
+    expect(changes(free.out)).toBeGreaterThan(free.out.length * 0.99)
+    expect(worstDiff(free.out, free.ref)).toBeLessThan(1e-4)
+  })
+
+  it('takes a sample on the first edge on IN1, and holds it for 0.3 s', async () => {
+    // The rate knob at 1 takes a sample only every 240 samples, so a new
+    // sample at the edge comes from the clock.
+    const { engine, run } = await crusher({ rate: 1, source: noise })
+    engine.setSource(IN1, 'trigger')
+    run(0.1)
+    engine.fire(IN1)
+    // The trigger starts at the next block, on its first sample.
+    const r = run(0.25)
+    expect(span(r.input)).toBeGreaterThan(9.5)
+    expect(r.dry[0] - r.out[0]).toBeGreaterThanOrEqual(-1e-5)
+    expect(r.dry[0] - r.out[0]).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(changes(r.out)).toBe(0)
+    expect(worstDiff(r.out, r.ref)).toBeLessThan(1e-4)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await crusher({ rate: 1, bits: 1, mix: 0 })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the crushed output at mix 0.5', async () => {
+    const half = (await crusher({ rate: 1, bits: 0.7, mix: 0.5 })).run(0.5)
+    const full = (await crusher({ rate: 1, bits: 0.7, mix: 1 })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and crushes at 1 V', async () => {
+    const { engine, run } = await crusher({ rate: 1, bits: 1 })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    const dry = run(0.3)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(0.3)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+    expect(worstDiff(wet.out, wet.ref)).toBeLessThan(1e-4)
+  })
+
+  it('lights the LED with the output level, and darkens it with no input', async () => {
+    const { engine, run } = await crusher()
+    const lit = run(0.5)
+    expect(lit.lights.at(-1)).toBeGreaterThan(0.3)
+    engine.setSource(CV, 'off')
+    const dark = run(0.5)
+    // The input DC blocker's tail dies in the first 0.1 s.
+    expect(Math.max(...dark.out.subarray(dark.out.length / 2).map(Math.abs))).toBeLessThan(1e-6)
+    expect(dark.lights.at(-1)).toBeLessThan(1e-3)
+    expect(worstDiff(dark.lights, dark.refLights)).toBeLessThan(1e-4)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Bits at 1 (1 bit) and mix at 0 (dry). The defaults are 12 bits and full
+    // mix. Mix proves the default path: a NaN clamped to 0 would stay dry.
+    const { engine, run } = await crusher({ bits: 1, mix: 0 })
+    engine.wm.wm_set_control(BITS, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    const r = run(0.3)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    // Wet at 12 bits: within one step of the input, and not equal to it.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(stepVolts(12) + 1e-5)
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeGreaterThan(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-ringmod'))('mod2-ringmod behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-ringmod')
+  const [FREQ, SHAPE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const BLEND = 0
+  const [FIXED, TRACK, SH] = [0, 1, 2]
+  const sine = (level = 5, pitch = 440) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const saw = (level = 5, pitch = 110) => ['audio', { wave: 0, pitch, level, mode: 0 }]
+  // A steady 5 V input is 1 inside the core, so the output is 5 V times the
+  // carrier: the tests read the carrier's frequency straight off the output.
+  // The core gets it through the input DC blocker (see steadySource).
+  const steady = ['steady']
+
+  // sc::ringModCarrierHz: 0.5 * 10000 ** knob. freqKnob() inverts it.
+  const carrierHz = (knob) => 0.5 * 10000 ** knob
+  const freqKnob = (hz) => Math.log10(hz / 0.5) / 4
+  // sc::ringModTrackRatio: 0.25 * 16 ** knob, so a ratio of 2 is knob 0.75.
+  const RATIO_2 = 0.75
+
+  // The wasm on the bench. run() returns the span it ran: the CV and IN1
+  // inputs, the output and the LED after each block.
+  async function ringmod({
+    freq = 0.55,
+    shape = 0,
+    mix = 1,
+    blend = 0,
+    presses = 0,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    const dry = dryMirror(sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = {
+        input: new Float32Array(blocks * BLOCK),
+        dry: new Float32Array(blocks * BLOCK),
+        sync: new Float32Array(blocks * BLOCK),
+        out: new Float32Array(blocks * BLOCK),
+        lights: [],
+      }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
+        r.sync.set(engine.inputs[IN1].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(FREQ, freq)
+    engine.setControl(SHAPE, shape)
+    engine.setControl(MIX, mix)
+    engine.setSetting(BLEND, blend)
+    const steadyIn = source === steady ? steadySource(5, sampleRate) : null
+    if (steadyIn) engine.sources.set(CV, steadyIn)
+    else engine.setSource(CV, ...source)
+    // Each press cycles the mode: Fixed, Track, S&H. The button's trigger
+    // must see the button up for one block before the first press.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core glides the carrier to a new frequency in a few ms.
+    run(0.1)
+    return { engine, run, steadyIn, dry }
+  }
+
+  // The amplitude of one frequency, in volts.
+  const amplitudeAt = (out, freq, sampleRate = SR) => 2 * Math.sqrt(powerAt(out, freq, sampleRate))
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const peak = (xs) => Math.max(...xs.map(Math.abs))
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`gives the sum and difference frequencies at half the input level each, at ${sampleRate} Hz`, async () => {
+      // A sine carrier at fc times a sine at fin is half a sine at fin + fc
+      // plus half a sine at fin - fc, with nothing left at fin.
+      const { run } = await ringmod({ freq: freqKnob(100), sampleRate })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 440, sampleRate)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 540, sampleRate) - 2.5)).toBeLessThan(0.05)
+      expect(Math.abs(amplitudeAt(r.out, 340, sampleRate) - 2.5)).toBeLessThan(0.05)
+      expect(amplitudeAt(r.out, 440, sampleRate)).toBeLessThan(0.05)
+    })
+  }
+
+  for (const knob of [0.4, 0.6, 0.8]) {
+    const fc = carrierHz(knob)
+    it(`moves the sidebands to 1000 +/- ${fc.toFixed(1)} Hz with the frequency knob at ${knob}`, async () => {
+      const { run } = await ringmod({ freq: knob, source: sine(5, 1000) })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 1000 + fc) - 2.5)).toBeLessThan(0.1)
+      expect(Math.abs(amplitudeAt(r.out, 1000 - fc) - 2.5)).toBeLessThan(0.1)
+      expect(amplitudeAt(r.out, 1000)).toBeLessThan(0.05)
+    })
+  }
+
+  for (const knob of [0.3, 0.6, 0.9]) {
+    it(`runs the carrier at 0.5 * 10000 ** ${knob} Hz in Fixed mode`, async () => {
+      const { run } = await ringmod({ freq: knob, source: steady })
+      const r = run(1)
+      expect(Math.abs(mean(r.dry) - 5)).toBeLessThan(1e-5)
+      expect(Math.abs(risingZeroCrossings(r.out) - carrierHz(knob))).toBeLessThanOrEqual(1)
+      // A sine carrier at full level: 5 V peak, 5 / sqrt(2) V RMS.
+      expect(Math.abs(peak(r.out) - 5)).toBeLessThan(0.01)
+      expect(Math.abs(rms(r.out) - 5 / Math.SQRT2)).toBeLessThan(0.02)
+    })
+  }
+
+  for (const level of [5, 0.5]) {
+    it(`keeps the output under the input peak at every shape, with a ${level} V input`, async () => {
+      for (const shape of [0, 0.25, 0.5, 0.75, 1]) {
+        const { run } = await ringmod({ shape, source: sine(level) })
+        const r = run(0.5)
+        expect(peak(r.input)).toBeGreaterThan(level * 0.99)
+        // Against the input as the core gets it, after the input DC blocker.
+        expect(peak(r.out)).toBeLessThanOrEqual(peak(r.dry) * 1.0001)
+        expect(peak(r.out)).toBeGreaterThan(level * 0.9)
+      }
+      // A sine carrier gives 1 / sqrt(2) of the input's RMS.
+      const { run } = await ringmod({ source: sine(level) })
+      const r = run(1)
+      expect(Math.abs(rms(r.out) / rms(r.input) - Math.SQRT1_2)).toBeLessThan(0.01)
+    })
+  }
+
+  // Each shape's first and third sidebands, as a share of the input level.
+  // A triangle's harmonics are 8 / pi^2 and 8 / (9 pi^2); the core's square
+  // is a steep trapezoid, just under a square's 4 / pi and 4 / (3 pi). The
+  // halfway sine-triangle blend keeps both waves in phase: its fundamental
+  // is (1 + 8 / pi^2) / 2.
+  const TRI = 8 / Math.PI ** 2
+  const shapes = [
+    ['sine', 0, 1 / 2, 0],
+    ['halfway to triangle', 0.25, (1 + TRI) / 4, TRI / 9 / 4],
+    ['triangle', 0.5, TRI / 2, TRI / 9 / 2],
+  ]
+  for (const [name, shape, first, third] of shapes) {
+    it(`gives the ${name} carrier's sidebands: ${first.toFixed(3)} and ${third.toFixed(3)} of the input`, async () => {
+      const { run } = await ringmod({ freq: freqKnob(100), shape })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 440)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 540) / 5 - first)).toBeLessThan(0.005)
+      expect(Math.abs(amplitudeAt(r.out, 340) / 5 - first)).toBeLessThan(0.005)
+      expect(Math.abs(amplitudeAt(r.out, 740) / 5 - third)).toBeLessThan(0.005)
+    })
+  }
+
+  it("gives the square carrier's sidebands just under a square's 4 / pi and 4 / (3 pi)", async () => {
+    const { run } = await ringmod({ freq: freqKnob(100), shape: 1 })
+    const r = run(1)
+    expect(amplitudeAt(r.input, 440)).toBeGreaterThan(4.95)
+    const first = amplitudeAt(r.out, 540) / 5
+    const third = amplitudeAt(r.out, 740) / 5
+    expect(first).toBeLessThanOrEqual(2 / Math.PI + 0.002)
+    expect(first).toBeGreaterThan(2 / Math.PI - 0.02)
+    expect(third).toBeLessThanOrEqual(2 / (3 * Math.PI) + 0.002)
+    expect(third).toBeGreaterThan(2 / (3 * Math.PI) - 0.02)
+  })
+
+  // The core's AM blend b: carrier * (1 - b / 2) + b / 2. A sine input then
+  // keeps b / 2 of its level, and each sideband gets (1 - b / 2) / 2.
+  for (const step of [0, 1, 2, 4]) {
+    const b = step / 4
+    it(`keeps ${b / 2} of the input and ${(1 - b / 2) / 2} in each sideband at AM blend ${b * 100}%`, async () => {
+      const { engine, run } = await ringmod({ freq: freqKnob(100), blend: step })
+      expect(engine.settings()).toEqual([step])
+      const r = run(1)
+      expect(amplitudeAt(r.input, 440)).toBeGreaterThan(4.95)
+      expect(Math.abs(amplitudeAt(r.out, 440) / 5 - b / 2)).toBeLessThan(0.005)
+      expect(Math.abs(amplitudeAt(r.out, 540) / 5 - (1 - b / 2) / 2)).toBeLessThan(0.005)
+    })
+  }
+
+  it('ignores an AM blend setting outside 0 to 4', async () => {
+    const { engine } = await ringmod({ blend: 2 })
+    for (const v of [-1, 5]) {
+      engine.setSetting(BLEND, v)
+      expect(engine.settings()).toEqual([2])
+    }
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await ringmod({ shape: 1, mix: 0 })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the ring-modulated output at mix 0.5', async () => {
+    const half = (await ringmod({ shape: 0.7, mix: 0.5 })).run(0.5)
+    const full = (await ringmod({ shape: 0.7, mix: 1 })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(9.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(1)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-4)
+  })
+
+  it('drops the carrier an octave while IN2 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await ringmod({ freq: freqKnob(400), source: steady })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.1)
+    expect(Math.abs(risingZeroCrossings(run(1).out) - 200)).toBeLessThanOrEqual(1)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.1)
+    expect(Math.abs(risingZeroCrossings(run(1).out) - 400)).toBeLessThanOrEqual(1)
+  })
+
+  it('drops the carrier an octave for half of each beat with the bench clock on IN2 at 120 BPM', async () => {
+    // A 50% gate: half of each second at 400 Hz and half at 200 Hz, 300
+    // cycles in all, less a little for the glide at each change.
+    const { engine, run } = await ringmod({ freq: freqKnob(400), source: steady })
+    engine.setSource(IN2, 'clock')
+    run(0.5)
+    const n = risingZeroCrossings(run(2).out) / 2
+    expect(n).toBeGreaterThan(290)
+    expect(n).toBeLessThan(305)
+  })
+
+  // Indices where the IN1 input crosses 1 V upward: the sync trigger's edges.
+  const syncEdges = (r) => risingEdges(r.sync, 1)
+
+  it('restarts the carrier at zero on each rising edge on IN1', async () => {
+    // A 100 Hz carrier and a 150 Hz clock (9000 BPM): each edge restarts
+    // the sine, so the output repeats at 150 Hz.
+    const { engine, run } = await ringmod({ freq: freqKnob(100), source: steady })
+    engine.setBpm(9000)
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(1)
+    const edges = syncEdges(r)
+    expect(edges.length).toBeGreaterThan(140)
+    // One sample after phase 0: 5 V * sin(2 pi * 100 / 48000).
+    for (const i of edges) expect(Math.abs(r.out[i])).toBeLessThan(0.07)
+    expect(powerAt(r.out, 150, SR)).toBeGreaterThan(10 * powerAt(r.out, 100, SR))
+  })
+
+  it('restarts the triangle and the square carrier near zero too', async () => {
+    // With the triangle a quarter cycle behind the sine, a sync put the
+    // carrier at -3 V (shape 0.3) or -5 V (shape 1): a click on every edge.
+    for (const shape of [0.3, 0.5, 1]) {
+      const { engine, run } = await ringmod({ freq: freqKnob(100), shape, source: steady })
+      engine.setBpm(9000)
+      engine.setSource(IN1, 'clock')
+      run(0.1)
+      const r = run(1)
+      const edges = syncEdges(r)
+      expect(edges.length).toBeGreaterThan(140)
+      for (const i of edges) expect(Math.abs(r.out[i]), `shape ${shape}`).toBeLessThan(0.5)
+    }
+  })
+
+  it('restarts the carrier on each beat with the bench clock on IN1 at 120 BPM', async () => {
+    const { engine, run } = await ringmod({ freq: freqKnob(7), source: steady })
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(3)
+    const edges = syncEdges(r)
+    expect(edges.length).toBe(6)
+    // A 7 Hz carrier is far from zero at most beats without the sync.
+    for (const i of edges) expect(Math.abs(r.out[i])).toBeLessThan(0.01)
+  })
+
+  // The core's tracker starts at 220 Hz, so these tests use other pitches:
+  // a test at 220 Hz would pass with no pitch search at all.
+  it('tracks a 300 Hz sine in Track mode and puts the carrier at twice its pitch', async () => {
+    // Carrier 600 Hz: sidebands at 300 and 900 Hz, half the input each.
+    const { run } = await ringmod({ freq: RATIO_2, presses: TRACK, source: sine(5, 300) })
+    run(0.5)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 300)).toBeGreaterThan(4.95)
+    expect(Math.abs(amplitudeAt(r.out, 900) - 2.5)).toBeLessThan(0.1)
+    expect(Math.abs(amplitudeAt(r.out, 300) - 2.5)).toBeLessThan(0.1)
+  })
+
+  it('tracks a quiet 0.05 V sine as well as a loud one', async () => {
+    const { run } = await ringmod({ freq: RATIO_2, presses: TRACK, source: sine(0.05, 300) })
+    run(0.5)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 300)).toBeGreaterThan(0.0495)
+    expect(Math.abs(amplitudeAt(r.out, 900) - 0.025)).toBeLessThan(0.001)
+  })
+
+  it('tracks a 110 Hz saw and follows it to 165 Hz', async () => {
+    // The frequency knob at 0.6 gives a ratio of 0.25 * 16 ** 0.6 = 1.32. A
+    // ratio that is not a simple fraction keeps the sidebands of the saw's
+    // harmonics apart. A saw's fundamental is 2 / pi of its peak, so its sum
+    // sideband is 1 / pi of the peak.
+    const ratio = 0.25 * 16 ** 0.6
+    const { engine, run } = await ringmod({ freq: 0.6, presses: TRACK, source: saw(5, 110) })
+    run(0.5)
+    const low = run(1)
+    expect(amplitudeAt(low.input, 110)).toBeGreaterThan(3)
+    expect(Math.abs(amplitudeAt(low.out, 110 * (1 + ratio)) / 5 - 1 / Math.PI)).toBeLessThan(0.01)
+    engine.setSource(CV, ...saw(5, 165))
+    run(0.5)
+    const high = run(1)
+    // The tracker reads the higher saw a fraction of a hertz off, and the
+    // sideband's energy spreads into the next bins.
+    expect(Math.abs(amplitudeAt(high.out, 165 * (1 + ratio)) / 5 - 1 / Math.PI)).toBeLessThan(0.02)
+    expect(amplitudeAt(high.out, 110 * (1 + ratio))).toBeLessThan(0.05)
+  })
+
+  it('ignores the pitch of the input in Fixed mode', async () => {
+    // Without Track mode the carrier stays at 0.5 * 10000 ** 0.75 = 50 Hz.
+    const { run } = await ringmod({ freq: RATIO_2, source: sine(5, 300) })
+    const r = run(1)
+    expect(Math.abs(amplitudeAt(r.out, 300 + carrierHz(RATIO_2)) - 2.5)).toBeLessThan(0.1)
+    expect(amplitudeAt(r.out, 900)).toBeLessThan(0.05)
+  })
+
+  it('picks a new random carrier from 50 Hz to 2 kHz on each beat in S&H mode, at 120 BPM', async () => {
+    const { engine, run } = await ringmod({ presses: SH, source: steady })
+    engine.setSource(IN1, 'clock')
+    run(0.1)
+    const r = run(4)
+    const edges = syncEdges(r)
+    expect(edges.length).toBe(8)
+    const rates = []
+    for (let k = 0; k + 1 < edges.length; k++) {
+      // Skip the first 50 ms of each beat: the glide to the new frequency.
+      const from = edges[k] + 0.05 * SR
+      const part = r.out.slice(from, edges[k + 1])
+      rates.push(risingZeroCrossings(part) / (part.length / SR))
+    }
+    for (const hz of rates) {
+      expect(hz).toBeGreaterThan(45)
+      expect(hz).toBeLessThan(2050)
+    }
+    expect(new Set(rates.map(Math.round)).size).toBeGreaterThanOrEqual(5)
+  })
+
+  it('ignores the frequency knob in S&H mode', async () => {
+    const runs = []
+    for (const freq of [0.2, 0.9]) {
+      const { engine, run } = await ringmod({ freq, presses: SH, source: steady })
+      engine.setSource(IN1, 'clock')
+      // The carrier glides from the knob's frequency before the first edge;
+      // compare from the third beat on.
+      run(1)
+      runs.push(run(1).out)
+    }
+    expect(span(runs[0])).toBeGreaterThan(9)
+    expect(worstDiff(runs[0], runs[1])).toBeLessThan(1e-4)
+  })
+
+  it('goes back to Fixed mode after three presses', async () => {
+    const { run } = await ringmod({ freq: 0.6, presses: 3, source: steady })
+    expect(Math.abs(risingZeroCrossings(run(1).out) - carrierHz(0.6))).toBeLessThanOrEqual(1)
+  })
+
+  it('goes back to Fixed mode on reset, and keeps the AM blend', async () => {
+    const { engine, run, steadyIn } = await ringmod({ freq: 0.6, blend: 3, presses: SH, source: steady })
+    engine.wm.wm_reset()
+    steadyIn.restart()
+    run(0.1)
+    // 75% blend on a steady 1: 0.625 * carrier + 0.375, times 5 V.
+    const r = run(1)
+    expect(engine.settings()).toEqual([3])
+    expect(Math.abs(risingZeroCrossings(r.out.map((v) => v - 1.875)) - carrierHz(0.6))).toBeLessThanOrEqual(1)
+    expect(Math.abs(mean(r.out) - 1.875)).toBeLessThan(0.02)
+  })
+
+  it('blinks the LED with a 1 Hz carrier', async () => {
+    const { run } = await ringmod({ freq: freqKnob(1) })
+    const r = run(2)
+    expect(Math.min(...r.lights)).toBeLessThan(0.01)
+    expect(Math.max(...r.lights)).toBeGreaterThan(0.99)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Frequency at 0.9 and mix at 0 (dry). The defaults are 0.55 (79.4 Hz)
+    // and full mix. Both prove the default path: a NaN clamped to 0 would
+    // give 0.5 Hz and a dry output.
+    const { engine, run } = await ringmod({ freq: 0.9, mix: 0, source: steady })
+    engine.wm.wm_set_control(FREQ, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.1)
+    const r = run(1)
+    expect(Math.abs(risingZeroCrossings(r.out) - carrierHz(0.55))).toBeLessThanOrEqual(1)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-filter'))('mod2-filter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-filter')
+  const [FREQ, SHAPE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const MODE_SETTING = 0
+  const [TILT, LP, HP, BP] = [0, 1, 2, 3]
+  const sine = (pitch, level = 0.25) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+
+  // The knob mappings, as the core's comments state them.
+  const cutoffHz = (knob) => 20 * 800 ** knob
+  const resonanceQ = (knob) => 0.5 * 40 ** knob
+  const tiltDb = (knob) => -6 + 12 * knob
+  // The knob that gives Q = 1 / sqrt(2): there the -3 dB point of the
+  // low-pass and the high-pass is the cutoff.
+  const BUTTERWORTH = Math.log(Math.SQRT2) / Math.log(40)
+
+  // The analytic gain of a 2-pole state-variable filter made with the
+  // bilinear transform: the cutoff is prewarped, so the gain at the cutoff
+  // frequency is exact at every sample rate.
+  function svfGain(mode, fc, q, f, sampleRate) {
+    const x = Math.tan((Math.PI * f) / sampleRate) / Math.tan((Math.PI * fc) / sampleRate)
+    const den = Math.hypot(1 - x * x, x / q)
+    if (mode === LP) return 1 / den
+    if (mode === HP) return (x * x) / den
+    return x / den
+  }
+
+  // The wasm on the bench. run() returns the span it ran: the CV and IN2
+  // inputs, the output and the LED after each block.
+  async function filter({
+    freq = 0.5,
+    shape = 0.5,
+    mix = 1,
+    mode = TILT,
+    presses = 0,
+    source = sine(440),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    const dry = dryMirror(sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = {
+        input: new Float32Array(blocks * BLOCK),
+        dry: new Float32Array(blocks * BLOCK),
+        gate: new Float32Array(blocks * BLOCK),
+        out: new Float32Array(blocks * BLOCK),
+        lights: [],
+      }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
+        r.gate.set(engine.inputs[IN2].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(FREQ, freq)
+    engine.setControl(SHAPE, shape)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    if (source[0] === 'steady') engine.sources.set(CV, steadySource(source[1], sampleRate))
+    else engine.setSource(CV, ...source)
+    // The button's trigger must see the button up for one block before the
+    // first press.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core smooths the knobs at 30 Hz, and a Q of 20 at 76 Hz rings for
+    // about 0.1 s: wait for both.
+    run(0.6)
+    return { engine, run }
+  }
+
+  // The gain at one frequency: output over input, from a 1 s run. The input
+  // goes through the input DC blocker before the filter, so the gain is
+  // taken against the input as the filter gets it (-0.61 dB at 30 Hz).
+  async function gainAt(opts, f) {
+    const { run } = await filter({ ...opts, source: sine(f, opts.level ?? 0.25), sampleRate: opts.sampleRate ?? SR })
+    const r = run(1)
+    const sr = opts.sampleRate ?? SR
+    const input = Math.sqrt(powerAt(r.input, f, sr)) * inputDcGain(f, sr)
+    expect(input, `input at ${f} Hz`).toBeGreaterThan(0.1 * (opts.level ?? 0.25))
+    return Math.sqrt(powerAt(r.out, f, sr)) / input
+  }
+  const db = (g) => 20 * Math.log10(g)
+  const peak = (xs) => Math.max(...xs.map(Math.abs))
+
+  it('starts with the audio source on the CV jack, in Tilt EQ', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([TILT])
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    for (const [name, mode] of [
+      ['low-pass', LP],
+      ['high-pass', HP],
+    ]) {
+      it(`puts the ${name} -3 dB point on 20 * 800 ** knob Hz at Q 0.707, at ${sampleRate} Hz`, async () => {
+        for (const knob of [0.3, 0.6, 0.9]) {
+          const g = await gainAt({ mode, freq: knob, shape: BUTTERWORTH, sampleRate }, cutoffHz(knob))
+          expect(Math.abs(db(g) + 3.01), `knob ${knob}`).toBeLessThan(0.05)
+        }
+      })
+    }
+  }
+
+  // Each filter mode against the analytic gain, over the cutoff and the
+  // resonance knobs, an octave either side of the cutoff and on it. A Q of
+  // 20 gives +26 dB at the cutoff, so the input is quiet enough to keep the
+  // output under the soft saturation's bend.
+  for (const [name, mode] of [
+    ['low-pass', LP],
+    ['high-pass', HP],
+    ['band-pass', BP],
+  ]) {
+    it(`gives the ${name} gain of a 2-pole state-variable filter at each cutoff and resonance`, async () => {
+      for (const freq of [0.35, 0.65]) {
+        for (const shape of [0, 0.5, 1]) {
+          const fc = cutoffHz(freq)
+          const q = resonanceQ(shape)
+          for (const f of [fc / 2, fc, fc * 2]) {
+            const g = await gainAt({ mode, freq, shape, level: 0.02 }, f)
+            const want = svfGain(mode, fc, q, f, SR)
+            expect(Math.abs(db(g) - db(want)), `freq ${freq} shape ${shape} at ${f.toFixed(0)} Hz`).toBeLessThan(0.1)
+          }
+        }
+      }
+    })
+  }
+
+  it('gives the resonance as the gain at the cutoff: Q 0.5, 3.16 and 20', async () => {
+    for (const shape of [0, 0.5, 1]) {
+      const g = await gainAt({ mode: LP, freq: 0.5, shape, level: 0.02 }, cutoffHz(0.5))
+      expect(Math.abs(g / resonanceQ(shape) - 1), `shape ${shape}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('tilts by -6 to +6 dB around the pivot, flat at the pivot and at noon', async () => {
+    // The pivot is 670 Hz, the geometric middle of 30 Hz and 15 kHz, so the
+    // two shelves are on their plateaus at the ends.
+    const freq = Math.log(Math.sqrt(30 * 15000) / 20) / Math.log(800)
+    for (const shape of [0, 0.25, 0.5, 0.75, 1]) {
+      const low = db(await gainAt({ freq, shape }, 30))
+      const pivot = db(await gainAt({ freq, shape }, cutoffHz(freq)))
+      const high = db(await gainAt({ freq, shape }, 15000))
+      expect(Math.abs(low + tiltDb(shape)), `low, shape ${shape}`).toBeLessThan(0.1)
+      expect(Math.abs(pivot), `pivot, shape ${shape}`).toBeLessThan(0.05)
+      expect(Math.abs(high - tiltDb(shape)), `high, shape ${shape}`).toBeLessThan(0.1)
+    }
+  })
+
+  it('moves the tilt pivot with the frequency knob', async () => {
+    // Full bright tilt: the pivot is at 0 dB, an octave above is boosted
+    // and an octave below is cut, for each pivot.
+    for (const freq of [0.3, 0.7]) {
+      const fc = cutoffHz(freq)
+      expect(Math.abs(db(await gainAt({ freq, shape: 1 }, fc)))).toBeLessThan(0.05)
+      expect(db(await gainAt({ freq, shape: 1 }, fc * 2))).toBeGreaterThan(1)
+      expect(db(await gainAt({ freq, shape: 1 }, fc / 2))).toBeLessThan(-1)
+    }
+  })
+
+  it('passes a 0.5 V sine at unity gain in Tilt EQ at noon', async () => {
+    // The soft saturation takes 0.02 dB off a 0.5 V sine; it takes 1.7 dB
+    // off a 5 V one.
+    const { run } = await filter({ source: sine(440, 0.5) })
+    const r = run(1)
+    expect(peak(r.input)).toBeGreaterThan(0.49)
+    const g = Math.sqrt(powerAt(r.out, 440, SR) / powerAt(r.input, 440, SR))
+    expect(Math.abs(db(g))).toBeLessThan(0.03)
+  })
+
+  it('stays inside +/-5 V with no NaN at full resonance, with a 5 V input on the cutoff, up to 16 kHz', async () => {
+    for (const mode of [LP, HP, BP]) {
+      for (const freq of [0, 0.5, 1]) {
+        const { run } = await filter({ mode, freq, shape: 1, source: sine(Math.min(cutoffHz(freq), 16000), 5) })
+        const r = run(0.5)
+        // A 16 kHz sine sampled at 48 kHz peaks at 5 * sin(60°) = 4.33 V.
+        expect(peak(r.input)).toBeGreaterThan(4.3)
+        expect(r.out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5)).toBe(true)
+        expect(peak(r.out), `mode ${mode} freq ${freq}`).toBeGreaterThan(4)
+        // The output clamp turns a NaN into a steady +5 V, which would pass
+        // the two lines above. A filter that still works swings both ways.
+        expect(span(r.out), `mode ${mode} freq ${freq}`).toBeGreaterThan(8)
+      }
+    }
+  })
+
+  // The input DC blocker lets no steady voltage through, so the filter gets
+  // a steady 2 V from a ramp on the jack (see steadySource).
+  it('blocks a steady 2 V input in High-pass and passes it in Low-pass', async () => {
+    const steady = ['steady', 2]
+    const hp = (await filter({ mode: HP, freq: 0.3, source: steady })).run(0.5)
+    const lp = (await filter({ mode: LP, freq: 0.3, source: steady })).run(0.5)
+    expect(mean(hp.dry)).toBeCloseTo(2, 4)
+    expect(Math.abs(mean(hp.out))).toBeLessThan(1e-3)
+    // The soft saturation bends 0.4 to 0.382: 1.91 V.
+    expect(Math.abs(mean(lp.out) - 1.91)).toBeLessThan(0.01)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await filter({ mode: LP, freq: 0.2, mix: 0, source: sine(2000, 5) })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+  })
+
+  it('gives half the input plus half the filtered output at mix 0.5', async () => {
+    const opts = { mode: LP, freq: 0.4, shape: 0.8, source: sine(330, 2) }
+    const half = (await filter({ ...opts, mix: 0.5 })).run(0.5)
+    const full = (await filter({ ...opts, mix: 1 })).run(0.5)
+    expect(span(half.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(full.out, full.input)).toBeGreaterThan(0.5)
+    const blend = clamp5(half.dry.map((x, i) => (x + full.out[i]) / 2))
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and filters it at 1 V', async () => {
+    const { engine, run } = await filter({ mode: LP, freq: 0.2, source: sine(2000, 5) })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    // The input after the input DC blocker. Volts to the core's units and
+    // back rounds by a few float steps.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.2)
+    // A 2 kHz sine through a 76 Hz low-pass: about -57 dB.
+    expect(peak(run(0.2).out)).toBeLessThan(0.05)
+  })
+
+  it('bypasses the filter for half of each beat with the bench clock on IN2 at 120 BPM', async () => {
+    const { engine, run } = await filter({ mode: LP, freq: 0.2, source: sine(2000, 5) })
+    engine.setSource(IN2, 'clock')
+    run(0.5)
+    const r = run(2)
+    let high = 0
+    let low = 0
+    for (let i = 0; i < r.out.length; i++) {
+      if (r.gate[i] > 1) {
+        high++
+        expect(Math.abs(r.out[i] - rackClamp(r.dry[i], -5, 5))).toBeLessThan(1e-6)
+      } else if (i > 0 && r.gate[i - 1] <= 1) {
+        // Skip the first sample after a fall: the filter carries on from
+        // its own state, which the bypass did not touch.
+        low++
+        expect(Math.abs(r.out[i])).toBeLessThan(0.1)
+      }
+    }
+    expect(high / r.out.length).toBeCloseTo(0.5, 2)
+    expect(low / r.out.length).toBeGreaterThan(0.49)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Tilt, LP, HP, BP, Tilt', async () => {
+    const { engine, run } = await filter({ freq: 0.5, shape: 0.5, source: sine(100, 0.1) })
+    run(BLOCK / SR)
+    for (const want of [LP, HP, BP, TILT]) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / SR)
+      engine.setControl(MODE, 0)
+      run(BLOCK / SR)
+      expect(engine.settings()).toEqual([want])
+    }
+  })
+
+  it('sounds the mode that the button picked', async () => {
+    // A 100 Hz sine and a 566 Hz cutoff at Q 3.16: the low-pass passes it,
+    // the high-pass cuts it by 30 dB, the band-pass by 15 dB.
+    const fc = cutoffHz(0.5)
+    const q = resonanceQ(0.5)
+    for (const [presses, mode] of [
+      [1, LP],
+      [2, HP],
+      [3, BP],
+    ]) {
+      const g = await gainAt({ presses, level: 0.1 }, 100)
+      expect(Math.abs(db(g) - db(svfGain(mode, fc, q, 100, SR))), `presses ${presses}`).toBeLessThan(0.1)
+    }
+  })
+
+  it('moves the button on from the mode that the setting picked', async () => {
+    const { engine, run } = await filter({ mode: HP })
+    expect(engine.settings()).toEqual([HP])
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()).toEqual([BP])
+  })
+
+  it('ignores a mode setting outside 0 to 3', async () => {
+    const { engine } = await filter({ mode: BP })
+    for (const v of [-1, 4]) {
+      engine.setSetting(MODE_SETTING, v)
+      expect(engine.settings()).toEqual([BP])
+    }
+  })
+
+  it('goes back to Tilt EQ on reset', async () => {
+    const { engine, run } = await filter({ mode: HP, source: sine(100, 0.25) })
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([TILT])
+    run(0.2)
+    const r = run(1)
+    // Tilt EQ at noon is flat; the high-pass cut 100 Hz by 30 dB. The input
+    // DC blocker takes 0.05 dB at 100 Hz.
+    const g = Math.sqrt(powerAt(r.out, 100, SR) / powerAt(r.input, 100, SR)) / inputDcGain(100, SR)
+    expect(Math.abs(db(g))).toBeLessThan(0.05)
+  })
+
+  it('lights the LED with the output level and puts it out to exactly 0 in silence', async () => {
+    const { engine, run } = await filter({ source: sine(440, 5) })
+    const loud = run(0.5)
+    expect(Math.min(...loud.lights.slice(-20))).toBeGreaterThan(0.5)
+    engine.setSource(CV, 'off')
+    const quiet = run(3)
+    // The release must reach 0, not stop on a subnormal number.
+    expect(quiet.lights.at(-1)).toBe(0)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Low-pass with cutoff 0.9 (8.2 kHz) and resonance 1 (Q 20). The
+    // defaults are 0.5 for both: 566 Hz and Q 3.16, so a 566 Hz sine gains
+    // 3.16. A NaN clamped to 0 would give a 20 Hz cutoff and cut it.
+    const fc = cutoffHz(0.5)
+    const { engine, run } = await filter({ mode: LP, freq: 0.9, shape: 1, source: sine(fc, 0.02) })
+    engine.wm.wm_set_control(FREQ, NaN)
+    engine.wm.wm_set_control(SHAPE, NaN)
+    run(0.6)
+    const r = run(1)
+    const g = Math.sqrt(powerAt(r.out, fc, SR) / powerAt(r.input, fc, SR))
+    expect(Math.abs(g / resonanceQ(0.5) - 1)).toBeLessThan(0.01)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-dynamics'))('mod2-dynamics behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-dynamics')
+  const [AMOUNT, RELEASE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const MODE_SETTING = 0
+  const [COMP, LIMIT, DUCK] = [0, 1, 2]
+  const sine = (pitch, level) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  // A steady input as the core gets it, through the input DC blocker (see
+  // steadySource).
+  const steady = (volts) => ['steady', volts]
+
+  // The curves and mappings, as the core's comments state them.
+  const releaseSec = (knob) => 0.03 * (1000 / 30) ** knob
+  const compCurve = (a) => ({ th: -6 - 26 * a, ratio: 1.5 + 10.5 * a, makeup: 16 * a })
+  const limitCurve = (a) => ({ th: -1 - 17 * a, ratio: 20, makeup: 1 + 17 * a })
+  const duckDepth = (a) => 0.97 * a
+  // The soft-knee gain computer (6 dB knee): the gain change in dB for a
+  // level `over` dB above the threshold.
+  function grDb(over, ratio, knee = 6) {
+    const slope = 1 / ratio - 1
+    if (over <= -knee / 2) return 0
+    if (over >= knee / 2) return slope * over
+    return (slope * (over + knee / 2) ** 2) / (2 * knee)
+  }
+  // The safety stage at the end of the core (sc::softSat), and its inverse,
+  // which reads the gain back from an output sample.
+  const softSat = (x) => (x > 3 ? 1 : x < -3 ? -1 : (x * (27 + x * x)) / (27 + 9 * x * x))
+  function unSat(y) {
+    let lo = 0
+    let hi = 3
+    for (let i = 0; i < 60; i++) {
+      const m = (lo + hi) / 2
+      if (softSat(m) < Math.abs(y)) lo = m
+      else hi = m
+    }
+    return (Math.sign(y) * (lo + hi)) / 2
+  }
+  const db = (g) => 20 * Math.log10(g)
+  // A steady input settles the detector on its own level, so the output is
+  // the static curve: input times the gain computer's gain and the makeup.
+  function staticOut(volts, { th, ratio, makeup }) {
+    const x = volts / 5
+    return 5 * softSat(x * 10 ** ((grDb(db(Math.abs(x)) - th, ratio) + makeup) / 20))
+  }
+
+  // The wasm on the bench. run() returns the span it ran: the three inputs,
+  // the output and the LED after each block.
+  async function dyn({
+    amount = 0.3,
+    release = 0.4,
+    mix = 0,
+    mode = COMP,
+    presses = 0,
+    source = steady(2),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    const dry = dryMirror(sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = {
+        input: new Float32Array(blocks * BLOCK),
+        dry: new Float32Array(blocks * BLOCK),
+        duck: new Float32Array(blocks * BLOCK),
+        gate: new Float32Array(blocks * BLOCK),
+        out: new Float32Array(blocks * BLOCK),
+        lights: [],
+      }
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
+        r.duck.set(engine.inputs[IN1].buf, b * BLOCK)
+        r.gate.set(engine.inputs[IN2].buf, b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(AMOUNT, amount)
+    engine.setControl(RELEASE, release)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    const steadyIn = source[0] === 'steady' ? steadySource(source[1], sampleRate) : null
+    if (steadyIn) engine.sources.set(CV, steadyIn)
+    else engine.setSource(CV, ...source)
+    // The triggers must see the button up and IN1 low for one block before
+    // the first press or edge.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core smooths the knobs at 25 Hz, and the detector settles on a
+    // steady input within its attack: wait for both.
+    run(1)
+    // After a wm_reset(), restart() puts the bench in step with the cleared
+    // input DC blocker.
+    const restart = () => {
+      dry.reset()
+      steadyIn?.restart()
+    }
+    // A new steady level on the CV jack, as the core gets it.
+    const level = (v) => steadyIn.setLevel(v)
+    return { engine, run, restart, level }
+  }
+
+  // The gain of each output sample against its input sample as the core
+  // gets it, after the input DC blocker, read back through the soft-sat.
+  const gains = (r) => r.out.map((y, i) => unSat(y / 5) / (r.dry[i] / 5))
+  const lastOf = (xs) => xs[xs.length - 1]
+
+  it('starts with the audio source on the CV jack, IN1 off, in Compressor mode', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([COMP])
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    for (const [name, mode, curve] of [
+      ['compressor', COMP, compCurve],
+      ['limiter', LIMIT, limitCurve],
+    ]) {
+      it(`gives the ${name}'s static curve for a steady input, at ${sampleRate} Hz`, async () => {
+        for (const amount of [0, 0.5, 1]) {
+          for (const level of [-40, -25, -15, -8, -3, 0]) {
+            const volts = 5 * 10 ** (level / 20)
+            const { run } = await dyn({ mode, amount, source: steady(volts), sampleRate })
+            const r = run(0.1)
+            expect(lastOf(r.dry)).toBeCloseTo(volts, 4)
+            const want = staticOut(volts, curve(amount))
+            expect(Math.abs(db(lastOf(r.out) / want)), `amount ${amount} level ${level}`).toBeLessThan(0.02)
+          }
+        }
+      })
+    }
+  }
+
+  it('compresses a sine at the ratio: 10 dB more in gives 10 / 12 dB more out at full amount', async () => {
+    // At full amount the threshold is -32 dB: both sines are above the knee.
+    const level = async (volts) => {
+      const { run } = await dyn({ amount: 1, source: sine(1000, volts) })
+      const r = run(1)
+      expect(Math.max(...r.input), `${volts} V`).toBeGreaterThan(0.99 * volts)
+      return Math.sqrt(powerAt(r.out, 1000, SR))
+    }
+    const rise = db((await level(5)) / (await level(5 / Math.sqrt(10))))
+    expect(Math.abs(rise - 10 / 12)).toBeLessThan(0.05)
+  })
+
+  it('holds the limiter near its ceiling: 15 dB more in gives under 1.5 dB more out', async () => {
+    for (const amount of [0, 1]) {
+      const outs = []
+      for (const level of [-15, 0]) {
+        const volts = 5 * 10 ** (level / 20)
+        const { run } = await dyn({ mode: LIMIT, amount, source: sine(1000, volts) })
+        const r = run(1)
+        expect(Math.max(...r.input)).toBeGreaterThan(0.99 * volts)
+        outs.push(Math.max(...r.out.map(Math.abs)))
+      }
+      const rise = db(outs[1] / outs[0])
+      // Full amount puts the ceiling at -18 dB, so both sines are above it.
+      // At no amount the -15 dB sine is under the -1 dB ceiling.
+      if (amount === 1) expect(rise, 'amount 1').toBeLessThan(1.5)
+      else expect(rise, 'amount 0').toBeGreaterThan(10)
+    }
+  })
+
+  it('still moves, inside +/-5 V, in Limiter mode on a 5 V step, square or sine', async () => {
+    for (const source of [sine(1000, 5), ['audio', { wave: 1, pitch: 100, level: 5, mode: 0 }]]) {
+      for (const amount of [0, 0.5, 1]) {
+        const { engine, run } = await dyn({ mode: LIMIT, amount, source: steady(0) })
+        engine.setSource(CV, ...source)
+        const r = run(0.5)
+        expect(Math.max(...r.input)).toBeGreaterThan(4.9)
+        expect(r.out.every((v) => Number.isFinite(v) && Math.abs(v) <= 5)).toBe(true)
+        // The output clamp turns a NaN into a steady +5 V, which would pass
+        // the line above. A limiter that still works swings both ways.
+        expect(span(r.out), `amount ${amount}`).toBeGreaterThan(7)
+      }
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`delays the audio by the 1 ms lookahead in Limiter mode only, at ${sampleRate} Hz`, async () => {
+      // The ring holds 48 samples, so the delay is 1 ms but at most 47 samples.
+      const lookahead = Math.min(Math.floor(0.001 * sampleRate), 47)
+      for (const [mode, want] of [
+        [COMP, 0],
+        [LIMIT, lookahead],
+        [DUCK, 0],
+      ]) {
+        const { run, level } = await dyn({ mode, source: steady(0), sampleRate })
+        level(2)
+        const r = run(0.01)
+        expect(r.dry[0]).toBeCloseTo(2, 5)
+        expect(
+          r.out.findIndex((v) => v !== 0),
+          `mode ${mode}`,
+        ).toBe(want)
+      }
+    })
+  }
+
+  // The time a gain trace takes to cover 63% of its change in dB.
+  function t63(g, sampleRate) {
+    const dbs = Array.from(g, db)
+    const start = dbs[0]
+    const end = lastOf(dbs)
+    const i = dbs.findIndex((v) => (v - start) / (end - start) >= 0.632)
+    return i / sampleRate
+  }
+
+  it('scales the compressor attack and release with the release knob, at every sample rate', async () => {
+    // A steady -26 dB input, then -6 dB, then -26 dB again, at full amount.
+    // The attack is 3% of the release time. Each time constant acts twice
+    // (on the detector, then on the gain) and the detector's RMS half
+    // follows over 10 ms, so the gain takes longer than the knob's time.
+    const times = {}
+    for (const sampleRate of [SR, 44100]) {
+      for (const knob of [0, 1]) {
+        const rel = releaseSec(knob)
+        const { run, level } = await dyn({ amount: 1, release: knob, source: steady(0.25), sampleRate })
+        level(2.5)
+        const attack = t63(gains(run(rel * 0.5)), sampleRate)
+        run(rel * 0.5)
+        level(0.25)
+        const release = t63(gains(run(rel * 8)), sampleRate)
+        expect(attack / (0.03 * rel), `attack, knob ${knob} at ${sampleRate} Hz`).toBeGreaterThan(1)
+        expect(attack / (0.03 * rel), `attack, knob ${knob} at ${sampleRate} Hz`).toBeLessThan(3)
+        expect(release / rel, `release, knob ${knob} at ${sampleRate} Hz`).toBeGreaterThan(2)
+        expect(release / rel, `release, knob ${knob} at ${sampleRate} Hz`).toBeLessThan(4)
+        times[`${sampleRate} ${knob}`] = { attack, release }
+      }
+    }
+    for (const knob of [0, 1]) {
+      const a = times[`${SR} ${knob}`]
+      const b = times[`44100 ${knob}`]
+      expect(Math.abs(a.attack / b.attack - 1), `attack, knob ${knob}`).toBeLessThan(0.03)
+      expect(Math.abs(a.release / b.release - 1), `release, knob ${knob}`).toBeLessThan(0.03)
+    }
+    // The knob spans 30 ms to 1 s, 33 times. The fixed 10 ms RMS shortens
+    // the span a little.
+    for (const key of ['attack', 'release']) {
+      const ratio = times[`${SR} 1`][key] / times[`${SR} 0`][key]
+      expect(ratio, key).toBeGreaterThan(25)
+      expect(ratio, key).toBeLessThan(34)
+    }
+  })
+
+  // A ducker with 0.5 V on the CV jack and a manual trigger on IN1. It
+  // returns the run, the gain trace and the first sample of the pulse.
+  async function duckOnce({ amount = 1, release = 0.4, sampleRate = SR, seconds = 0.5 } = {}) {
+    const { engine, run } = await dyn({ mode: DUCK, amount, release, source: steady(0.5), sampleRate })
+    engine.setSource(IN1, 'trigger')
+    // The gain on the last sample before the pulse.
+    const before = lastOf(gains(run(BLOCK / sampleRate)))
+    engine.fire(IN1)
+    const r = run(seconds)
+    // The pulse starts on the first sample of the run.
+    expect(r.duck[0]).toBeGreaterThanOrEqual(1)
+    return { engine, run, r, g: gains(r), before }
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`ducks by 97% of the amount, rises over 3 ms and recovers over the release time, at ${sampleRate} Hz`, async () => {
+      for (const amount of [0.5, 1]) {
+        for (const knob of [0, 0.5, 1]) {
+          const rel = releaseSec(knob)
+          const { r, g, before } = await duckOnce({ amount, release: knob, sampleRate, seconds: rel * 3 + 0.05 })
+          expect(r.dry[0]).toBeCloseTo(0.5, 5)
+          expect(Math.abs(before - 1)).toBeLessThan(1e-4)
+          let low = 0
+          for (let i = 0; i < g.length; i++) if (g[i] < g[low]) low = i
+          const tag = `amount ${amount} knob ${knob}`
+          expect(Math.abs(g[low] - (1 - duckDepth(amount))), tag).toBeLessThan(1e-3)
+          expect(Math.abs(low / sampleRate - 0.003), tag).toBeLessThan(2 / sampleRate)
+          // A one-pole recovery: after one release time, 37% of the depth is
+          // left.
+          const after = g[low + Math.round(rel * sampleRate)]
+          expect(Math.abs((1 - after) / duckDepth(amount) - Math.exp(-1)), tag).toBeLessThan(0.01)
+        }
+      }
+    })
+  }
+
+  it('ramps the duck: no step of more than 1% gain from one sample to the next', async () => {
+    // A jump to -30 dB in one sample clicks.
+    const { g, before } = await duckOnce({ release: 0 })
+    let worst = Math.abs(g[0] - before)
+    for (let i = 1; i < g.length; i++) worst = Math.max(worst, Math.abs(g[i] - g[i - 1]))
+    expect(Math.min(...g)).toBeLessThan(0.031)
+    expect(worst).toBeLessThan(0.01)
+  })
+
+  it('ducks once on a trigger held high, and recovers while it stays high', async () => {
+    const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: 0, source: steady(0.5) })
+    engine.setSource(IN1, 'voltage', { volts: 5 })
+    const r = run(0.3)
+    const g = gains(r)
+    expect(r.duck.every((v) => v === 5)).toBe(true)
+    expect(Math.min(...g)).toBeLessThan(0.031)
+    expect(lastOf(g)).toBeGreaterThan(0.99)
+  })
+
+  it('stays ducked under fast triggers, with no click at each retrigger', async () => {
+    // A 20 Hz square on IN1 retriggers the duck every 50 ms; with a 1 s
+    // release the gain never climbs far.
+    const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: 1, source: steady(0.5) })
+    engine.setSource(IN1, 'lfo', { rate: 20, shape: 3, level: 5 })
+    run(0.2)
+    const r = run(1)
+    const g = gains(r)
+    expect(risingEdges(r.duck).length).toBeGreaterThanOrEqual(19)
+    expect(Math.max(...g)).toBeLessThan(0.1)
+    let worst = 0
+    for (let i = 1; i < g.length; i++) worst = Math.max(worst, Math.abs(g[i] - g[i - 1]))
+    expect(worst).toBeLessThan(0.01)
+  })
+
+  it('pumps once a beat with the bench clock on IN1 at 120 BPM', async () => {
+    for (const knob of [0, 1]) {
+      const rel = releaseSec(knob)
+      const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: knob, source: steady(0.5) })
+      engine.setSource(IN1, 'clock')
+      run(1)
+      const r = run(2.5)
+      const g = gains(r)
+      const beat = Math.round(0.5 * SR)
+      const edges = risingEdges(r.duck).filter((e) => e + beat <= g.length)
+      expect(edges.length, `knob ${knob}`).toBe(4)
+      // Just before the next beat (0.5 s on), the gain has recovered by
+      // 1 - exp(-0.497 s / release) of the depth.
+      const top = 1 - duckDepth(1) * Math.exp(-0.497 / rel)
+      for (const e of edges) {
+        // Deepest 3 ms after each beat.
+        expect(Math.min(...g.slice(e, e + beat)), `knob ${knob}`).toBeLessThan(0.031)
+        expect(Math.abs(g[e + beat - 1] - top), `knob ${knob}`).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  it('does not duck at a change to Ducker mode after triggers in another mode', async () => {
+    // A trigger in Compressor mode used to stay pending and duck the audio
+    // by up to 30 dB at the change to Ducker mode.
+    for (const mode of [COMP, LIMIT]) {
+      const { engine, run } = await dyn({ mode, amount: 1 })
+      engine.setSource(IN1, 'clock')
+      expect(risingEdges(run(0.6).duck).length).toBe(1)
+      engine.setSource(IN1, 'off')
+      engine.setSetting(MODE_SETTING, DUCK)
+      const r = run(0.3)
+      expect(span(r.input) + Math.abs(mean(r.input))).toBeGreaterThan(1)
+      expect(Math.max(...r.lights), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('does not go on with a duck that a mode change cut short', async () => {
+    const { engine, run } = await dyn({ mode: DUCK, amount: 1, release: 1 })
+    engine.setSource(IN1, 'trigger')
+    run(0.05)
+    engine.fire(IN1)
+    expect(Math.max(...run(0.05).lights)).toBeGreaterThan(0.5)
+    engine.setSetting(MODE_SETTING, COMP)
+    run(0.05)
+    engine.setSetting(MODE_SETTING, DUCK)
+    expect(Math.max(...run(0.2).lights)).toBe(0)
+  })
+
+  it('ignores IN1 in Compressor and Limiter modes', async () => {
+    for (const mode of [COMP, LIMIT]) {
+      const plain = (await dyn({ mode, amount: 0.7, source: sine(220, 3) })).run(1)
+      const clocked = await dyn({ mode, amount: 0.7, source: sine(220, 3) })
+      clocked.engine.setSource(IN1, 'clock')
+      const r = clocked.run(1)
+      expect(risingEdges(r.duck).length).toBe(2)
+      expect(span(r.out)).toBeGreaterThan(1)
+      expect(worstDiff(r.out, plain.out), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('passes the input through only the soft-sat at full dry blend, and blends half and half at 0.5', async () => {
+    const opts = { amount: 1, source: sine(330, 2) }
+    const dry = (await dyn({ ...opts, mix: 1 })).run(0.5)
+    const wet = (await dyn({ ...opts, mix: 0 })).run(0.5)
+    const half = (await dyn({ ...opts, mix: 0.5 })).run(0.5)
+    expect(span(dry.input)).toBeGreaterThan(3.9)
+    // The dry signal is the input after the input DC blocker.
+    expect(
+      worstDiff(
+        dry.out,
+        dry.dry.map((x) => 5 * softSat(x / 5)),
+      ),
+    ).toBeLessThan(1e-5)
+    // Full amount gains a -8 dB sine by about +4 dB: wet and dry differ.
+    expect(worstDiff(wet.out, dry.out)).toBeGreaterThan(0.5)
+    const blend = half.dry.map((x, i) => 5 * softSat((x / 5 + unSat(wet.out[i] / 5)) / 2))
+    expect(worstDiff(half.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and processes it at 1 V', async () => {
+    const { engine, run } = await dyn({ amount: 1, source: sine(440, 2) })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(0.2)
+    expect(span(dry.input)).toBeGreaterThan(3.9)
+    // The input after the input DC blocker. Volts to the core's units and
+    // back rounds by a few float steps.
+    expect(worstDiff(dry.out, dry.dry)).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(0.5)
+  })
+
+  it('bypasses the module for half of each beat with the bench clock on IN2 at 120 BPM', async () => {
+    const { engine, run } = await dyn({ amount: 1, source: sine(440, 2) })
+    engine.setSource(IN2, 'clock')
+    run(0.5)
+    const r = run(2)
+    let high = 0
+    let wet = 0
+    for (let i = 0; i < r.out.length; i++) {
+      if (r.gate[i] > 1) {
+        high++
+        expect(Math.abs(r.out[i] - r.dry[i])).toBeLessThan(1e-6)
+      } else if (Math.abs(r.out[i] - r.dry[i]) > 0.1) wet++
+    }
+    expect(high / r.out.length).toBeCloseTo(0.5, 2)
+    expect(wet / r.out.length).toBeGreaterThan(0.25)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Compressor, Limiter, Ducker, Compressor', async () => {
+    const { engine, run } = await dyn()
+    for (const want of [LIMIT, DUCK, COMP]) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / SR)
+      engine.setControl(MODE, 0)
+      run(BLOCK / SR)
+      expect(engine.settings()).toEqual([want])
+    }
+  })
+
+  it('sounds the mode that the button picked', async () => {
+    // One press: the limiter's lookahead delays a step by 47 samples. Two
+    // presses: a trigger on IN1 ducks the audio.
+    const lim = await dyn({ presses: 1, source: steady(0) })
+    lim.level(2)
+    expect(lim.run(0.01).out.findIndex((v) => v !== 0)).toBe(47)
+    const duck = await dyn({ presses: 2, amount: 1, source: steady(0.5) })
+    expect(duck.engine.settings()).toEqual([DUCK])
+    duck.engine.setSource(IN1, 'trigger')
+    duck.run(BLOCK / SR)
+    duck.engine.fire(IN1)
+    expect(Math.min(...gains(duck.run(0.05)))).toBeLessThan(0.031)
+  })
+
+  it('moves the button on from the mode that the setting picked', async () => {
+    const { engine, run } = await dyn({ mode: LIMIT })
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()).toEqual([DUCK])
+  })
+
+  it('ignores a mode setting outside 0 to 2', async () => {
+    const { engine } = await dyn({ mode: DUCK })
+    for (const v of [-1, 3]) {
+      engine.setSetting(MODE_SETTING, v)
+      expect(engine.settings()).toEqual([DUCK])
+    }
+  })
+
+  it('goes back to Compressor mode on reset', async () => {
+    const { engine, run, restart } = await dyn({ mode: LIMIT, amount: 1, source: steady(1) })
+    engine.wm.wm_reset()
+    restart()
+    expect(engine.settings()).toEqual([COMP])
+    run(0.5)
+    const r = run(0.1)
+    // The limiter at full amount would give a very different level.
+    expect(Math.abs(db(lastOf(r.out) / staticOut(1, compCurve(1))))).toBeLessThan(0.02)
+  })
+
+  it('lights the LED with the gain reduction in dB / 24, and puts it out in silence', async () => {
+    for (const [mode, curve] of [
+      [COMP, compCurve],
+      [LIMIT, limitCurve],
+    ]) {
+      const volts = 5 * 10 ** (-3 / 20)
+      const { run, level } = await dyn({ mode, amount: 1, source: steady(volts) })
+      const loud = run(0.2)
+      const { th, ratio } = curve(1)
+      const want = Math.min(-grDb(-3 - th, ratio) / 24, 1)
+      expect(want).toBeGreaterThan(0.3)
+      expect(Math.abs(lastOf(loud.lights) - want), `mode ${mode}`).toBeLessThan(0.005)
+      level(0)
+      const quiet = run(3)
+      expect(Math.abs(lastOf(quiet.lights)), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('lights the LED with the duck depth in Ducker mode, and puts it out to exactly 0', async () => {
+    // The LED is read once a block (2.7 ms), so it misses the 0.97 peak at
+    // 3 ms by a little decay.
+    const { run, r } = await duckOnce({ amount: 1, release: 0, seconds: 0.01 })
+    expect(Math.max(...r.lights)).toBeGreaterThan(0.85)
+    const later = run(0.5)
+    expect(lastOf(later.lights)).toBe(0)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Amount 1 and release 1 go back to the defaults, 0.3 and 0.4. A NaN
+    // clamped to 0 would give amount 0 and a 30 ms release instead.
+    const volts = 5 * 10 ** (-10 / 20)
+    const { engine, run, level } = await dyn({ amount: 1, release: 1, source: steady(volts) })
+    engine.wm.wm_set_control(AMOUNT, NaN)
+    engine.wm.wm_set_control(RELEASE, NaN)
+    run(1)
+    const r = run(0.1)
+    expect(Math.abs(db(lastOf(r.out) / staticOut(volts, compCurve(0.3))))).toBeLessThan(0.02)
+    // The release, through the ducker's one-pole recovery.
+    engine.setSetting(MODE_SETTING, DUCK)
+    level(0.5)
+    engine.setSource(IN1, 'trigger')
+    run(0.2)
+    engine.fire(IN1)
+    const d = run(0.6)
+    const g = gains(d)
+    let low = 0
+    for (let i = 0; i < g.length; i++) if (g[i] < g[low]) low = i
+    const depth = 1 - g[low]
+    expect(Math.abs(depth - duckDepth(0.3))).toBeLessThan(1e-3)
+    const after = g[low + Math.round(releaseSec(0.4) * SR)]
+    expect(Math.abs((1 - after) / depth - Math.exp(-1))).toBeLessThan(0.01)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-chorus'))('mod2-chorus behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-chorus')
+  const [RATE, DEPTH, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const MODE_SETTING = 0
+  const [CHORUS_I, CHORUS_II, ENSEMBLE] = [0, 1, 2]
+  const sine = (pitch, level = 5) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+
+  // The mappings and tap times, as the core's comments state them.
+  const rateHz = (knob, mode) => 0.1 * 80 ** knob * (mode === CHORUS_II ? 1.6 : 1)
+  const BASE_MS = { [CHORUS_I]: 4, [CHORUS_II]: 3, [ENSEMBLE]: 5 }
+  const SWING_MS = { [CHORUS_I]: 1.6, [CHORUS_II]: 2.5, [ENSEMBLE]: 3.5 }
+
+  async function chorus({ rate = 0.35, depth = 0.5, mix = 0.5, mode = CHORUS_I, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    engine.dry = dryMirror(sampleRate)
+    engine.setControl(RATE, rate)
+    engine.setControl(DEPTH, depth)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    return engine
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(engine.dry.block(engine.inputs[CV].buf), b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // Play a signal of our own (volts) into the CV jack, with IN2 low, past the
+  // bench sources. Returns the output.
+  function play(engine, xs) {
+    const out = new Float32Array(xs.length)
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      engine.dry.block(engine.inputs[CV].buf.subarray(0, n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+
+  // A 5 V click every `period` samples, from sample 0.
+  function clicks(sampleRate, seconds, periodMs) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    const period = Math.round((periodMs * sampleRate) / 1000)
+    for (let i = 0; i < xs.length; i += period) xs[i] = 5
+    return { xs, period }
+  }
+
+  // The taps that one click made: the centroid of each run of samples above
+  // `level` volts after the click, in ms after it. A tap that reads between
+  // two samples splits the click over both, so the centroid is the
+  // fractional delay.
+  function tapsAfter(out, start, length, sampleRate, level = 0.1) {
+    const taps = []
+    let i = start
+    while (i < start + length) {
+      if (out[i] > level) {
+        let s = 0
+        let w = 0
+        while (out[i] > level) {
+          s += (i - start) * out[i]
+          w += out[i]
+          i++
+        }
+        taps.push(((s / w) * 1000) / sampleRate)
+      } else i++
+    }
+    return taps
+  }
+
+  it('starts with the audio source on the CV jack, in Chorus I', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([CHORUS_I])
+  })
+
+  // At depth 0 every tap sits on the mode's base delay, so a click comes
+  // out once. The core's read(1) is the sample just written, so each tap
+  // is one sample shorter than its time in ms (0.02 ms at 48 kHz).
+  for (const sampleRate of [SR, 44100]) {
+    it(`puts a click out 4, 3 and 5 ms later (less one sample) in the three modes at depth 0, at ${sampleRate} Hz`, async () => {
+      for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+        const engine = await chorus({ depth: 0, mix: 1, mode, sampleRate })
+        const { xs } = clicks(sampleRate, 0.02, 1000)
+        const out = play(engine, xs)
+        const taps = tapsAfter(out, 0, xs.length, sampleRate)
+        expect(taps.length, `mode ${mode}`).toBe(1)
+        const want = BASE_MS[mode] - 1000 / sampleRate
+        expect(Math.abs(taps[0] - want), `mode ${mode}`).toBeLessThan(0.002)
+      }
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    for (const mode of [CHORUS_I, CHORUS_II]) {
+      it(`swings two taps in anti-phase by +/- ${SWING_MS[mode]} ms at full depth in mode ${mode}, at ${sampleRate} Hz`, async () => {
+        // A click every 10 ms for one LFO cycle at rate 0.5. Each click
+        // comes out twice, once from each tap; their mean stays on the
+        // base delay. The taps move a little while the clicks pass, which
+        // limits the mean to about 0.03 ms.
+        const engine = await chorus({ rate: 0.5, depth: 1, mix: 1, mode, sampleRate })
+        const { xs, period } = clicks(sampleRate, 1.2 / rateHz(0.5, mode), 10)
+        const out = play(engine, xs)
+        let lo = Infinity
+        let hi = -Infinity
+        let pairs = 0
+        const oneSample = 1000 / sampleRate
+        for (let m = 0; m + period < xs.length; m += period) {
+          const taps = tapsAfter(out, m, period, sampleRate)
+          if (taps.length !== 2) continue
+          pairs++
+          expect(Math.abs((taps[0] + taps[1]) / 2 - (BASE_MS[mode] - oneSample))).toBeLessThan(0.06)
+          lo = Math.min(lo, taps[0])
+          hi = Math.max(hi, taps[1])
+        }
+        // The taps meet twice per cycle, where the click comes out once.
+        expect(pairs).toBeGreaterThan(80)
+        expect(Math.abs(lo - (BASE_MS[mode] - SWING_MS[mode] - oneSample))).toBeLessThan(0.01)
+        expect(Math.abs(hi - (BASE_MS[mode] + SWING_MS[mode] - oneSample))).toBeLessThan(0.01)
+      })
+    }
+  }
+
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`spreads three Ensemble taps from 1.63 to 8.5 ms at full depth, at ${sampleRate} Hz`, async () => {
+      // The slow and the fast LFO of tap 0 both start on their peak, so tap
+      // 0 reaches 5 + 3.5 = 8.5 ms at once. The fast LFO runs exactly 10
+      // times faster from the same phase, so it is never on its trough
+      // while the slow one is: the shortest tap is 1.63 ms, not 1.5 ms.
+      const engine = await chorus({ rate: 0.3, depth: 1, mix: 1, mode: ENSEMBLE, sampleRate })
+      const { xs, period } = clicks(sampleRate, 3, 11)
+      const out = play(engine, xs)
+      let lo = Infinity
+      let hi = -Infinity
+      let triples = 0
+      for (let m = 0; m + period < xs.length; m += period) {
+        const taps = tapsAfter(out, m, period, sampleRate, 0.05)
+        expect(taps.length).toBeLessThanOrEqual(3)
+        if (taps.length !== 3) continue
+        triples++
+        lo = Math.min(lo, taps[0])
+        hi = Math.max(hi, taps[2])
+      }
+      expect(triples).toBeGreaterThan(200)
+      const oneSample = 1000 / sampleRate
+      expect(lo).toBeGreaterThan(1.5)
+      expect(lo).toBeLessThan(1.7)
+      expect(Math.abs(hi - (8.5 - oneSample))).toBeLessThan(0.05)
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`breathes the LED at 0.1 * 80 ** knob Hz, 1.6 times faster in Chorus II, at ${sampleRate} Hz`, async () => {
+      for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+        for (const rate of [0.3, 0.7, 1]) {
+          const engine = await chorus({ rate, mode, sampleRate })
+          const want = rateHz(rate, mode)
+          const r = run(engine, 20 / want)
+          const rises = risingEdges(r.lights, 0.5)
+          const hz = (rises.length - 1) / (((rises.at(-1) - rises[0]) * BLOCK) / sampleRate)
+          expect(Math.abs(hz / want - 1), `mode ${mode} rate ${rate}`).toBeLessThan(0.01)
+          expect(Math.min(...r.lights)).toBeLessThan(0.02)
+          expect(Math.max(...r.lights)).toBeGreaterThan(0.98)
+        }
+      }
+    })
+  }
+
+  it('cancels a steady sine twice per LFO cycle at mix 1 in Chorus I and II', async () => {
+    // The two taps are 2 * swing * lfo ms apart. For a sine whose half
+    // period is the widest gap (2 * swing ms), they cancel only at the two
+    // ends of each LFO cycle and add where they meet, so the envelope of the
+    // wet output moves at twice the LFO rate.
+    for (const mode of [CHORUS_I, CHORUS_II]) {
+      for (const rate of [0.5, 0.8]) {
+        const f = 1000 / (4 * SWING_MS[mode])
+        const engine = await chorus({ rate, depth: 1, mix: 1, mode })
+        engine.setSource(CV, ...sine(f))
+        const r = run(engine, 8 / rateHz(rate, mode))
+        expect(span(r.input)).toBeGreaterThan(9.9)
+        // The level over each period of the sine.
+        const w = Math.round(SR / f)
+        const env = []
+        for (let i = 0; i + w <= r.out.length; i += w) {
+          let s = 0
+          for (let j = i; j < i + w; j++) s += r.out[j] * r.out[j]
+          env.push(Math.sqrt(s / w))
+        }
+        const m = mean(env)
+        const ac = env.map((v) => v - m)
+        const want = 2 * rateHz(rate, mode)
+        let best = 0
+        let bestHz = 0
+        for (let g = want / 3; g < want * 3; g += want / 200) {
+          const p = powerAt(ac, g, SR / w)
+          if (p > best) [best, bestHz] = [p, g]
+        }
+        expect(Math.abs(bestHz / want - 1), `mode ${mode} rate ${rate}`).toBeLessThan(0.03)
+        // The dips are deep: below a tenth of the peak level.
+        expect(Math.min(...env) / Math.max(...env)).toBeLessThan(0.1)
+      }
+    }
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+      const engine = await chorus({ depth: 1, mix: 0, mode })
+      engine.setSource(CV, ...sine(440))
+      const r = run(engine, 0.3)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      // The dry signal is the input after the input DC blocker.
+      expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+    }
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const opts = { rate: 0.6, depth: 0.8, mode: ENSEMBLE }
+    const half = await chorus({ ...opts, mix: 0.5 })
+    const full = await chorus({ ...opts, mix: 1 })
+    half.setSource(CV, ...sine(330, 2))
+    full.setSource(CV, ...sine(330, 2))
+    const h = run(half, 0.5)
+    const f = run(full, 0.5)
+    expect(span(h.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
+    const blend = clamp5(h.dry.map((x, i) => (x + f.out[i]) / 2))
+    expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('cuts the bass in the wet path with a one-pole high-pass at 150 Hz', async () => {
+    // At depth 0 the wet output is the input, delayed and high-passed. A
+    // one-pole high-pass at 150 Hz gives -10 dB at 50 Hz and -0.05 dB at
+    // 1 kHz.
+    const hpDb = (f) => 20 * Math.log10(f / 150 / Math.hypot(1, f / 150))
+    for (const f of [50, 1000]) {
+      const engine = await chorus({ depth: 0, mix: 1 })
+      engine.setSource(CV, ...sine(f, 2))
+      run(engine, 0.2)
+      const r = run(engine, 1)
+      expect(span(r.input)).toBeGreaterThan(3.9)
+      // Against the input as the core gets it, after the input DC blocker.
+      const g = 10 * Math.log10(powerAt(r.out, f, SR) / powerAt(r.input, f, SR)) - 20 * Math.log10(inputDcGain(f, SR))
+      expect(Math.abs(g - hpDb(f)), `${f} Hz`).toBeLessThan(0.3)
+    }
+  })
+
+  it('keeps a steady full-scale sine inside +/-5 V in every mode, with no clamp needed', async () => {
+    // The output is a crossfade of the input and an average of taps, and
+    // the high-pass gain is below 1, so a steady sine cannot pass its own
+    // peak. The high-pass overshoots on a step, so the first 0.2 s is left
+    // out.
+    for (const mode of [CHORUS_I, CHORUS_II, ENSEMBLE]) {
+      for (const f of [50, 440, 3000]) {
+        for (const [depth, mix] of [
+          [0, 1],
+          [1, 0.5],
+          [1, 1],
+        ]) {
+          const engine = await chorus({ rate: 1, depth, mix, mode })
+          engine.setSource(CV, ...sine(f))
+          run(engine, 0.2)
+          const r = run(engine, 0.5)
+          expect(Math.max(...r.input)).toBeGreaterThan(4.99)
+          const peak = Math.max(...r.out.map(Math.abs))
+          expect(peak, `mode ${mode} ${f} Hz depth ${depth} mix ${mix}`).toBeLessThan(4.999)
+          // A NaN clamps to a steady +5 V. A chorus that works swings.
+          expect(span(r.out)).toBeGreaterThan(2)
+        }
+      }
+    }
+  })
+
+  it('passes the dry input while IN2 is above 1 V', async () => {
+    const engine = await chorus({ depth: 1, mix: 1 })
+    engine.setSource(CV, ...sine(2000))
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(engine, 0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(engine, 0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: I, II, Ensemble, I', async () => {
+    const engine = await chorus()
+    run(engine, BLOCK / SR)
+    for (const want of [CHORUS_II, ENSEMBLE, CHORUS_I]) {
+      engine.setControl(MODE, 1)
+      run(engine, BLOCK / SR)
+      engine.setControl(MODE, 0)
+      run(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want])
+    }
+  })
+
+  it('sounds the mode that the button picked, and steps on from the mode that the setting picked', async () => {
+    const engine = await chorus({ depth: 0, mix: 1, mode: CHORUS_II })
+    run(engine, BLOCK / SR)
+    engine.setControl(MODE, 1)
+    run(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(engine, BLOCK / SR)
+    expect(engine.settings()).toEqual([ENSEMBLE])
+    engine.setSource(CV, 'off')
+    play(engine, new Float32Array(1024))
+    const { xs } = clicks(SR, 0.02, 1000)
+    const taps = tapsAfter(play(engine, xs), 0, xs.length, SR)
+    expect(taps.length).toBe(1)
+    expect(Math.abs(taps[0] - (BASE_MS[ENSEMBLE] - 1000 / SR))).toBeLessThan(0.002)
+  })
+
+  it('ignores a mode setting outside 0 to 2', async () => {
+    const engine = await chorus({ mode: ENSEMBLE })
+    for (const v of [-1, 3]) {
+      engine.setSetting(MODE_SETTING, v)
+      expect(engine.settings()).toEqual([ENSEMBLE])
+    }
+  })
+
+  it('clears the delay line and goes back to Chorus I on reset', async () => {
+    const engine = await chorus({ depth: 1, mix: 1, mode: ENSEMBLE })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.2)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([CHORUS_I])
+    // A line that kept its audio would play its last 8.5 ms again.
+    const out = play(engine, new Float32Array(2048))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('goes to exactly 0 V in silence after audio', async () => {
+    // The wet high-pass state must reach 0, not stop on a subnormal number.
+    const engine = await chorus({ depth: 1, mix: 1 })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.5)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    const quiet = play(engine, new Float32Array(SR))
+    expect(quiet.slice(-BLOCK).every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Every default is above 0 (rate 0.35, depth 0.5, mix 0.5), and a NaN
+    // clamped to 0 would give a dry output. The NaNs come before any audio,
+    // so both engines start from the same LFO phase.
+    const nan = await chorus({ rate: 1, depth: 1, mix: 1, mode: ENSEMBLE })
+    for (const c of [RATE, DEPTH, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await chorus({ mode: ENSEMBLE })
+    nan.setSource(CV, ...sine(440))
+    ref.setSource(CV, ...sine(440))
+    const a = run(nan, 0.5)
+    const b = run(ref, 0.5)
+    expect(worstDiff(a.out, a.input)).toBeGreaterThan(0.5)
+    expect(worstDiff(a.out, b.out)).toBe(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-flanger'))('mod2-flanger behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-flanger')
+  const [RATE, FEEDBACK, MIX, SHAPE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [SHAPE_SETTING, DEPTH_SETTING] = [0, 1]
+  const [TRI, SINE, ENV] = [0, 1, 2]
+  const sine = (pitch, level = 5) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const noise = (level = 5) => ['audio', { wave: 3, pitch: 110, level, mode: 0 }]
+
+  // The mappings, as the core's comments state them. The tap sweeps from
+  // 12 ms at position 0 to 0.2 ms at position 1, on an exponential curve.
+  const delayMs = (pos) => 12 * (0.2 / 12) ** pos
+  const rateHz = (knob) => 0.02 * 250 ** knob
+  function feedbackOf(pot) {
+    const t = pot * 2 - 1
+    const mag = Math.abs(t)
+    if (mag < 0.08) return 0
+    const m = (mag - 0.08) / 0.92
+    const fb = 0.9 * m + (m > 0.95 ? (m - 0.95) * 3 : 0)
+    return t < 0 ? -fb : fb
+  }
+
+  // depth is the Depth setting's step: 0 to 10, each 10 %.
+  async function flanger({ rate = 0.4, feedback = 0.5, mix = 1, shape = TRI, depth = 10, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    engine.dry = dryMirror(sampleRate)
+    engine.setControl(RATE, rate)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(SHAPE_SETTING, shape)
+    engine.setSetting(DEPTH_SETTING, depth)
+    return engine
+  }
+
+  // Manual mode with feedback: the Feedback knob sets the feedback while
+  // the LFO runs, and keeps it when Rate goes fully left and the knob then
+  // sweeps the tap.
+  function goManual(engine, fbPot, pos) {
+    engine.setControl(RATE, 0.5)
+    engine.setControl(FEEDBACK, fbPot)
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(RATE, 0)
+    engine.setControl(FEEDBACK, pos)
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(engine.dry.block(engine.inputs[CV].buf), b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN1 and IN2 low unless `in1` gives IN1. Returns the output
+  // and the LED after each block.
+  function play(engine, xs, in1 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN1].buf.fill(0)
+      if (in1) engine.inputs[IN1].buf.set(in1.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      engine.dry.block(engine.inputs[CV].buf.subarray(0, n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // A click of `volts` every `period` samples, from sample 0.
+  // The core gets the clicks themselves: the input DC blocker would add a
+  // small negative tail to each, which the feedback loop sums.
+  function clicks(sampleRate, seconds, periodMs, volts = 2) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    const period = Math.round((periodMs * sampleRate) / 1000)
+    for (let i = 0; i < xs.length; i += period) xs[i] = volts
+    return { xs: inputDcUnblock(xs, sampleRate), period }
+  }
+
+  // The taps that one click made: the centroid of each run of samples above
+  // `level` volts after the click, in ms after it. A tap that reads between
+  // two samples splits the click over both, so the centroid is the
+  // fractional delay.
+  function tapsAfter(out, start, length, sampleRate, level = 0.05) {
+    const taps = []
+    let i = start
+    while (i < start + length) {
+      if (out[i] > level) {
+        let s = 0
+        let w = 0
+        while (out[i] > level) {
+          s += (i - start) * out[i]
+          w += out[i]
+          i++
+        }
+        taps.push(((s / w) * 1000) / sampleRate)
+      } else i++
+    }
+    return taps
+  }
+
+  // The sum of the samples within 3 of `center`: the size of one tap, with
+  // its sign.
+  function tapSize(out, center) {
+    let s = 0
+    for (let i = Math.round(center) - 3; i <= Math.round(center) + 3; i++) s += out[i]
+    return s
+  }
+
+  // Output power over input power at `freq`, in dB.
+  const gainDb = (r, freq, sampleRate = SR) =>
+    10 * Math.log10(powerAt(r.out, freq, sampleRate) / powerAt(r.input, freq, sampleRate))
+
+  it('starts with the audio source on the CV jack, at Triangle and 70 % depth', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([TRI, 7])
+  })
+
+  // In manual mode the tap sits where the Feedback knob puts it. The core's
+  // read(1) is the sample just written, so the tap is one sample shorter
+  // than its time in ms (0.02 ms at 48 kHz).
+  for (const sampleRate of [SR, 44100]) {
+    it(`puts a click out at 12 * (0.2 / 12) ** pos ms (less one sample) in manual mode, at ${sampleRate} Hz`, async () => {
+      for (const pos of [0, 0.1, 0.25, 0.5, 0.75, 0.9, 1]) {
+        const engine = await flanger({ rate: 0, feedback: pos, sampleRate })
+        const { xs } = clicks(sampleRate, 0.02, 1000)
+        const out = play(engine, xs)
+        const taps = tapsAfter(out, 0, xs.length, sampleRate)
+        expect(taps.length, `pos ${pos}`).toBe(1)
+        expect(Math.abs(taps[0] - (delayMs(pos) - 1000 / sampleRate)), `pos ${pos}`).toBeLessThan(0.002)
+      }
+    })
+  }
+
+  it('scales the sweep position by the Depth setting', async () => {
+    // Position 1 at 50 % depth is position 0.5: 1.55 ms. At 0 % depth the
+    // tap stays on 12 ms.
+    for (const [depth, pos] of [
+      [5, 0.5],
+      [0, 0],
+      [3, 0.3],
+    ]) {
+      const engine = await flanger({ rate: 0, feedback: 1, depth })
+      const { xs } = clicks(SR, 0.02, 1000)
+      const taps = tapsAfter(play(engine, xs), 0, xs.length, SR)
+      expect(taps.length, `depth ${depth}`).toBe(1)
+      expect(Math.abs(taps[0] - (delayMs(pos) - 1000 / SR)), `depth ${depth}`).toBeLessThan(0.002)
+    }
+  })
+
+  it('holds the tap still in manual mode, and the LED shows the position', async () => {
+    const engine = await flanger({ rate: 0, feedback: 0.6, depth: 10 })
+    const { xs, period } = clicks(SR, 1, 20)
+    const out = play(engine, xs)
+    const taps = []
+    for (let m = 0; m + period < xs.length; m += period) taps.push(...tapsAfter(out, m, period, SR))
+    expect(taps.length).toBeGreaterThan(45)
+    expect(span(taps)).toBeLessThan(1e-4)
+    expect(Math.abs(taps[0] - (delayMs(0.6) - 1000 / SR))).toBeLessThan(0.002)
+    expect(out.lights.every((l) => Math.abs(l - 0.6) < 1e-6)).toBe(true)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats a click every 12 ms at 0 % depth, each repeat the feedback times the last, at ${sampleRate} Hz`, async () => {
+      // The first tap is one sample short (see above), but the loop is the
+      // full 12 ms: the tap goes back into the line on the next sample.
+      const d = (12 * sampleRate) / 1000
+      for (const pot of [0.1, 0.25, 0.4, 0.6, 0.75, 0.9]) {
+        const fb = feedbackOf(pot)
+        const engine = await flanger({ feedback: pot, depth: 0, sampleRate })
+        const { xs } = clicks(sampleRate, 0.1, 1000, 1)
+        const out = play(engine, xs)
+        const first = tapSize(out, d - 1)
+        const second = tapSize(out, 2 * d - 1)
+        const third = tapSize(out, 3 * d - 1)
+        expect(first, `pot ${pot}`).toBeGreaterThan(0.9)
+        expect(Math.abs(second / first - fb), `pot ${pot}`).toBeLessThan(0.02 * Math.abs(fb))
+        // The int16 line truncates each sample, which matters for a small
+        // third tap: up to 0.005 off.
+        expect(Math.abs(third / second - fb), `pot ${pot}`).toBeLessThan(0.02 * Math.abs(fb) + 0.005)
+      }
+    })
+  }
+
+  it('gives no repeat with the Feedback knob near its center', async () => {
+    for (const pot of [0.5, 0.47, 0.53]) {
+      const engine = await flanger({ feedback: pot, depth: 0 })
+      const { xs } = clicks(SR, 0.1, 1000, 1)
+      const out = play(engine, xs)
+      expect(tapSize(out, 575)).toBeGreaterThan(0.9)
+      expect(Math.abs(tapSize(out, 2 * 576 - 1))).toBeLessThan(1e-3)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`cuts notches at odd multiples of 1 / (2 * delay) at mix 0.5, at ${sampleRate} Hz`, async () => {
+      // With no feedback, half the input plus half the tap cancels where the
+      // tap is half a period late, and doubles where it is a whole period
+      // late. The tap is one sample short of the formula.
+      for (const pos of [0.3, 0.6]) {
+        const tap = delayMs(pos) / 1000 - 1 / sampleRate
+        for (const k of [1, 3]) {
+          const engine = await flanger({ rate: 0, feedback: pos, mix: 0.5, sampleRate })
+          engine.setSource(CV, ...sine(Math.round(k / (2 * tap)), 1))
+          run(engine, 0.1)
+          const notch = run(engine, 0.5)
+          expect(span(notch.input)).toBeGreaterThan(1.99)
+          // A whole number of hertz is up to 0.5 Hz off the notch.
+          expect(gainDb(notch, Math.round(k / (2 * tap)), sampleRate), `pos ${pos} k ${k}`).toBeLessThan(-25)
+          const peakHz = Math.round((k + 1) / (2 * tap))
+          engine.setSource(CV, ...sine(peakHz, 1))
+          run(engine, 0.1)
+          const peak = run(engine, 0.5)
+          expect(Math.abs(gainDb(peak, peakHz, sampleRate)), `pos ${pos} k ${k}`).toBeLessThan(0.3)
+        }
+      }
+    })
+  }
+
+  it('puts the comb peaks at multiples of 1 / delay with positive feedback and half a step up with negative', async () => {
+    // Wet only, tap at 1.55 ms: peaks every 645.5 Hz. The peak gain is
+    // 1 / (1 - |fb|), and halfway between two peaks it is 1 / (1 + |fb|).
+    const loop = delayMs(0.5) / 1000
+    for (const pot of [0.9, 0.1, 0.75, 0.25]) {
+      const fb = feedbackOf(pot)
+      const engine = await flanger({ mix: 1 })
+      goManual(engine, pot, 0.5)
+      const at = fb > 0 ? [2, 2.5] : [2.5, 2]
+      const [peakHz, dipHz] = at.map((k) => k / loop)
+      // A quiet sine keeps the soft clip in the loop out of the way.
+      engine.setSource(CV, ...sine(peakHz, 0.1))
+      run(engine, 0.3)
+      const peak = run(engine, 0.5)
+      expect(span(peak.input)).toBeGreaterThan(0.19)
+      engine.setSource(CV, ...sine(dipHz, 0.1))
+      run(engine, 0.3)
+      const dip = run(engine, 0.5)
+      const peakDb = gainDb(peak, peakHz)
+      const dipDb = gainDb(dip, dipHz)
+      expect(Math.abs(peakDb - 20 * Math.log10(1 / (1 - Math.abs(fb)))), `pot ${pot}`).toBeLessThan(0.5)
+      expect(Math.abs(dipDb - 20 * Math.log10(1 / (1 + Math.abs(fb)))), `pot ${pot}`).toBeLessThan(0.5)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`sweeps the LED at 0.02 * 250 ** knob Hz with the triangle and the sine, at ${sampleRate} Hz`, async () => {
+      for (const shape of [TRI, SINE]) {
+        for (const rate of [0.5, 0.8, 1]) {
+          const engine = await flanger({ rate, shape, sampleRate })
+          const want = rateHz(rate)
+          const r = run(engine, (rate === 0.5 ? 8 : 20) / want)
+          const rises = risingEdges(r.lights, 0.5)
+          const hz = (rises.length - 1) / (((rises.at(-1) - rises[0]) * BLOCK) / sampleRate)
+          expect(Math.abs(hz / want - 1), `shape ${shape} rate ${rate}`).toBeLessThan(0.01)
+          expect(Math.min(...r.lights)).toBeLessThan(0.02)
+          expect(Math.max(...r.lights)).toBeGreaterThan(0.98)
+        }
+      }
+    })
+  }
+
+  it('sweeps linearly with the triangle and dwells at the ends with the sine', async () => {
+    // A triangle spends half its time in the middle half of its range, a
+    // raised cosine one third.
+    for (const [shape, want] of [
+      [TRI, 1 / 2],
+      [SINE, 1 / 3],
+    ]) {
+      const engine = await flanger({ rate: 0.9, shape })
+      const r = run(engine, 10 / rateHz(0.9))
+      const middle = r.lights.filter((l) => l > 0.25 && l < 0.75).length / r.lights.length
+      expect(Math.abs(middle - want), `shape ${shape}`).toBeLessThan(0.02)
+    }
+  })
+
+  it('limits the sweep to the Depth setting', async () => {
+    for (const depth of [3, 5, 8]) {
+      const engine = await flanger({ rate: 0.7, depth })
+      const r = run(engine, 3 / rateHz(0.7))
+      expect(Math.abs(Math.max(...r.lights) - depth / 10), `depth ${depth}`).toBeLessThan(0.01)
+      expect(Math.min(...r.lights)).toBeLessThan(0.01)
+    }
+  })
+
+  it('starts the sweep again from its long end on a rising edge at IN1', async () => {
+    const engine = await flanger({ rate: 0.3 })
+    const before = play(engine, new Float32Array(Math.round(1.5 * SR)))
+    expect(before.lights.at(-1)).toBeGreaterThan(0.2)
+    // IN1 low for one block, then high: the trigger starts uninitialized.
+    const in1 = new Float32Array(2 * BLOCK).fill(5, BLOCK)
+    const after = play(engine, new Float32Array(2 * BLOCK), in1)
+    expect(after.lights[0]).toBeGreaterThan(0.2)
+    expect(after.lights[1]).toBeLessThan(0.01)
+  })
+
+  it('drives the sweep with the input level in Envelope: a 30 Hz attack and a 2 Hz release', async () => {
+    // A steady 1 V is a level of 0.2, and the sweep position is twice the
+    // level. A one-pole follower at fc Hz has a time constant of
+    // 1 / (2 pi fc): 5.3 ms up and 79.6 ms down.
+    const engine = await flanger({ shape: ENV })
+    play(engine, new Float32Array(BLOCK))
+    // The steps as the core gets them, past the input DC blocker.
+    const steps = inputDcUnblock(
+      Float32Array.from({ length: SR }, (_, i) => (i < SR / 2 ? 1 : 0)),
+      SR,
+    )
+    const up = play(engine, steps.subarray(0, SR / 2))
+    const tUp = (4 * BLOCK) / SR
+    const tauUp = -tUp / Math.log(1 - up.lights[3] / 0.4)
+    expect(Math.abs(tauUp / (1 / (2 * Math.PI * 30)) - 1)).toBeLessThan(0.02)
+    expect(Math.abs(up.lights.at(-1) - 0.4)).toBeLessThan(1e-4)
+    const down = play(engine, steps.subarray(SR / 2))
+    const tDown = (40 * BLOCK) / SR
+    const tauDown = -tDown / Math.log(down.lights[39] / 0.4)
+    expect(Math.abs(tauDown / (1 / (2 * Math.PI * 2)) - 1)).toBeLessThan(0.02)
+  })
+
+  it('moves the tap with the input level in Envelope: shorter when louder', async () => {
+    const taps = []
+    for (const volts of [0.5, 1.5]) {
+      const engine = await flanger({ shape: ENV, depth: 10 })
+      // A steady level, then a click on top of it. The click is short, so it
+      // moves the follower only a little: the tap gets up to 0.7 % shorter.
+      // The level as the core gets it, past the input DC blocker.
+      const level = new Float32Array(SR / 2).fill(volts)
+      level[SR / 4] += 1
+      const out = play(engine, inputDcUnblock(level, SR))
+      const base = out[SR / 4 - 1]
+      const pos = (2 * volts) / 5
+      const t = tapsAfter(
+        out.map((v) => v - base),
+        SR / 4,
+        SR / 8,
+        SR,
+        0.01,
+      )
+      expect(t.length, `${volts} V`).toBe(1)
+      const want = delayMs(pos) - 1000 / SR
+      expect(Math.abs(t[0] / want - 1), `${volts} V`).toBeLessThan(0.015)
+      taps.push(t[0])
+    }
+    expect(taps[1]).toBeLessThan(taps[0] / 2)
+  })
+
+  it('stays bounded at the full feedback of either sign, and still moves after 10 s', async () => {
+    // The last few percent of the knob take the loop gain above 1, and the
+    // soft clip in the loop limits it below full scale.
+    for (const pot of [0, 1]) {
+      for (const src of [sine(440), noise()]) {
+        const engine = await flanger({ rate: 0.6, feedback: pot, mix: 1 })
+        engine.setSource(CV, ...src)
+        const r = run(engine, 10)
+        expect(span(r.input)).toBeGreaterThan(9)
+        expect(r.out.every(Number.isFinite)).toBe(true)
+        expect(
+          r.out.reduce((m, v) => Math.max(m, Math.abs(v)), 0),
+          `pot ${pot}`,
+        ).toBeLessThan(4.99)
+        const tail = r.out.subarray(r.out.length - SR / 2)
+        expect(span(tail), `pot ${pot}`).toBeGreaterThan(4)
+        expect(Math.abs(mean(tail)), `pot ${pot}`).toBeLessThan(0.1)
+      }
+    }
+  })
+
+  it('ends a feedback tail at exactly 0 V', async () => {
+    // The delay line holds int16 samples, so a decaying tail stops below one
+    // step and the output is then exactly 0. This says nothing about the DC
+    // blocker in the feedback loop: its state does not reach the output, so
+    // no test here can see whether it stops on a subnormal number.
+    for (const pot of [0.05, 0.95]) {
+      const engine = await flanger({ feedback: pot, mix: 1 })
+      engine.setSource(CV, ...noise())
+      const loud = run(engine, 0.3)
+      expect(span(loud.out)).toBeGreaterThan(4)
+      const quiet = play(engine, new Float32Array(SR))
+      expect(quiet.slice(-BLOCK).every((v) => v === 0)).toBe(true)
+    }
+  })
+
+  it('plays on in Envelope mode after a NaN on the audio input', async () => {
+    // The shared NaN test runs the Triangle shape, which does not read the
+    // envelope follower. A NaN used to stay in the follower for good.
+    const engine = await flanger({ shape: ENV, mix: 0.5 })
+    engine.setSource(CV, 'voltage', { volts: NaN })
+    run(engine, 0.1)
+    engine.setSource(CV, ...sine(440, 2))
+    run(engine, 0.5)
+    const loud = run(engine, 0.3)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    expect(loud.lights.every((v) => Number.isFinite(v) && v > 0.3)).toBe(true)
+    // The follower still follows: the LED falls when the input goes quiet.
+    engine.setSource(CV, ...sine(440, 0.2))
+    expect(run(engine, 1).lights.at(-1)).toBeLessThan(0.3)
+  })
+
+  it('stays bounded at 192 kHz, where the delay memory is full, at full feedback of each sign', async () => {
+    for (const pot of [0, 1]) {
+      const engine = await flanger({ feedback: pot, mix: 1, sampleRate: 192000 })
+      engine.setSource(CV, ...noise())
+      const r = run(engine, 2)
+      expect(span(r.input)).toBeGreaterThan(9)
+      expect(span(r.out)).toBeGreaterThan(4)
+      expect(shareAbove(r.out, 4.99), `feedback ${pot}`).toBeLessThan(0.01)
+      expect(Math.abs(mean(r.out)), `feedback ${pot}`).toBeLessThan(0.5)
+    }
+  })
+
+  it('puts the Envelope LED at exactly 0 after 10 s of silence', async () => {
+    // The follower state must reach 0, not stop on a subnormal number.
+    const engine = await flanger({ shape: ENV })
+    // A steady 5 V as the core gets it, past the input DC blocker.
+    play(engine, inputDcUnblock(new Float32Array(SR / 2).fill(5), SR))
+    expect(engine.lights()[0]).toBeGreaterThan(0.99)
+    engine.setSource(CV, 'off')
+    engine.process()
+    runSilent(engine, 10)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    for (const shape of [TRI, SINE, ENV]) {
+      const engine = await flanger({ feedback: 0.9, mix: 0, shape })
+      engine.setSource(CV, ...sine(440))
+      const r = run(engine, 0.3)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      // The dry signal is the input after the input DC blocker.
+      expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+    }
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const opts = { rate: 0.7, feedback: 0.8, shape: SINE }
+    const half = await flanger({ ...opts, mix: 0.5 })
+    const full = await flanger({ ...opts, mix: 1 })
+    half.setSource(CV, ...sine(330, 2))
+    full.setSource(CV, ...sine(330, 2))
+    const h = run(half, 0.5)
+    const f = run(full, 0.5)
+    expect(span(h.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
+    const blend = clamp5(h.dry.map((x, i) => (x + f.out[i]) / 2))
+    expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V', async () => {
+    const engine = await flanger({ feedback: 0.9, mix: 1 })
+    engine.setSource(CV, ...sine(2000))
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(engine, 0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(engine, 0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+  })
+
+  it('cycles the shape with the button and shows it in the setting: Triangle, Sine, Envelope, Triangle', async () => {
+    const engine = await flanger()
+    run(engine, BLOCK / SR)
+    for (const want of [SINE, ENV, TRI]) {
+      engine.setControl(SHAPE, 1)
+      run(engine, BLOCK / SR)
+      engine.setControl(SHAPE, 0)
+      run(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want, 10])
+    }
+  })
+
+  it('sounds the shape that the button picked, and steps on from the shape that the setting picked', async () => {
+    // From Sine, one press gives Envelope. In silence the envelope sweep
+    // sits at 0, where an LFO would move the LED.
+    const engine = await flanger({ rate: 1, shape: SINE })
+    engine.setSource(CV, 'off')
+    run(engine, BLOCK / SR)
+    engine.setControl(SHAPE, 1)
+    run(engine, BLOCK / SR)
+    engine.setControl(SHAPE, 0)
+    expect(engine.settings()).toEqual([ENV, 10])
+    const r = run(engine, 0.5)
+    expect(r.lights.every((l) => l === 0)).toBe(true)
+    engine.setSetting(SHAPE_SETTING, TRI)
+    expect(Math.max(...run(engine, 0.5).lights)).toBeGreaterThan(0.9)
+  })
+
+  it('ignores a shape outside 0 to 2 and a depth outside 0 to 10', async () => {
+    const engine = await flanger({ shape: ENV, depth: 4 })
+    for (const v of [-1, 3]) engine.setSetting(SHAPE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DEPTH_SETTING, v)
+    expect(engine.settings()).toEqual([ENV, 4])
+  })
+
+  it('clears the delay line and goes back to Triangle and 70 % depth on reset', async () => {
+    const engine = await flanger({ feedback: 0.95, shape: SINE, depth: 3 })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.2)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([TRI, 7])
+    // A line that kept its audio would play its last 12 ms again.
+    const out = play(engine, new Float32Array(2048))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Every default is above 0 (rate 0.4, feedback 0.5, mix 0.5). A NaN
+    // clamped to 0 would give manual mode, full negative feedback and a
+    // dry output. The NaNs come before any audio, so both engines start
+    // from the same LFO phase.
+    const nan = await flanger({ rate: 1, feedback: 1, mix: 1, depth: 7 })
+    for (const c of [RATE, FEEDBACK, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await flanger({ rate: 0.4, feedback: 0.5, mix: 0.5, depth: 7 })
+    nan.setSource(CV, ...sine(440))
+    ref.setSource(CV, ...sine(440))
+    const a = run(nan, 0.5)
+    const b = run(ref, 0.5)
+    expect(worstDiff(a.out, a.input)).toBeGreaterThan(0.5)
+    expect(worstDiff(a.out, b.out)).toBe(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-phaser'))('mod2-phaser behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-phaser')
+  const [RATE, FEEDBACK, MIX, STAGES] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [STAGES_SETTING, DEPTH_SETTING] = [0, 1]
+  const [S4, S6, S8] = [0, 1, 2]
+  const sine = (pitch, level = 5) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const noise = (level = 5) => ['audio', { wave: 3, pitch: 110, level, mode: 0 }]
+
+  // The theory, from the core's comments. The sweep corner is
+  // 632 * 2 ** (sweep * depth * 2.66) Hz, with the sweep from -1 to +1. Each
+  // stage is a first-order allpass with the bilinear warp g = tan(pi f / fs),
+  // and stage i has g times its detune. Such a stage turns the phase by
+  // -2 * atan(tan(pi f / fs) / g): -90 degrees at its corner, -180 at
+  // Nyquist. The gain of each stage is 1 at every frequency.
+  const DETUNE = [1.0, 1.07, 0.94, 1.13, 0.89, 1.19, 0.84, 1.25]
+  const cornerHz = (pos, depth) => 632 * 2 ** ((2 * pos - 1) * depth * 2.66)
+  const rateHz = (knob) => 0.02 * 400 ** knob
+  const feedbackOf = (pot) => 0.92 * pot
+  const stagesOf = (sel) => 4 + 2 * sel
+  function chainPhase(f, fc, n, fs) {
+    const g = Math.tan((Math.PI * fc) / fs)
+    const t = Math.tan((Math.PI * f) / fs)
+    let p = 0
+    for (let i = 0; i < n; i++) p -= 2 * Math.atan(t / (g * DETUNE[i]))
+    return p
+  }
+  // The phase of the DC blocker in the feedback loop: y = x - x1 + 0.998 y1.
+  function dcBlockerPhase(f, fs) {
+    const w = (2 * Math.PI * f) / fs
+    const num = Math.atan2(Math.sin(w), 1 - Math.cos(w))
+    const den = Math.atan2(0.998 * Math.sin(w), 1 - 0.998 * Math.cos(w))
+    return num - den
+  }
+  // The frequency where phase(f) crosses `target`; phase must fall with f.
+  function solve(phase, target, fs) {
+    let lo = 1
+    let hi = fs * 0.4999
+    for (let k = 0; k < 80; k++) {
+      const mid = Math.sqrt(lo * hi)
+      if (phase(mid) > target) lo = mid
+      else hi = mid
+    }
+    return Math.sqrt(lo * hi)
+  }
+  // N stages at mix 0.5 cut N / 2 notches, where the chain's phase is an odd
+  // multiple of -180 degrees. Between two notches the phase is a whole turn
+  // and the gain is 1.
+  const notches = (fc, n, fs) =>
+    Array.from({ length: n / 2 }, (_, k) => solve((f) => chainPhase(f, fc, n, fs), -(2 * k + 1) * Math.PI, fs))
+  const peaks = (fc, n, fs) =>
+    Array.from({ length: n / 2 - 1 }, (_, k) => solve((f) => chainPhase(f, fc, n, fs), -(2 * k + 2) * Math.PI, fs))
+
+  // depth is the Depth setting's step: 0 to 10, each 10 %.
+  async function phaser({ rate = 0.4, feedback = 0, mix = 0.5, stages = S4, depth = 8, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    engine.dry = dryMirror(sampleRate)
+    engine.setControl(RATE, rate)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(STAGES_SETTING, stages)
+    engine.setSetting(DEPTH_SETTING, depth)
+    return engine
+  }
+
+  // Manual mode with feedback: the Resonance knob sets the feedback while
+  // the LFO runs, and keeps it when Rate goes fully left and the knob then
+  // sets the sweep position.
+  function goManual(engine, fbPot, pos) {
+    engine.setControl(RATE, 0.5)
+    engine.setControl(FEEDBACK, fbPot)
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(RATE, 0)
+    engine.setControl(FEEDBACK, pos)
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(engine.dry.block(engine.inputs[CV].buf), b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN1 and IN2 low unless `in1` gives IN1. Returns the output
+  // and the LED after each block.
+  function play(engine, xs, in1 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN1].buf.fill(0)
+      if (in1) engine.inputs[IN1].buf.set(in1.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      engine.dry.block(engine.inputs[CV].buf.subarray(0, n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // A sine of any frequency (the bench source takes whole hertz).
+  function tone(freq, sampleRate, seconds, volts = 1) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (let i = 0; i < xs.length; i++) xs[i] = volts * Math.sin((2 * Math.PI * freq * i) / sampleRate)
+    return xs
+  }
+
+  // Play a sine of `freq` and give output power over input power at `freq`,
+  // in dB, after 0.2 s for the transient to end.
+  function toneGainDb(engine, freq, volts = 1) {
+    const fs = engine.transport.sampleRate
+    const xs = tone(freq, fs, 0.6, volts)
+    const out = play(engine, xs)
+    const skip = Math.round(0.2 * fs)
+    expect(span(xs.subarray(skip))).toBeGreaterThan(1.99 * volts)
+    // Against the input as the core gets it, after the input DC blocker.
+    const db = 10 * Math.log10(powerAt(out.subarray(skip), freq, fs) / powerAt(xs.subarray(skip), freq, fs))
+    return db - 20 * Math.log10(inputDcGain(freq, fs))
+  }
+
+  it('starts with the audio source on the CV jack, at 4 stages and 80 % depth', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([S4, 8])
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`cuts N / 2 notches where the allpass theory puts them, for 4, 6 and 8 stages, at ${sampleRate} Hz`, async () => {
+      // Manual mode, sweep position 0.5: the corner is 632 Hz at any depth.
+      for (const sel of [S4, S6, S8]) {
+        const n = stagesOf(sel)
+        const ns = notches(632, n, sampleRate)
+        expect(ns.length).toBe(n / 2)
+        for (const f of ns) {
+          const engine = await phaser({ rate: 0, feedback: 0.5, stages: sel, sampleRate })
+          expect(toneGainDb(engine, f), `${n} stages, notch ${f.toFixed(1)} Hz`).toBeLessThan(-40)
+        }
+        for (const f of peaks(632, n, sampleRate)) {
+          const engine = await phaser({ rate: 0, feedback: 0.5, stages: sel, sampleRate })
+          expect(Math.abs(toneGainDb(engine, f)), `${n} stages, peak ${f.toFixed(1)} Hz`).toBeLessThan(0.05)
+        }
+      }
+    })
+  }
+
+  it('moves the corner from 100 Hz to 4 kHz on an exponential curve in manual mode', async () => {
+    // Position 0 and 1 at full depth are the ends of the sweep. At 50 %
+    // depth, position 1 is half the octaves up from 632 Hz: 1589 Hz.
+    expect(Math.abs(cornerHz(0, 1) - 100)).toBeLessThan(0.5)
+    expect(Math.abs(cornerHz(1, 1) - 4000)).toBeLessThan(10)
+    for (const [pos, depth] of [
+      [0, 10],
+      [0.25, 10],
+      [1, 10],
+      [1, 5],
+    ]) {
+      const fc = cornerHz(pos, depth / 10)
+      for (const f of notches(fc, 4, SR)) {
+        const engine = await phaser({ rate: 0, feedback: pos, depth })
+        expect(toneGainDb(engine, f), `pos ${pos} depth ${depth} notch ${f.toFixed(1)} Hz`).toBeLessThan(-40)
+      }
+    }
+  })
+
+  it('gives the input level at every frequency with the wet output only', async () => {
+    // An allpass chain is flat; the phaser's notches come from the mix.
+    for (const sel of [S4, S8]) {
+      for (const pos of [0, 0.5, 1]) {
+        for (const f of [60, 250, 1000, 3000, 9000]) {
+          const engine = await phaser({ rate: 0, feedback: pos, mix: 1, stages: sel, depth: 10 })
+          expect(Math.abs(toneGainDb(engine, f)), `${stagesOf(sel)} stages pos ${pos} ${f} Hz`).toBeLessThan(0.05)
+        }
+      }
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`raises each resonant peak to 1 / (1 - feedback), where the loop with its one-sample delay is a whole turn, at ${sampleRate} Hz`, async () => {
+      // Wet only, corner 632 Hz. The loop is the chain, one sample of delay
+      // and the DC blocker. Halfway between two peaks the gain is
+      // 1 / (1 + feedback).
+      const T = 1 / sampleRate
+      for (const sel of [S4, S8]) {
+        const n = stagesOf(sel)
+        const loop = (f) => chainPhase(f, 632, n, sampleRate) - 2 * Math.PI * f * T + dcBlockerPhase(f, sampleRate)
+        const peakHz = solve(loop, -2 * Math.PI, sampleRate)
+        const dipHz = solve(loop, -3 * Math.PI, sampleRate)
+        for (const pot of [0.25, 0.5, 0.75, 1]) {
+          const fb = feedbackOf(pot)
+          const engine = await phaser({ mix: 1, stages: sel, sampleRate })
+          goManual(engine, pot, 0.5)
+          // A quiet sine keeps the soft clip in the loop out of the way: at
+          // 0.05 V it already takes 0.25 dB off the full resonance.
+          const peakDb = toneGainDb(engine, peakHz, 0.005)
+          const dipDb = toneGainDb(engine, dipHz, 0.005)
+          expect(Math.abs(peakDb - 20 * Math.log10(1 / (1 - fb))), `${n} stages pot ${pot}`).toBeLessThan(0.1)
+          expect(Math.abs(dipDb - 20 * Math.log10(1 / (1 + fb))), `${n} stages pot ${pot}`).toBeLessThan(0.1)
+        }
+        // Without the delay the first peak would sit where the chain alone
+        // is a whole turn, and rise to 1 / (1 - feedback) there. With the
+        // delay the loop is short of a whole turn at that frequency, and the
+        // gain is 1 / |1 - feedback * e^(j * shortfall)|.
+        const noDelayHz = solve((f) => chainPhase(f, 632, n, sampleRate), -2 * Math.PI, sampleRate)
+        const shortfall = loop(noDelayHz) + 2 * Math.PI
+        const fb = feedbackOf(1)
+        const wantDb = -20 * Math.log10(Math.hypot(1 - fb * Math.cos(shortfall), fb * Math.sin(shortfall)))
+        const engine = await phaser({ mix: 1, stages: sel, sampleRate })
+        goManual(engine, 1, 0.5)
+        const atNoDelay = toneGainDb(engine, noDelayHz, 0.005)
+        expect(Math.abs(atNoDelay - wantDb), `${n} stages`).toBeLessThan(0.1)
+        // With 4 stages the gap to the peak is large enough to see.
+        if (n === 4) expect(20 * Math.log10(1 / (1 - fb)) - atNoDelay).toBeGreaterThan(1.5)
+      }
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`sweeps the LED as a sine at 0.02 * 400 ** knob Hz, at ${sampleRate} Hz`, async () => {
+      for (const rate of [0.5, 0.8, 1]) {
+        const engine = await phaser({ rate, sampleRate })
+        const want = rateHz(rate)
+        const r = run(engine, (rate === 0.5 ? 8 : 20) / want)
+        const rises = risingEdges(r.lights, 0.5)
+        const hz = (rises.length - 1) / (((rises.at(-1) - rises[0]) * BLOCK) / sampleRate)
+        expect(Math.abs(hz / want - 1), `rate ${rate}`).toBeLessThan(0.01)
+        expect(Math.min(...r.lights)).toBeLessThan(0.02)
+        expect(Math.max(...r.lights)).toBeGreaterThan(0.98)
+        // A sine spends one third of its time in the middle half of its range.
+        const middle = r.lights.filter((l) => l > 0.25 && l < 0.75).length / r.lights.length
+        expect(Math.abs(middle - 1 / 3), `rate ${rate}`).toBeLessThan(0.02)
+      }
+    })
+  }
+
+  it('holds the notch still at 0 % depth and moves it with the LFO at full depth', async () => {
+    const f = notches(632, 4, SR)[0]
+    const still = await phaser({ rate: 0.9, depth: 0 })
+    expect(toneGainDb(still, f)).toBeLessThan(-40)
+    const moving = await phaser({ rate: 0.9, depth: 10 })
+    expect(toneGainDb(moving, f)).toBeGreaterThan(-10)
+  })
+
+  it('shows the sweep position on the LED in manual mode', async () => {
+    const engine = await phaser({ rate: 0, feedback: 0.3 })
+    const out = play(engine, new Float32Array(SR / 2))
+    expect(out.lights.every((l) => Math.abs(l - 0.3) < 1e-6)).toBe(true)
+  })
+
+  it('starts the sweep again from its center on a rising edge at IN1', async () => {
+    const engine = await phaser({ rate: 0.3 })
+    const before = play(engine, new Float32Array(Math.round(1.5 * SR)))
+    expect(Math.abs(before.lights.at(-1) - 0.5)).toBeGreaterThan(0.2)
+    // IN1 low for one block, then high: the trigger starts uninitialized.
+    const in1 = new Float32Array(2 * BLOCK).fill(5, BLOCK)
+    const after = play(engine, new Float32Array(2 * BLOCK), in1)
+    expect(Math.abs(after.lights[0] - 0.5)).toBeGreaterThan(0.2)
+    expect(Math.abs(after.lights[1] - 0.5)).toBeLessThan(0.01)
+  })
+
+  it('stays bounded at full resonance for every stage count, and still moves after 10 s', async () => {
+    // The soft clip in the loop limits the feedback to 0.92 * 1, so the
+    // chain's input stays below the input plus 0.92.
+    for (const sel of [S4, S6, S8]) {
+      for (const src of [sine(440, 2.5), noise(2.5)]) {
+        const engine = await phaser({ rate: 0.6, feedback: 1, mix: 1, stages: sel, depth: 10 })
+        engine.setSource(CV, ...src)
+        const r = run(engine, 10)
+        expect(span(r.input)).toBeGreaterThan(4.9)
+        expect(r.out.every(Number.isFinite)).toBe(true)
+        const tail = r.out.subarray(r.out.length - SR / 2)
+        expect(span(tail), `${stagesOf(sel)} stages`).toBeGreaterThan(4)
+        expect(Math.abs(mean(tail)), `${stagesOf(sel)} stages`).toBeLessThan(0.1)
+        expect(shareAbove(tail, 4.99), `${stagesOf(sel)} stages`).toBeLessThan(0.2)
+      }
+    }
+  })
+
+  it('stays bounded at full resonance while the stage count changes every 50 ms', async () => {
+    const engine = await phaser({ rate: 0.8, feedback: 1, mix: 1, depth: 10 })
+    engine.setSource(CV, ...noise(2.5))
+    let worst = 0
+    for (let k = 0; k < 60; k++) {
+      engine.setSetting(STAGES_SETTING, k % 3)
+      const r = run(engine, 0.05)
+      expect(r.out.every(Number.isFinite)).toBe(true)
+      worst = Math.max(worst, span(r.out))
+    }
+    expect(worst).toBeGreaterThan(4)
+    const tail = run(engine, 0.5)
+    expect(span(tail.out)).toBeGreaterThan(4)
+    expect(Math.abs(mean(tail.out))).toBeLessThan(0.2)
+  })
+
+  it('starts a stage that comes back from silence, not from the signal it held', async () => {
+    // Eight stages play noise, four stages then play out the tail into
+    // silence, and the four stages that sat out come back. They used to
+    // hold the noise of the time they left and play it out again.
+    for (const fb of [0, 1]) {
+      const engine = await phaser({ rate: 0.7, feedback: fb, mix: 1, stages: S8 })
+      engine.setSource(CV, ...noise())
+      expect(span(run(engine, 0.3).out)).toBeGreaterThan(4)
+      engine.setSetting(STAGES_SETTING, S4)
+      engine.setSource(CV, 'off')
+      engine.process()
+      const quiet = play(engine, new Float32Array(SR))
+      expect(quiet.slice(-BLOCK).every((v) => v === 0)).toBe(true)
+      engine.setSetting(STAGES_SETTING, S8)
+      const back = play(engine, new Float32Array(BLOCK * 8))
+      expect(
+        back.every((v) => v === 0),
+        `feedback ${fb}`,
+      ).toBe(true)
+    }
+  })
+
+  it('ends a tail at exactly 0 V', async () => {
+    // Each allpass stage would decay into the subnormal range and stay
+    // there, and the last one is the wet output. The DC blocker in the
+    // feedback loop has the same fix, but no test here can see it: its
+    // state goes through the stages, which snap it to 0 first.
+    for (const sel of [S4, S8]) {
+      for (const fb of [0, 1]) {
+        const engine = await phaser({ rate: 0.3, feedback: fb, mix: 1, stages: sel })
+        engine.setSource(CV, ...noise())
+        expect(span(run(engine, 0.3).out)).toBeGreaterThan(4)
+        engine.setSource(CV, 'off')
+        engine.process()
+        const quiet = play(engine, new Float32Array(2 * SR))
+        expect(
+          quiet.slice(-BLOCK).every((v) => v === 0),
+          `${stagesOf(sel)} stages feedback ${fb}`,
+        ).toBe(true)
+      }
+    }
+  })
+
+  it('plays on at 8 stages and full resonance after a NaN on the audio input', async () => {
+    // The shared NaN test runs 4 stages with no feedback, so it reads
+    // neither the last four stages nor the loop.
+    for (const volts of [NaN, Infinity]) {
+      const engine = await phaser({ rate: 0.7, feedback: 1, stages: S8 })
+      engine.setSource(CV, ...sine(440, 2))
+      run(engine, 0.2)
+      engine.setSource(CV, 'voltage', { volts })
+      const bad = run(engine, 0.1)
+      expect(bad.out.every(Number.isFinite)).toBe(true)
+      expect(shareAbove(bad.out.subarray(bad.out.length / 2), 4.9), `${volts} V`).toBeLessThan(0.01)
+      engine.setSource(CV, ...sine(440, 2))
+      run(engine, 0.5)
+      const loud = run(engine, 0.5)
+      expect(span(loud.out), `${volts} V`).toBeGreaterThan(2)
+      expect(shareAbove(loud.out, 4.9), `${volts} V`).toBeLessThan(0.01)
+      expect(Math.abs(mean(loud.out)), `${volts} V`).toBeLessThan(0.1)
+    }
+  })
+
+  it('passes the input with no change at mix 0', async () => {
+    for (const sel of [S4, S6, S8]) {
+      const engine = await phaser({ feedback: 1, mix: 0, stages: sel })
+      engine.setSource(CV, ...sine(440))
+      const r = run(engine, 0.3)
+      expect(span(r.input)).toBeGreaterThan(9.9)
+      // The dry signal is the input after the input DC blocker.
+      expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+    }
+  })
+
+  it('gives half the input plus half the wet output at mix 0.5', async () => {
+    const opts = { rate: 0.7, feedback: 0.6, stages: S6 }
+    const half = await phaser({ ...opts, mix: 0.5 })
+    const full = await phaser({ ...opts, mix: 1 })
+    half.setSource(CV, ...sine(330, 2))
+    full.setSource(CV, ...sine(330, 2))
+    const h = run(half, 0.5)
+    const f = run(full, 0.5)
+    expect(span(h.input)).toBeGreaterThan(3.9)
+    expect(worstDiff(f.out, f.input)).toBeGreaterThan(0.5)
+    const blend = clamp5(h.dry.map((x, i) => (x + f.out[i]) / 2))
+    expect(worstDiff(h.out, blend)).toBeLessThan(1e-3)
+  })
+
+  it('passes the dry input while IN2 is above 1 V', async () => {
+    const engine = await phaser({ feedback: 0.9, mix: 1 })
+    engine.setSource(CV, ...sine(2000))
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    const dry = run(engine, 0.2)
+    expect(span(dry.input)).toBeGreaterThan(9.9)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(dry.out, clamp5(dry.dry))).toBeLessThan(1e-6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    const wet = run(engine, 0.2)
+    expect(worstDiff(wet.out, wet.input)).toBeGreaterThan(1)
+  })
+
+  it('cycles the stage count with the button and shows it in the setting: 4, 6, 8, 4', async () => {
+    const engine = await phaser()
+    run(engine, BLOCK / SR)
+    for (const want of [S6, S8, S4]) {
+      engine.setControl(STAGES, 1)
+      run(engine, BLOCK / SR)
+      engine.setControl(STAGES, 0)
+      run(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want, 8])
+    }
+  })
+
+  it('sounds the stage count that the button picked, stepping on from the count that the setting picked', async () => {
+    // From 6 stages, one press gives 8: the notches move to the 8-stage
+    // places.
+    const engine = await phaser({ rate: 0, feedback: 0.5, stages: S6 })
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(STAGES, 1)
+    play(engine, new Float32Array(BLOCK))
+    engine.setControl(STAGES, 0)
+    expect(engine.settings()).toEqual([S8, 8])
+    for (const f of notches(632, 8, SR)) expect(toneGainDb(engine, f), `notch ${f.toFixed(1)} Hz`).toBeLessThan(-40)
+    // The 6-stage notches do not fall on 8-stage notches.
+    expect(toneGainDb(engine, notches(632, 6, SR)[1])).toBeGreaterThan(-10)
+  })
+
+  it('ignores a stage count outside 0 to 2 and a depth outside 0 to 10', async () => {
+    const engine = await phaser({ stages: S8, depth: 4 })
+    for (const v of [-1, 3]) engine.setSetting(STAGES_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DEPTH_SETTING, v)
+    expect(engine.settings()).toEqual([S8, 4])
+  })
+
+  it('clears the stages and the loop and goes back to 4 stages and 80 % depth on reset', async () => {
+    const engine = await phaser({ feedback: 1, mix: 1, stages: S8, depth: 3 })
+    engine.setSource(CV, ...sine(440))
+    const loud = run(engine, 0.2)
+    expect(span(loud.out)).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([S4, 8])
+    // A stage or a loop that kept its state would ring on in silence.
+    const out = play(engine, new Float32Array(2048))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // The rate and the mix have defaults above 0 (0.4 and 0.5). A NaN
+    // clamped to 0 would give manual mode and a dry output. The NaNs come
+    // before any audio, so both engines start from the same LFO phase. The
+    // core also keeps a NaN depth or sweep position out of its allpass
+    // coefficient, but the glue never passes it one, so no test here can
+    // see that.
+    const nan = await phaser({ rate: 1, feedback: 0.5, mix: 1 })
+    for (const c of [RATE, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await phaser({ rate: 0.4, feedback: 0.5, mix: 0.5 })
+    nan.setSource(CV, ...sine(440))
+    ref.setSource(CV, ...sine(440))
+    const a = run(nan, 0.5)
+    const b = run(ref, 0.5)
+    expect(worstDiff(a.out, a.input)).toBeGreaterThan(0.5)
+    expect(worstDiff(a.out, b.out)).toBe(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-comb'))('mod2-comb behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-comb')
+  const [TUNE, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [MODE_SETTING, QUANTIZE_SETTING, DAMP_SETTING] = [0, 1, 2]
+  const [FB, FF, BOTH] = [0, 1, 2]
+  // The hardware's rate, 150 MHz / 4096.
+  const HW = 150e6 / 4096
+  const noise = (level = 5) => ['audio', { wave: 3, pitch: 110, level, mode: 0 }]
+
+  // The mappings, as the core's comments state them. With Quantize off the
+  // tune is 20 * 100 ** knob Hz, and the feedback is linear from -0.998 to
+  // +0.998.
+  const tuneHz = (knob) => 20 * 100 ** knob
+  const knobFor = (hz) => Math.log(hz / 20) / Math.log(100)
+  const feedbackOf = (pot) => (pot - 0.5) * 2 * 0.998
+
+  // damp is the Damping setting's step: 0 to 10, each 10 %.
+  async function comb({ tune = 0.5, feedback = 1, mix = 1, mode = FB, quantize = 0, damp = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TUNE, tune)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(QUANTIZE_SETTING, quantize)
+    engine.setSetting(DAMP_SETTING, damp)
+    return engine
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN2 low unless `in2` gives it. Returns the output and the
+  // LED after each block.
+  function play(engine, xs, in2 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      if (in2) engine.inputs[IN2].buf.set(in2.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the Mode button. The bench holds a press for one
+  // block of its own process(), so the press goes through it.
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  // One click of `volts` at sample 0, then silence, as the core sees it: the
+  // input DC blocker would turn a bare click into a click and a small
+  // negative tail, which the loop sums and rings with.
+  function click(sampleRate, seconds, volts = 2.5) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    xs[0] = volts
+    return inputDcUnblock(xs, sampleRate)
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  // The signal under a Hann window, so that a strong partial does not leak
+  // onto its neighbors.
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+
+  // The ring that one click makes: the output from 3 periods after the
+  // click, at least 40 periods or 0.5 s long.
+  function ring(engine, fundHz, sampleRate) {
+    const period = sampleRate / fundHz
+    const out = play(engine, click(sampleRate, Math.max(0.5, 40 / fundHz) + 3 / fundHz))
+    return out.subarray(Math.round(3 * period))
+  }
+
+  // Output power over input power at `freq`, in dB, for a sine of our own
+  // after 0.3 s to settle.
+  function toneGainDb(engine, freq, sampleRate = SR, volts = 1) {
+    const xs = sineWave(freq, 0.8, sampleRate, volts)
+    const out = play(engine, xs)
+    const from = Math.round(0.3 * sampleRate)
+    expect(span(xs.subarray(from))).toBeGreaterThan(1.9 * volts)
+    return 10 * Math.log10(powerAt(out.subarray(from), freq, sampleRate) / powerAt(xs.subarray(from), freq, sampleRate))
+  }
+
+  // Power at `hz`, in dB, in windows of `win` seconds from `from` to `to`
+  // seconds; returns the slope of a straight-line fit in dB per second.
+  function decayRate(out, hz, sampleRate, from, to, win = 0.1) {
+    const xs = []
+    const ys = []
+    const n = Math.round(win * sampleRate)
+    for (let t = from; t + win <= to + 1e-9; t += win) {
+      const a = Math.round(t * sampleRate)
+      xs.push(t + win / 2)
+      ys.push(10 * Math.log10(powerAt(hann(out.subarray(a, a + n)), hz, sampleRate)))
+    }
+    const mx = mean(xs)
+    const my = mean(ys)
+    let num = 0
+    let den = 0
+    xs.forEach((x, i) => {
+      num += (x - mx) * (ys[i] - my)
+      den += (x - mx) ** 2
+    })
+    return num / den
+  }
+
+  it('starts with the audio source on the CV jack, at Feedback, Quantize on and 30 % damping', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([FB, 1, 3])
+  })
+
+  // A click at full feedback rings at the tuned pitch. The damping low-pass
+  // in the loop delays the ring; the core shortens the line by that delay.
+  // Without that, full damping rang 17 cents flat at 20 Hz and 140 cents
+  // flat at 200 Hz. Full damping kills a high note in a few periods, so it
+  // has no pitch to measure there.
+  for (const sampleRate of [SR, 44100]) {
+    it(`rings at 20 * 100 ** knob Hz after a click, with no damping and with full damping, at ${sampleRate} Hz`, async () => {
+      for (const [damp, knobs, tol] of [
+        [0, [0, 0.25, 0.5, 0.75, 1], 3],
+        [10, [0, 0.25, 0.5], 6],
+      ]) {
+        for (const knob of knobs) {
+          const want = tuneHz(knob)
+          const engine = await comb({ tune: knob, damp, sampleRate })
+          const r = ring(engine, want, sampleRate)
+          expect(span(r), `damp ${damp} knob ${knob}`).toBeGreaterThan(0.01)
+          const c = cents(peakHz(r, want, sampleRate), want)
+          expect(Math.abs(c), `damp ${damp} knob ${knob}: ${c.toFixed(2)} cents`).toBeLessThan(tol)
+        }
+      }
+    })
+  }
+
+  it('rings an octave lower with negative feedback, with full damping too', async () => {
+    for (const damp of [0, 10]) {
+      for (const knob of [0.25, 0.5]) {
+        const want = tuneHz(knob) / 2
+        const engine = await comb({ tune: knob, feedback: 0, damp })
+        const r = ring(engine, want, SR)
+        expect(span(r)).toBeGreaterThan(0.01)
+        const c = cents(peakHz(r, want, SR), want)
+        expect(Math.abs(c), `damp ${damp} knob ${knob}: ${c.toFixed(2)} cents`).toBeLessThan(6)
+      }
+    }
+  })
+
+  it('snaps the tune to semitones above 20 Hz while Quantize is on', async () => {
+    // Knob 0.51 is 210.9 Hz free: 41 semitones above 20 Hz, 211.9 Hz, is
+    // the nearest.
+    const want = 20 * 2 ** (41 / 12)
+    const free = tuneHz(0.51)
+    const on = ring(await comb({ tune: 0.51, quantize: 1 }), want, SR)
+    expect(Math.abs(cents(peakHz(on, want, SR), want))).toBeLessThan(2)
+    const off = ring(await comb({ tune: 0.51, quantize: 0 }), free, SR)
+    expect(Math.abs(cents(peakHz(off, free, SR), free))).toBeLessThan(2)
+  })
+
+  it('rings every harmonic with positive feedback, and only the odd ones of half the pitch with negative', async () => {
+    const f0 = 220
+    const tune = knobFor(f0)
+    const db = (r, hz) => 10 * Math.log10(powerAt(hann(r), hz, SR))
+    const pos = ring(await comb({ tune }), f0, SR)
+    const neg = ring(await comb({ tune, feedback: 0 }), f0 / 2, SR)
+    expect(span(pos)).toBeGreaterThan(0.05)
+    expect(span(neg)).toBeGreaterThan(0.05)
+    // Positive: 220, 440, 660, 880 Hz all ring, and the odd multiples of
+    // 110 Hz between them do not.
+    const posHarm = [1, 2, 3, 4].map((k) => db(pos, k * f0))
+    const posGaps = [1, 3, 5, 7].map((k) => db(pos, (k * f0) / 2))
+    expect(Math.min(...posHarm) - Math.max(...posGaps)).toBeGreaterThan(30)
+    // Negative: 110, 330, 550, 770 Hz ring, and 220, 440, 660 Hz do not.
+    const negOdd = [1, 3, 5, 7].map((k) => db(neg, (k * f0) / 2))
+    const negEven = [2, 4, 6].map((k) => db(neg, (k * f0) / 2))
+    expect(Math.min(...negOdd) - Math.max(...negEven)).toBeGreaterThan(30)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`gives each pass around the loop the feedback times the last, at ${sampleRate} Hz`, async () => {
+      // The sum of the samples in one pass is the click times the loop's
+      // gain at DC, which is the feedback: the damping low-pass and the
+      // interpolation pass DC at a gain of 1. So the ring decays by the
+      // feedback each period, and T60 is -3 / log10(|feedback|) periods. A
+      // quiet click keeps the soft limiter in the loop out of the way.
+      const f0 = 220
+      const d = sampleRate / f0
+      const pass = (out, k) =>
+        out.subarray(Math.round((k - 0.5) * d), Math.round((k + 0.5) * d)).reduce((a, v) => a + v, 0)
+      for (const pot of [0, 0.1, 0.25, 0.4, 0.6, 0.75, 0.9, 1]) {
+        const fb = feedbackOf(pot)
+        const engine = await comb({ tune: knobFor(f0), feedback: pot, sampleRate })
+        const out = play(engine, click(sampleRate, 0.05, 0.5))
+        const first = pass(out, 1)
+        const second = pass(out, 2)
+        expect(Math.abs(first), `pot ${pot}`).toBeGreaterThan(0.4 * Math.abs(fb))
+        expect(Math.abs(first / 0.5 - fb), `pot ${pot}`).toBeLessThan(0.01 * Math.abs(fb) + 0.002)
+        expect(Math.abs(second / first - fb), `pot ${pot}`).toBeLessThan(0.01 * Math.abs(fb) + 0.002)
+      }
+    })
+  }
+
+  it('gives no ring with the Feedback knob at its center, or while IN2 is above 1 V', async () => {
+    const d = SR / 220
+    const after = (out) => out.subarray(Math.round(0.5 * d)).reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+    const center = play(await comb({ tune: knobFor(220), feedback: 0.5 }), click(SR, 0.05))
+    expect(center[0]).toBeGreaterThan(2)
+    expect(after(center)).toBe(0)
+    const open = play(await comb({ tune: knobFor(220) }), click(SR, 0.05))
+    expect(after(open)).toBeGreaterThan(1)
+    // The core smooths the feedback, so the gate takes hold at once but
+    // the knob would glide.
+    const kill = play(
+      await comb({ tune: knobFor(220) }),
+      click(SR, 0.05),
+      new Float32Array(Math.round(0.05 * SR)).fill(1.1),
+    )
+    expect(kill[0]).toBeGreaterThan(2)
+    expect(after(kill)).toBe(0)
+  })
+
+  // The hardware's sound is the reference. The firmware's loop low-pass had
+  // the coefficient 2 pi fc dt, clamped at 0.99, at 36,621 Hz; at any rate
+  // the core makes the cutoff in hertz that this coefficient gives at
+  // 36,621 Hz. The clamp holds every cutoff above 5,770 Hz, so damping up to
+  // 60 % (cutoffs from 14 kHz down to 5.8 kHz) gives the ring of no damping,
+  // at every rate.
+  it('gives the same ring at 0 to 60 % damping, and at 80 % shortens the high harmonics and barely the fundamental', async () => {
+    // The 13th harmonic of 220 Hz and the fundamental, from 0.05 to 0.35 s
+    // after a 5 V click. At 80 %, 3,040 Hz gave a coefficient of 0.52 at
+    // 36,621 Hz: a cutoff of 4.3 kHz. That takes 1.5 dB per pass from the
+    // 13th harmonic at 48 kHz (68 dB in 0.2 s) and 0.49 dB in 0.2 s from the
+    // fundamental at any rate. The int16 line adds up to 0.6 dB at 96 kHz,
+    // where the click is quieter.
+    const f0 = 220
+    async function drop(damp, sampleRate, k) {
+      const r = play(await comb({ tune: knobFor(f0), damp, sampleRate }), click(sampleRate, 0.4, 5))
+      const part = (a, b) => hann(r.subarray(Math.round(a * sampleRate), Math.round(b * sampleRate)))
+      const early = powerAt(part(0.05, 0.15), k * f0, sampleRate)
+      const late = powerAt(part(0.25, 0.35), k * f0, sampleRate)
+      expect(early).toBeGreaterThan(0)
+      return { db: 10 * Math.log10(early / late), r }
+    }
+    for (const sampleRate of [HW, SR, 96000]) {
+      const none = await drop(0, sampleRate, 13)
+      for (const damp of [3, 6]) {
+        const same = await drop(damp, sampleRate, 13)
+        expect(worstDiff(same.r, none.r), `${sampleRate} Hz, damp ${damp}`).toBe(0)
+      }
+      const high = (await drop(8, sampleRate, 13)).db - none.db
+      const low = (await drop(8, sampleRate, 1)).db - (await drop(0, sampleRate, 1)).db
+      expect(high, `${sampleRate} Hz`).toBeGreaterThan(15)
+      expect(Math.abs(low), `${sampleRate} Hz`).toBeLessThan(1.5)
+    }
+  })
+
+  it('decays the 13th harmonic at no damping as the hardware does, at 36,621 Hz and at 48 kHz', async () => {
+    // A ring at 220 Hz, tuned to a whole number of samples per period so
+    // that the line's interpolation takes almost nothing; no damping; a 5 V
+    // click. The low-pass at no damping has the hardware's coefficient, 0.99
+    // at 36,621 Hz, which is a cutoff of -ln(0.01) * 36,621 / (2 pi) =
+    // 26.8 kHz; at 48 kHz that cutoff is a coefficient of 0.97. With the
+    // feedback of 0.998 and the interpolation, the loop then takes 0.038 dB
+    // per pass from the 13th harmonic (2.9 kHz) at 36,621 Hz and 0.054 dB at
+    // 48 kHz: T60 7.1 s and 5.1 s (the int16 line moves these a little; 6.6 s
+    // and 5.6 s measured). The cutoff does not give the same response at
+    // both rates, as 26.8 kHz is above the Nyquist frequency of 48 kHz. The
+    // rule before this one put the cutoff at 14 kHz at every rate: the
+    // low-pass alone took 0.11 to 0.13 dB per pass, and the T60 was 2.7 s
+    // at 36,621 Hz and 2.6 s at 48 kHz (measured).
+    const t60 = {}
+    for (const sampleRate of [HW, SR]) {
+      const f0 = sampleRate / Math.round(sampleRate / 220)
+      const out = play(await comb({ tune: knobFor(f0), sampleRate }), click(sampleRate, 2.2, 5))
+      t60[sampleRate] = -60 / decayRate(out, 13 * f0, sampleRate, 0.1, 2.1)
+    }
+    const label = `T60 ${t60[HW].toFixed(2)} s at 36,621 Hz, ${t60[SR].toFixed(2)} s at 48 kHz`
+    expect(t60[HW], label).toBeGreaterThan(5)
+    expect(t60[SR], label).toBeGreaterThan(4)
+    expect(t60[SR] / t60[HW], label).toBeGreaterThan(0.7)
+    expect(t60[SR] / t60[HW], label).toBeLessThan(1)
+  })
+
+  it('stays bounded at full feedback of either sign, still moves after 10 s, and dies to exactly 0 V in silence', async () => {
+    // The feedback stops at 0.998 and the soft limiter in the loop has a
+    // gain of at most 1, so the comb never self-oscillates: with no input
+    // the ring ends. The int16 line ends it at exactly 0.
+    for (const pot of [0, 1]) {
+      const engine = await comb({ tune: knobFor(220), feedback: pot })
+      engine.setSource(CV, ...noise())
+      const r = renderJacks(engine, 10)
+      expect(span(r.ins[CV])).toBeGreaterThan(9)
+      expect(r.outs[0].every(Number.isFinite)).toBe(true)
+      expect(shareAbove(r.outs[0], 4.99), `pot ${pot}`).toBeLessThan(0.01)
+      const tail = r.outs[0].subarray(r.outs[0].length - SR / 2)
+      expect(span(tail), `pot ${pot}`).toBeGreaterThan(4)
+      expect(Math.abs(mean(tail)), `pot ${pot}`).toBeLessThan(0.1)
+      const quiet = play(engine, new Float32Array(12 * SR))
+      expect(span(quiet.subarray(0, SR)), `pot ${pot}`).toBeGreaterThan(0.1)
+      expect(
+        quiet.slice(-BLOCK).every((v) => v === 0),
+        `pot ${pot}`,
+      ).toBe(true)
+    }
+  })
+
+  it('stays silent from silence at full feedback', async () => {
+    for (const pot of [0, 1]) {
+      const out = play(await comb({ feedback: pot }), new Float32Array(2 * SR))
+      expect(out.every((v) => v === 0)).toBe(true)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`cuts notches at odd multiples of half the pitch in Feedforward, at ${sampleRate} Hz`, async () => {
+      // y = x + 0.998 x[n - d]: a notch where the delayed copy is half a
+      // period late, and +6 dB where it is a whole period late. The read
+      // used to come after the write, a sample short: at 2 kHz the notch sat
+      // 73 cents sharp at 48 kHz.
+      for (const knob of [0.5, 0.75, 1]) {
+        const f0 = tuneHz(knob)
+        const engine = await comb({ tune: knob, mode: FF, sampleRate })
+        expect(toneGainDb(engine, f0 / 2, sampleRate), `knob ${knob}`).toBeLessThan(-25)
+        expect(toneGainDb(engine, (3 * f0) / 2, sampleRate), `knob ${knob}`).toBeLessThan(-20)
+        expect(toneGainDb(engine, f0, sampleRate), `knob ${knob}`).toBeGreaterThan(5)
+      }
+    })
+  }
+
+  it('keeps the Feedforward notch on the tuned note with negative feedback and damping', async () => {
+    // With negative feedback the notch is at the tuned note. The Feedback
+    // ring drops an octave there, and the damping compensation used that
+    // lower note for every mode: the notch sat 13 cents sharp at 80% damping.
+    // A notch on the note is as deep 30 cents below it as 30 cents above.
+    const f0 = tuneHz(1)
+    const engine = await comb({ tune: 1, feedback: 0, mode: FF, damp: 8 })
+    const below = toneGainDb(engine, f0 * 2 ** (-30 / 1200), SR)
+    const above = toneGainDb(engine, f0 * 2 ** (30 / 1200), SR)
+    const on = toneGainDb(engine, f0, SR)
+    expect(on).toBeLessThan(Math.min(below, above))
+    // 0.35 dB apart with the notch on the note; 1.8 dB with the old rule.
+    expect(Math.abs(below - above)).toBeLessThan(1)
+  })
+
+  it('passes noise at an even level in Both, the nested all-pass, where Feedback peaks by tens of dB', async () => {
+    // A quiet input keeps the soft limiter out of the way. The damping
+    // low-pass in the loop would make Both a notch comb, so damping is 0.
+    const f0 = 220
+    const freqs = []
+    for (let f = 60; f < 8000; f *= 1.07) freqs.push(f)
+    for (const f of [1, 2, 3, 5].map((k) => k * f0)) freqs.push(f, f * 1.5)
+    async function spread(mode, pot) {
+      const engine = await comb({ tune: knobFor(f0), feedback: pot, mode })
+      engine.setSource(CV, ...noise(0.05))
+      renderJacks(engine, 0.5)
+      const r = renderJacks(engine, 4)
+      expect(span(r.ins[CV])).toBeGreaterThan(0.09)
+      const gains = freqs.map((f) => {
+        let pin = 0
+        let pout = 0
+        for (let a = 0; a + 8192 <= r.ins[CV].length; a += 8192) {
+          pin += powerAt(hann(r.ins[CV].subarray(a, a + 8192)), f, SR)
+          pout += powerAt(hann(r.outs[0].subarray(a, a + 8192)), f, SR)
+        }
+        return 10 * Math.log10(pout / pin)
+      })
+      return [Math.min(...gains), Math.max(...gains)]
+    }
+    for (const pot of [0, 0.75, 1]) {
+      const [lo, hi] = await spread(BOTH, pot)
+      expect(lo, `pot ${pot}`).toBeGreaterThan(-3)
+      expect(hi, `pot ${pot}`).toBeLessThan(3)
+    }
+    const [lo, hi] = await spread(FB, 1)
+    expect(hi - lo).toBeGreaterThan(20)
+  })
+
+  // The dry signal is the input after the firmware's input DC blocker.
+  it('passes the input with no change but the input DC blocker at mix 0', async () => {
+    for (const mode of [FB, FF, BOTH]) {
+      const engine = await comb({ mix: 0, mode })
+      engine.setSource(CV, ...noise())
+      const r = renderJacks(engine, 0.3)
+      expect(span(r.ins[CV])).toBeGreaterThan(9)
+      // The noise peaks at 5 V, and the blocker lifts a few peaks past the
+      // output clamp.
+      const want = inputDcBlock(r.ins[CV], SR).map((v) => rackClamp(v, -5, 5))
+      expect(worstDiff(r.outs[0], want), `mode ${mode}`).toBeLessThan(1e-4)
+    }
+  })
+
+  it('lights the LED with the ring, and puts it at exactly 0 after 10 s of silence', async () => {
+    // The LED level must reach 0, not stop on a subnormal number. The
+    // feedback, mix and damping smoothers snap the same way, but they do not
+    // reach the output when they are near 0, so no test here can see them.
+    // The LED shows the ring alone, on a square-root scale. This 1 V sine
+    // at full feedback lights it to 0.88 (measured); the first LED, which
+    // followed the whole wet signal, was above 0.9.
+    const engine = await comb({ tune: knobFor(220) })
+    const loud = play(engine, sineWave(220, 0.5, SR, 1))
+    expect(loud.lights.at(-1)).toBeGreaterThan(0.7)
+    play(engine, new Float32Array(BLOCK))
+    runSilent(engine, 10)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('plays on after a NaN on the audio input in Feedforward and in Both', async () => {
+    // The shared NaN test runs Feedback, the default mode. A NaN used to
+    // reach the line as a full-scale int16 value and stay in the LED level
+    // for good.
+    for (const mode of [FF, BOTH]) {
+      const engine = await comb({ tune: knobFor(220), feedback: 0.75, mode })
+      engine.setSource(CV, 'voltage', { volts: NaN })
+      const bad = renderJacks(engine, 0.1)
+      expect(bad.outs[0].every(Number.isFinite)).toBe(true)
+      expect(shareAbove(bad.outs[0], 4.9), `mode ${mode}`).toBe(0)
+      engine.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 2, mode: 0 })
+      renderJacks(engine, 0.3)
+      const r = renderJacks(engine, 0.3)
+      expect(span(r.outs[0]), `mode ${mode}`).toBeGreaterThan(1)
+      expect(shareAbove(r.outs[0], 4.9), `mode ${mode}`).toBe(0)
+      expect(Number.isFinite(engine.lights()[0]), `mode ${mode}`).toBe(true)
+    }
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Feedback, Feedforward, Both, Feedback', async () => {
+    const engine = await comb({ damp: 5 })
+    // The button's trigger starts uninitialized: one block with it up first.
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [FF, BOTH, FB]) {
+      press(engine)
+      expect(engine.settings()).toEqual([want, 0, 5])
+    }
+  })
+
+  it('sounds the mode that the button picked, and steps on from the mode that the setting picked', async () => {
+    // Negative feedback tuned to 400 Hz: at 400 Hz, Feedforward cuts a deep
+    // notch, Feedback dips by 1 / (1 + 0.998), about -6 dB, and Both passes
+    // it at 0 dB.
+    const engine = await comb({ tune: knobFor(400), feedback: 0 })
+    renderJacks(engine, BLOCK / SR)
+    press(engine)
+    expect(engine.settings()[0]).toBe(FF)
+    expect(toneGainDb(engine, 400)).toBeLessThan(-25)
+    engine.setSetting(MODE_SETTING, BOTH)
+    press(engine)
+    expect(engine.settings()[0]).toBe(FB)
+    expect(Math.abs(toneGainDb(engine, 400, SR, 0.5) - 20 * Math.log10(1 / 1.998))).toBeLessThan(0.5)
+  })
+
+  it('ignores a mode outside 0 to 2 and a damping outside 0 to 10', async () => {
+    const engine = await comb({ mode: BOTH, damp: 4 })
+    for (const v of [-1, 3]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DAMP_SETTING, v)
+    expect(engine.settings()).toEqual([BOTH, 0, 4])
+  })
+
+  it('clears the delay line and goes back to Feedback, Quantize on and 30 % damping on reset', async () => {
+    const engine = await comb({ mode: FF, damp: 8 })
+    engine.setSource(CV, ...noise())
+    expect(span(renderJacks(engine, 0.2).outs[0])).toBeGreaterThan(2)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([FB, 1, 3])
+    // A line that kept its audio would ring on in silence.
+    const out = play(engine, new Float32Array(4096))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // The tune and the mix have defaults above 0 (200 Hz and 0.5). A NaN
+    // clamped to 0 would give 20 Hz and a dry output. The core also keeps a
+    // NaN frequency out of the delay index, but the glue never passes it
+    // one, so no test here can see that.
+    const nan = await comb({ tune: 1, feedback: 1, mix: 1, quantize: 1, damp: 3 })
+    for (const c of [TUNE, FEEDBACK, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await comb({ tune: 0.5, feedback: 0.5, mix: 0.5, quantize: 1, damp: 3 })
+    nan.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 5, mode: 0 })
+    ref.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 5, mode: 0 })
+    const a = renderJacks(nan, 0.5)
+    const b = renderJacks(ref, 0.5)
+    expect(span(a.ins[CV])).toBeGreaterThan(9)
+    expect(worstDiff(a.outs[0], a.ins[CV])).toBeGreaterThan(0.5)
+    expect(worstDiff(a.outs[0], b.outs[0])).toBe(0)
+  })
+
+  // The LED shows the ring: |feedback * loop low-pass output|, the part
+  // that recirculates, smoothed by two 8 Hz one-poles; the light is the
+  // square root of 1.2 times (that less a floor of 0.008). A sawtooth and a
+  // seeded noise of our own, so that no test here depends on Math.random.
+  const sawWave = (hz, seconds, sampleRate = SR, volts = 5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * (2 * ((hz * i) / sampleRate - Math.floor((hz * i) / sampleRate)) - 1),
+    )
+  const meanLight = (out, fromBlock) => mean(out.lights.slice(fromBlock))
+  function seededNoise(seconds, sampleRate = SR, volts = 5) {
+    let state = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      state = (Math.imul(state, 1664525) + 1013904223) >>> 0
+      return volts * ((state / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  it('keeps the LED dark within 0.004 of the Feedback knob center, and lights it at 0.02 off, in each mode', async () => {
+    // The knob has no dead zone: one ADC count is 0.001 of it. Without the
+    // floor, a full-scale saw lit the LED to 0.046 at 0.002 off the center
+    // and 0.065 at 0.004 off. The largest smoothed |ring| at 0.004 off is
+    // 0.0054, under the floor of 0.008. At 0.02 off the LED reads 0.10 to
+    // 0.15 (measured).
+    for (const mode of [FB, FF, BOTH]) {
+      for (const [name, xs] of [
+        ['saw', sawWave(220, 1)],
+        ['noise', seededNoise(1)],
+      ]) {
+        expect(span(xs)).toBeGreaterThan(9.9)
+        for (const off of [-0.004, -0.002, 0.002, 0.004]) {
+          const out = play(await comb({ tune: knobFor(220), feedback: 0.5 + off, mode }), xs)
+          expect(Math.max(...out.lights), `mode ${mode} ${name} ${off}`).toBe(0)
+        }
+        for (const off of [-0.02, 0.02]) {
+          const out = play(await comb({ tune: knobFor(220), feedback: 0.5 + off, mode }), xs)
+          expect(out.lights.at(-1), `mode ${mode} ${name} ${off}`).toBeGreaterThan(0.05)
+        }
+      }
+    }
+  })
+
+  it('keeps the LED dark with the Feedback knob at its center, with a full-scale saw, in each mode', async () => {
+    // At zero feedback the comb adds no ring, so the LED is exactly 0
+    // however loud the input is. The first LED followed the whole wet
+    // signal: this saw held it at full brightness in every mode.
+    for (const mode of [FB, FF, BOTH]) {
+      const engine = await comb({ tune: knobFor(220), feedback: 0.5, mode })
+      const xs = sawWave(220, 1)
+      const out = play(engine, xs)
+      expect(span(xs)).toBeGreaterThan(9.9)
+      expect(span(out), `mode ${mode}`).toBeGreaterThan(5)
+      expect(Math.max(...out.lights), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`brightens the LED as the Feedback knob moves to either side, in each mode, at ${sampleRate} Hz`, async () => {
+      // A half-scale 220 Hz saw into a comb tuned to 220 Hz. The ring grows
+      // with |feedback| in every mode, so the LED rises from the center out
+      // to each end of the knob. Measured to the right, at knobs 0.7 and 1:
+      // 0.41 and 0.94 in Feedback and Both (one loop, one LED), 0.33 and
+      // 0.54 in Feedforward. To the left, a 220 Hz saw has no partial on the
+      // odd harmonics of 110 Hz, so the Feedback ring is weaker there: 0.37
+      // at the end. The smallest step is 0.02, from knob 0.1 to 0.
+      for (const mode of [FB, FF, BOTH]) {
+        const level = async (pot) => {
+          const engine = await comb({ tune: knobFor(220), feedback: pot, mode, sampleRate })
+          const out = play(engine, sawWave(220, 1.5, sampleRate, 2.5))
+          return meanLight(out, Math.round((1 * sampleRate) / BLOCK))
+        }
+        const right = []
+        const left = []
+        for (const step of [0, 1, 2, 3, 4, 5]) {
+          right.push(await level(0.5 + step / 10))
+          left.push(await level(0.5 - step / 10))
+        }
+        for (const side of [left, right]) {
+          expect(side[0], `mode ${mode}`).toBe(0)
+          for (let i = 1; i < side.length; i++)
+            expect(side[i], `mode ${mode} step ${i}: ${side.map((v) => v.toFixed(2))}`).toBeGreaterThan(
+              side[i - 1] + 0.01,
+            )
+        }
+        // Clearly lit but not pinned at a knob of 0.7, and near full at the
+        // end where the comb rings most.
+        expect(right[2], `mode ${mode}`).toBeGreaterThan(0.25)
+        expect(right[2], `mode ${mode}`).toBeLessThan(0.6)
+        expect(right[5], `mode ${mode}`).toBeGreaterThan(mode === FF ? 0.4 : 0.8)
+      }
+    })
+  }
+
+  it('fades the LED with the ring after the input stops, and goes dark when the ring has died', async () => {
+    // The two 8 Hz one-poles alone take the LED from 1 to below 1e-9 in
+    // 1 s (time constant 20 ms). At full feedback the ring itself lasts for
+    // seconds, so a LED still lit 1 s and 2 s after the input stops shows
+    // the ring (measured: 0.26 and 0.17). When the ring falls under the
+    // LED floor, the LED is 0 (measured: from 3.8 s on). At a knob of 0.75
+    // (feedback 0.5) the ring dies in a few periods: 0 at 0.5 s.
+    const after = async (pot) => {
+      const engine = await comb({ tune: knobFor(220), feedback: pot })
+      expect(play(engine, sawWave(220, 1)).lights.at(-1), `pot ${pot}`).toBeGreaterThan(0.5)
+      const out = play(engine, new Float32Array(8 * SR))
+      return (t) => out.lights[Math.round((t * SR) / BLOCK) - 1]
+    }
+    const full = await after(1)
+    expect(full(1)).toBeGreaterThan(0.15)
+    expect(full(2)).toBeGreaterThan(0.05)
+    expect(full(8)).toBe(0)
+    const mid = await after(0.75)
+    expect(mid(0.5)).toBe(0)
+  })
+
+  it('takes the LED dark within one block of a gate on IN2', async () => {
+    // The gate chokes the ring at once, and the core puts the LED at 0 on
+    // the first sample of the gate. The page reads the LED once per block.
+    const engine = await comb({ tune: knobFor(220), feedback: 1 })
+    const before = play(engine, sawWave(220, 1))
+    expect(before.lights.at(-1)).toBeGreaterThan(0.9)
+    const gate = new Float32Array(BLOCK).fill(5)
+    const after = play(engine, sawWave(220, BLOCK / SR), gate)
+    expect(after.lights[0]).toBe(0)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`blinks the new mode's number on a press, 120 ms on and off, then shows the ring again, at ${sampleRate} Hz`, async () => {
+      // A press steps the mode and starts the blink: mode + 1 flashes at
+      // full brightness, 120 ms each, each followed by 120 ms dark (the last
+      // too). The page reads the LED once per block,
+      // so each phase is 120 ms to within one block. A ring under it lights
+      // the LED at a level between 0 and 1, so the blink shows as runs of
+      // exactly 1 and exactly 0 in the trace, and the ring comes back after.
+      const block = BLOCK / sampleRate
+      const engine = await comb({ tune: knobFor(220), feedback: 0.8, sampleRate })
+      play(engine, sawWave(220, 1, sampleRate, 2.5))
+      for (const flashes of [2, 3, 1]) {
+        // Straight to the glue: the bench would hold the press until its
+        // own next block.
+        engine.wm.wm_set_control(MODE, 1)
+        const pressed = play(engine, sawWave(220, block, sampleRate, 2.5))
+        engine.wm.wm_set_control(MODE, 0)
+        const rest = play(engine, sawWave(220, 1, sampleRate, 2.5))
+        const trace = [...pressed.lights, ...rest.lights]
+        // Runs of equal values from the press on, while the LED is exactly
+        // 0 or 1.
+        const runs = []
+        let i = 0
+        while (i < trace.length && (trace[i] === 0 || trace[i] === 1)) {
+          let j = i
+          while (j < trace.length && trace[j] === trace[i]) j++
+          runs.push({ v: trace[i], n: j - i })
+          i = j
+        }
+        expect(
+          runs.map((r) => r.v),
+          `${flashes} flashes`,
+        ).toEqual(Array.from({ length: 2 * flashes }, (_, k) => (k % 2 ? 0 : 1)))
+        for (const r of runs)
+          expect(Math.abs(r.n * block - 0.12), `${flashes} flashes: ${runs.map((x) => x.n)}`).toBeLessThanOrEqual(block)
+        expect(trace[i]).toBeGreaterThan(0.2)
+        expect(trace[i]).toBeLessThan(0.9)
+        expect(engine.settings()[0]).toBe(flashes - 1)
+      }
+    })
+  }
+
+  it('counts the flashes as dark gaps over a ring that is already lit', async () => {
+    // At full feedback a full-scale saw lights the LED to 0.76 or more in
+    // every mode, so a flash at 1 barely shows. The dark phase after each
+    // flash, the last one too, makes the count read as n dark gaps. Without
+    // the dark phase after the last flash, one flash showed no gap at all.
+    const engine = await comb({ tune: knobFor(220), feedback: 1 })
+    play(engine, sawWave(220, 1))
+    for (const flashes of [2, 3, 1]) {
+      engine.wm.wm_set_control(MODE, 1)
+      const pressed = play(engine, sawWave(220, BLOCK / SR))
+      engine.wm.wm_set_control(MODE, 0)
+      const rest = play(engine, sawWave(220, 1.5))
+      const trace = [...pressed.lights, ...rest.lights]
+      expect(trace.at(-1), `${flashes} flashes`).toBeGreaterThan(0.7)
+      const gaps = trace.filter((v, k) => v === 0 && trace[k - 1] !== 0).length
+      expect(gaps, `${flashes} flashes`).toBe(flashes)
+    }
+  })
+
+  it('does not blink when the Mode setting changes', async () => {
+    // The page shows the setting, so only the button blinks the LED.
+    const engine = await comb({ tune: knobFor(220), feedback: 0.5 })
+    play(engine, new Float32Array(BLOCK))
+    engine.setSetting(MODE_SETTING, BOTH)
+    const out = play(engine, new Float32Array(SR / 2))
+    expect(Math.max(...out.lights)).toBe(0)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-freq-shifter'))('mod2-freq-shifter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-freq-shifter')
+  const [SHIFT, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [RANGE, SIDEBAND] = [0, 1]
+  const [R20, R200, R1000] = [0, 1, 2]
+  const RANGE_HZ = [20, 200, 1000]
+  const sine = (pitch = 1000, level = 1) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const saw = (pitch = 200, level = 1) => ['audio', { wave: 0, pitch, level, mode: 0 }]
+
+  // sc::freqShifterShiftHz, as the core's comment states it: a dead band of
+  // 0.02 each side of the center, then a signed square law out to the range.
+  // knobFor() inverts it.
+  function shiftHz(knob, rangeHz) {
+    const v = Math.min(Math.max(knob, 0), 1) * 2 - 1
+    if (Math.abs(v) < 0.02) return 0
+    const s = (v > 0 ? v - 0.02 : v + 0.02) / 0.98
+    return s * Math.abs(s) * rangeHz
+  }
+  function knobFor(hz, rangeHz) {
+    if (hz === 0) return 0.5
+    const s = Math.sign(hz) * Math.sqrt(Math.abs(hz) / rangeHz)
+    return (s * 0.98 + Math.sign(hz) * 0.02 + 1) / 2
+  }
+  // sc::freqShifterFeedback: the knob times 0.98.
+  const loopGain = (knob) => knob * 0.98
+
+  // The wasm on the bench. run() returns the span it ran: the CV input, the
+  // output and the LED after each block.
+  async function shifter({
+    shift = 0.5,
+    feedback = 0,
+    mix = 1,
+    range = R1000,
+    sideband = 0,
+    presses = 0,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    const dry = dryMirror(sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      r.dry = new Float32Array(blocks * BLOCK)
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(SHIFT, shift)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(RANGE, range)
+    engine.setSetting(SIDEBAND, sideband)
+    engine.setSource(CV, ...source)
+    // Each press steps the range. The button's trigger must see the button
+    // up for one block before the first press.
+    run(BLOCK / sampleRate)
+    for (let i = 0; i < presses; i++) {
+      engine.setControl(MODE, 1)
+      run(BLOCK / sampleRate)
+      engine.setControl(MODE, 0)
+      run(BLOCK / sampleRate)
+    }
+    // The core glides the shift to its target in about 0.1 s, and the
+    // allpass network settles in less.
+    run(0.3)
+    return { engine, run }
+  }
+
+  // The amplitude of one frequency, in volts. A window of exactly one second
+  // puts every whole-hertz frequency on a Goertzel bin, so a strong tone
+  // does not leak into its neighbors.
+  const second = (xs, sampleRate = SR) => xs.subarray(0, sampleRate)
+  const amplitudeAt = (xs, freq, sampleRate = SR) => 2 * Math.sqrt(powerAt(second(xs, sampleRate), freq, sampleRate))
+  const dB = (a, b) => 20 * Math.log10(a / b)
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  it('starts with the audio source on the CV jack', () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+  })
+
+  // The host measurements of the core put the unwanted sideband 47 dB or
+  // more below the wanted one at 44.1 and 48 kHz, from 100 Hz to 10 kHz.
+  // The bound leaves a margin. Before the Hilbert fix it was 17 dB at 1 kHz
+  // and 4 dB at 5 kHz.
+  for (const sampleRate of [SR, 44100]) {
+    for (const hz of [100, -100]) {
+      it(`moves a sine ${hz > 0 ? 'up' : 'down'} by 100 Hz and keeps the other sideband 40 dB down, at ${sampleRate} Hz`, async () => {
+        for (const f of [200, 1000, 5000, 10000]) {
+          const { run } = await shifter({ shift: knobFor(hz, 200), range: R200, source: sine(f), sampleRate })
+          const r = run(1)
+          const input = amplitudeAt(r.input, f, sampleRate)
+          expect(input, `${f} Hz`).toBeGreaterThan(0.99)
+          const wanted = amplitudeAt(r.out, f + hz, sampleRate)
+          expect(Math.abs(wanted / input - 1), `${f} Hz`).toBeLessThan(0.03)
+          expect(dB(amplitudeAt(r.out, f - hz, sampleRate), wanted), `${f} Hz`).toBeLessThan(-40)
+          expect(dB(amplitudeAt(r.out, f, sampleRate), wanted), `${f} Hz`).toBeLessThan(-40)
+        }
+      })
+    }
+  }
+
+  for (const knob of [0, 0.2, 0.4, 0.6, 0.8, 1]) {
+    const hz = shiftHz(knob, 1000)
+    it(`shifts by ${hz.toFixed(1)} Hz with the shift knob at ${knob} in the +/-1 kHz range`, async () => {
+      const { run } = await shifter({ shift: knob, source: sine(2000) })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 2000)).toBeGreaterThan(0.99)
+      // The shift is not a whole number of hertz, so the tone falls between
+      // bins: compare with the nearest bin and allow for the spread.
+      const want = Math.round(2000 + hz)
+      expect(amplitudeAt(r.out, want)).toBeGreaterThan(0.6)
+      if (hz !== 0) expect(amplitudeAt(r.out, 2000)).toBeLessThan(0.05)
+    })
+  }
+
+  // A shift under 1 Hz is too slow for a one-second window, but the LED
+  // follows the carrier: count its turns.
+  for (const knob of [0.55, 0.6]) {
+    const hz = shiftHz(knob, 20)
+    it(`turns the carrier at ${hz.toFixed(3)} Hz with the shift knob at ${knob} in the +/-20 Hz range`, async () => {
+      const { run } = await shifter({ shift: knob, range: R20 })
+      const lights = run(30).lights
+      expect(Math.max(...lights) - Math.min(...lights)).toBeGreaterThan(0.9)
+      expect(Math.abs(risingEdges(lights, 0.5).length - hz * 30)).toBeLessThanOrEqual(1)
+    })
+  }
+
+  it('passes the input through at 0 Hz: the same level and no new frequencies', async () => {
+    const at = (await shifter({ shift: 0.5, source: sine(440) })).run(1)
+    const inBand = (await shifter({ shift: 0.505, source: sine(440) })).run(1)
+    expect(amplitudeAt(at.input, 440)).toBeGreaterThan(0.99)
+    expect(Math.abs(amplitudeAt(at.out, 440) / amplitudeAt(at.input, 440) - 1)).toBeLessThan(0.02)
+    expect(Math.abs(rms(at.out) / rms(at.input) - 1)).toBeLessThan(0.02)
+    expect(worstDiff(at.out, inBand.out)).toBeLessThan(1e-6)
+  })
+
+  for (const hz of [20, -20]) {
+    it(`shifts by ${hz} Hz with the knob fully ${hz > 0 ? 'right' : 'left'} in the +/-20 Hz range`, async () => {
+      const { run } = await shifter({ shift: hz > 0 ? 1 : 0, range: R20, source: sine(500) })
+      const r = run(1)
+      expect(amplitudeAt(r.input, 500)).toBeGreaterThan(0.99)
+      expect(Math.abs(amplitudeAt(r.out, 500 + hz) - 1)).toBeLessThan(0.03)
+      expect(amplitudeAt(r.out, 500 - hz)).toBeLessThan(0.01)
+    })
+  }
+
+  it("keeps the spacing of a saw's partials in hertz: a shifter, not a pitch shifter", async () => {
+    // A 200 Hz saw shifted up 50 Hz has partials at 250, 450 and 650 Hz,
+    // still 200 Hz apart, each at the saw's 2 / (pi n) of its level. A pitch
+    // shifter would put them at 250, 500 and 750 Hz.
+    const { run } = await shifter({ shift: knobFor(50, 200), range: R200, source: saw(200) })
+    const r = run(1)
+    expect(amplitudeAt(r.input, 200)).toBeGreaterThan(0.6)
+    for (const n of [1, 2, 3]) {
+      const a = amplitudeAt(r.out, 200 * n + 50)
+      expect(Math.abs(a / (2 / (Math.PI * n)) - 1), `partial ${n}`).toBeLessThan(0.05)
+    }
+    for (const f of [200, 400, 500, 750]) expect(amplitudeAt(r.out, f), `${f} Hz`).toBeLessThan(0.01)
+  })
+
+  it('flips the shift while IN1 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await shifter({ shift: knobFor(100, 200), range: R200 })
+    engine.setSource(IN1, 'voltage', { volts: 1.1 })
+    run(0.3)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 900)).toBeGreaterThan(0.95)
+    expect(amplitudeAt(r.out, 1100)).toBeLessThan(0.01)
+    engine.setSource(IN1, 'voltage', { volts: 1 })
+    run(0.3)
+    r = run(1)
+    expect(amplitudeAt(r.out, 1100)).toBeGreaterThan(0.95)
+    expect(amplitudeAt(r.out, 900)).toBeLessThan(0.01)
+  })
+
+  // The Sideband setting s blends the up and the down outputs: (1 - s) of
+  // the up one and s of the down one.
+  for (const [step, up, down] of [
+    [0, 1, 0],
+    [1, 0.75, 0.25],
+    [2, 0.5, 0.5],
+    [3, 0.25, 0.75],
+    [4, 0, 1],
+  ]) {
+    it(`gives ${up} of the input at +100 Hz and ${down} at -100 Hz with the Sideband setting at ${step * 25}%`, async () => {
+      const { engine, run } = await shifter({ shift: knobFor(100, 200), range: R200, sideband: step })
+      expect(engine.settings()).toEqual([R200, step])
+      const r = run(1)
+      expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.99)
+      expect(Math.abs(amplitudeAt(r.out, 1100) - up)).toBeLessThan(0.02)
+      expect(Math.abs(amplitudeAt(r.out, 900) - down)).toBeLessThan(0.02)
+    })
+  }
+
+  it('ignores a Range or Sideband setting outside its list', async () => {
+    const { engine } = await shifter({ range: R200, sideband: 3 })
+    for (const v of [-1, 3]) engine.setSetting(RANGE, v)
+    for (const v of [-1, 5]) engine.setSetting(SIDEBAND, v)
+    expect(engine.settings()).toEqual([R200, 3])
+  })
+
+  it('steps the range with the button, and the button and the setting share it', async () => {
+    // From +/-1 kHz, one press wraps to +/-20 Hz: the knob fully right then
+    // shifts by 20 Hz.
+    const { engine, run } = await shifter({ shift: 1, presses: 1, source: sine(500) })
+    expect(engine.settings()[RANGE]).toBe(R20)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 500)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 520)).toBeGreaterThan(0.95)
+    // The setting picks +/-200 Hz; the next press goes on from there.
+    engine.setSetting(RANGE, R200)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(0.3)
+    expect(engine.settings()[RANGE]).toBe(R1000)
+    r = run(1)
+    expect(amplitudeAt(r.out, 1500)).toBeGreaterThan(0.95)
+  })
+
+  it('goes back to +/-1 kHz and up on reset', async () => {
+    const { engine, run } = await shifter({ shift: 1, range: R20, sideband: 4, source: sine(500) })
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([R1000, 0])
+    run(0.3)
+    const r = run(1)
+    expect(amplitudeAt(r.out, 1500)).toBeGreaterThan(0.95)
+  })
+
+  it('gives copies at f + n * shift with feedback, each smaller by the loop gain', async () => {
+    // A quiet input keeps the soft limiter in its linear part.
+    for (const knob of [0.5, 0.75]) {
+      const { run } = await shifter({ shift: knobFor(100, 200), range: R200, feedback: knob, source: sine(1000, 0.5) })
+      run(0.5)
+      const r = run(1)
+      expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.49)
+      const copies = [1, 2, 3, 4].map((n) => amplitudeAt(r.out, 1000 + 100 * n))
+      expect(copies[0]).toBeGreaterThan(0.45)
+      for (let n = 1; n < copies.length; n++) {
+        expect(Math.abs(copies[n] / copies[n - 1] / loopGain(knob) - 1), `knob ${knob} copy ${n + 1}`).toBeLessThan(0.1)
+      }
+    }
+  })
+
+  it('stays bounded at full feedback and still moves after 10 s', async () => {
+    const { run } = await shifter({ shift: knobFor(200, 1000), feedback: 1, source: sine(440, 5) })
+    run(10)
+    const r = run(1)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    expect(r.out.every(Number.isFinite)).toBe(true)
+    expect(span(r.out)).toBeGreaterThan(5)
+    // The output clamp holds a NaN or a runaway at +/-5 V.
+    expect(shareAbove(r.out, 4.99)).toBeLessThan(0.01)
+  })
+
+  // Near half the rate the Hilbert pair is not in quadrature, so a tone at
+  // fs/2 - shift came back round the loop with a gain above 1, and full
+  // feedback held it for good: 2.2 V RMS at 23.7 kHz with a 325 Hz shift at
+  // 48 kHz. A zero at half the rate in the loop stops it.
+  for (const [sampleRate, shifts] of [
+    [SR, [300, 315, 325, 335]],
+    [44100, [285, 295, 305]],
+  ]) {
+    it(`goes silent after the input stops at full feedback, with up shifts near ${shifts[0]} Hz at ${sampleRate} Hz`, async () => {
+      for (const hz of shifts) {
+        const { engine, run } = await shifter({ shift: knobFor(hz, 1000), feedback: 1, source: sine(440), sampleRate })
+        const playing = run(1)
+        expect(span(playing.input), `${hz} Hz`).toBeGreaterThan(1.9)
+        expect(span(playing.out), `${hz} Hz`).toBeGreaterThan(1)
+        engine.setSource(CV, 'off')
+        run(2)
+        expect(rms(run(1).out), `${hz} Hz`).toBeLessThan(1e-3)
+      }
+    })
+  }
+
+  it('passes the input with no change at mix 0', async () => {
+    const { run } = await shifter({ shift: 0.9, feedback: 0.7, mix: 0, source: saw(200, 5) })
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+  })
+
+  it('passes the dry input while IN2 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await shifter({ shift: 0.9, feedback: 0.7, source: saw(200, 5) })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    let r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(9.9)
+    // The input after the input DC blocker, as on the firmware.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    r = run(0.5)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(1)
+  })
+
+  it('blinks the LED with a 2 Hz shift', async () => {
+    const { run } = await shifter({ shift: knobFor(2, 20), range: R20 })
+    const r = run(2)
+    expect(Math.min(...r.lights)).toBeLessThan(0.01)
+    expect(Math.max(...r.lights)).toBeGreaterThan(0.99)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Shift fully right (+1 kHz) and mix 0 (dry). The defaults are 0 Hz and
+    // full mix: the output is then the input through the allpass network,
+    // at the input's frequency but not equal to it. A NaN clamped to 0 would
+    // give a dry output, and one clamped to 1 a tone at 2 kHz.
+    const { engine, run } = await shifter({ shift: 1, mix: 0 })
+    engine.wm.wm_set_control(SHIFT, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.3)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(0.99)
+    expect(Math.abs(amplitudeAt(r.out, 1000) - 1)).toBeLessThan(0.02)
+    expect(amplitudeAt(r.out, 2000)).toBeLessThan(0.01)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(0.1)
+  })
+
+  // The last block in this file runs every effect at its defaults. This one
+  // puts a NaN into each range and sideband with feedback, where a NaN that
+  // got into the allpass states would circulate.
+  it('plays on after a NaN on the input in each range and sideband, with feedback', async () => {
+    for (const range of [R20, R200, R1000]) {
+      for (const sideband of [0, 2, 4]) {
+        const label = `range ${RANGE_HZ[range]} Hz, sideband ${sideband}`
+        const { engine, run } = await shifter({ shift: 0.8, feedback: 0.9, range, sideband, source: sine(440, 5) })
+        engine.setSource(CV, 'voltage', { volts: NaN })
+        const bad = run(0.1)
+        expect(bad.out.every(Number.isFinite), label).toBe(true)
+        expect(shareAbove(bad.out.subarray(bad.out.length / 2), 4.9), label).toBeLessThan(0.01)
+        engine.setSource(CV, ...sine(440, 5))
+        run(0.5)
+        const r = run(0.5)
+        expect(span(r.input), label).toBeGreaterThan(9.9)
+        expect(span(r.out), label).toBeGreaterThan(1)
+        expect(shareAbove(r.out, 4.99), label).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  // The core also snaps each allpass state, smoother and the feedback DC
+  // blocker to 0 in silence, so that none of them sits in the subnormal
+  // range. With steady controls that changes no output sample, so no test
+  // here can see it; the host measurement found all 32 allpass states
+  // subnormal after 60 s of silence before the fix, and none after.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-karplus'))('mod2-karplus behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-karplus')
+  const [PITCH, DAMP, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, COLOUR_SETTING] = [0, 1]
+  const [PLUCK, BOW, DRONE] = [0, 1, 2]
+
+  // The hardware's rate, 150 MHz / 4096.
+  const HW = 150e6 / 4096
+
+  // The pitch knob, as the core's comments state it: A1 (55 Hz) at 0, 48
+  // semitones up to A5 (880 Hz) at 1.
+  const knobFor = (semis) => semis / 48
+  const noteHz = (semis) => 55 * 2 ** (semis / 12)
+
+  async function karplus({ semis = 24, damp = 0.5, mix = 1, mode = PLUCK, colour = 5, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(PITCH, knobFor(semis))
+    engine.setControl(DAMP, damp)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(COLOUR_SETTING, colour)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources:
+  // `jacks` maps an input index to an array, and a missing jack stays at 0 V.
+  // Returns the output and the LED after each block.
+  function play(engine, length, jacks = {}) {
+    const out = new Float32Array(length)
+    const lights = []
+    for (let i = 0; i < length; i += BLOCK) {
+      const n = Math.min(BLOCK, length - i)
+      for (const j of [IN1, IN2, CV]) {
+        engine.inputs[j].buf.fill(0)
+        if (jacks[j]) engine.inputs[j].buf.set(jacks[j].subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // A 1 ms, 10 V pulse on IN1 at each of `at` (sample indices), in an array
+  // of `length` samples.
+  function pulses(length, at, sampleRate = SR) {
+    const xs = new Float32Array(length)
+    for (const a of at) xs.fill(10, a, a + Math.round(0.001 * sampleRate))
+    return xs
+  }
+
+  // One pluck: one block at 0 V first (the trigger starts uninitialized, as
+  // in Rack), then a pulse. Returns the output from the pulse on.
+  function pluck(engine, seconds, sampleRate = SR, jacks = {}) {
+    play(engine, BLOCK)
+    const length = Math.round(seconds * sampleRate)
+    return play(engine, length, { [IN1]: pulses(length, [0], sampleRate), ...jacks })
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+  const peakAbs = (xs) => xs.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const largestStep = (xs) => {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  // The ring after one pluck, from 3 periods after it (past the noise
+  // burst) to the end of the last period that is no more than 40 dB below
+  // the 4th, and at most max(0.5 s, 120 periods) long. A low note needs the
+  // long window: in 40 periods (0.73 s at A1), the peak of a bright A1 sat
+  // 4 cents off the note.
+  function ring(out, hz, sampleRate) {
+    const period = sampleRate / hz
+    const energy = (k) => {
+      let e = 0
+      for (let i = Math.round(k * period); i < Math.round((k + 1) * period); i++) e += out[i] * out[i]
+      return e
+    }
+    const first = energy(3)
+    const last = Math.min(Math.floor(out.length / period), 3 + Math.ceil(Math.max(0.5 * hz, 120)))
+    let end = 4
+    while (end < last && energy(end) > first * 1e-4) end++
+    return out.subarray(Math.round(3 * period), Math.round(end * period))
+  }
+
+  // Power at `hz`, in dB, in windows of `win` seconds from `from` to `to`
+  // seconds; returns the slope of a straight-line fit in dB per second.
+  function decayRate(out, hz, sampleRate, from, to, win = 0.1) {
+    const xs = []
+    const ys = []
+    const n = Math.round(win * sampleRate)
+    for (let t = from; t + win <= to + 1e-9; t += win) {
+      const a = Math.round(t * sampleRate)
+      xs.push(t + win / 2)
+      ys.push(10 * Math.log10(powerAt(out.subarray(a, a + n), hz, sampleRate)))
+    }
+    const mx = mean(xs)
+    const my = mean(ys)
+    let num = 0
+    let den = 0
+    xs.forEach((x, i) => {
+      num += (x - mx) * (ys[i] - my)
+      den += (x - mx) ** 2
+    })
+    return num / den
+  }
+
+  it('starts with a clock on IN1 and the audio jack off, at Pluck and 50 % color, and plucks on the first beat', async () => {
+    expect(initialSourceKind(desc.inputs[IN1])).toBe('clock')
+    expect(initialSourceKind(desc.inputs[CV])).toBe('off')
+    expect(desc.inputs[CV].kind).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([PLUCK, 5])
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    // The clock is high at sample 0, and the trigger starts uninitialized, so
+    // the first pluck comes on the second beat, 0.5 s in at 120 BPM.
+    const { outs } = renderAll(engine, 1)
+    const out = outs[0]
+    expect(peakAbs(out.subarray(0, SR / 2 - BLOCK))).toBe(0)
+    expect(span(out.subarray(SR / 2, SR))).toBeGreaterThan(1)
+  })
+
+  // The loop is the line plus the delay of the damping low-pass, less the
+  // lead of the DC blocker. The core corrects the line for both. Before, A1
+  // rang 55 cents sharp and A5 at 90 % damping 80 cents flat at 36,621 Hz,
+  // the hardware's rate.
+  for (const sampleRate of [HW, 44100, SR, 96000]) {
+    it(`rings within 1.5 cents of the note from A1 to A5 at 0, 50 % and 90 % damping, at ${sampleRate} Hz`, async () => {
+      for (const damp of [0, 0.5, 0.9]) {
+        for (const semis of [0, 12, 24, 36, 48]) {
+          const want = noteHz(semis)
+          const engine = await karplus({ semis, damp, colour: 10, sampleRate })
+          const r = ring(pluck(engine, Math.max(0.6, 125 / want), sampleRate), want, sampleRate)
+          const label = `damp ${damp}, A${1 + semis / 12}`
+          expect(span(r), label).toBeGreaterThan(0.05)
+          const c = cents(peakHz(r, want, sampleRate), want)
+          expect(Math.abs(c), `${label}: ${c.toFixed(2)} cents`).toBeLessThan(1.5)
+        }
+      }
+    })
+  }
+
+  it('rings within 0.75 cents of D#5 and F#5 at 90 % damping, where the ring decays fast', async () => {
+    // A fast decay moves the ring's pitch: the core takes the low-pass delay
+    // on the circle of the decay, not on the unit circle. Taken on the unit
+    // circle, these notes rang 1 to 2 cents flat.
+    for (const sampleRate of [SR, 44100]) {
+      for (const semis of [42, 45]) {
+        const want = noteHz(semis)
+        const engine = await karplus({ semis, damp: 0.9, colour: 10, sampleRate })
+        const r = ring(pluck(engine, 0.6, sampleRate), want, sampleRate)
+        expect(span(r)).toBeGreaterThan(0.05)
+        const c = cents(peakHz(r, want, sampleRate), want)
+        expect(Math.abs(c), `${sampleRate} Hz, ${semis} semitones: ${c.toFixed(2)} cents`).toBeLessThan(0.75)
+      }
+    }
+  })
+
+  it('decays at the same rate at 36,621 Hz, 44.1, 48 and 96 kHz', async () => {
+    // The DC blocker in the loop sets the decay of a low note with little
+    // damping. Its corner used to be a fixed alpha, so it moved with the
+    // rate: the fundamental of A1 rang for 6.0 s (T60) at 36,621 Hz and 2.0 s
+    // at 96 kHz, a ratio of 3. Now the corner is set in hertz, and the
+    // blocker has the hardware's gain above its corner at every rate. The
+    // fastest and the slowest decay here are at most 1.19 apart (A1, 36,621
+    // Hz against 48 kHz): the int16 line's truncation, which sets much of a
+    // quiet low note's decay, does not act the same at every rate. A corner
+    // that moves with the rate again gives a ratio near 3.
+    const rates = []
+    for (const sampleRate of [HW, 44100, SR, 96000]) {
+      for (const semis of [0, 12, 24]) {
+        const engine = await karplus({ semis, damp: 0, colour: 10, sampleRate })
+        const out = pluck(engine, 1.6, sampleRate)
+        expect(span(out.subarray(Math.round(1.4 * sampleRate))), `${sampleRate} Hz`).toBeGreaterThan(0.01)
+        rates.push({ sampleRate, semis, rate: decayRate(out, noteHz(semis), sampleRate, 0.1, 1.5) })
+      }
+    }
+    for (const semis of [0, 12, 24]) {
+      const r = rates.filter((x) => x.semis === semis).map((x) => x.rate)
+      expect(Math.max(...r), `A${1 + semis / 12}: ${r.map((x) => x.toFixed(1))}`).toBeLessThan(0)
+      expect(Math.min(...r) / Math.max(...r), `A${1 + semis / 12}: ${r.map((x) => x.toFixed(1))}`).toBeLessThan(1.35)
+    }
+  })
+
+  it('rings A3 at no damping as long as the hardware does, at 36,621 Hz and at 48 kHz', async () => {
+    // The hardware's sound is the reference. At no damping the loop has the
+    // first firmware's filters: the low-pass coefficient 0.99 at 36,621 Hz
+    // (the same cutoff in hertz at any rate), and the DC blocker's gain of
+    // 2 / (1 + 0.998) = 1.001 above its corner at every rate. With the
+    // feedback of 0.9997, the loop's linear gain at A3 is within 0.001 of
+    // 1, so the int16 line's truncation sets most of the decay: the
+    // fundamental's T60 is 18.1 s at 36,621 Hz and 18.0 s at 48 kHz
+    // (measured, 0.2 to 3 s after the pluck). The rule before this one gave
+    // the blocker a gain of 1 and put the cutoffs in hertz as they read:
+    // the loop took 0.013 dB more per pass at A3, and the T60 was 8.5 s at
+    // 36,621 Hz and 8.3 s at 48 kHz (measured).
+    const t60 = {}
+    for (const sampleRate of [HW, SR]) {
+      const out = pluck(await karplus({ semis: 24, damp: 0, colour: 10, sampleRate }), 3.2, sampleRate)
+      t60[sampleRate] = -60 / decayRate(out, noteHz(24), sampleRate, 0.2, 3.0)
+    }
+    const label = `T60 ${t60[HW].toFixed(2)} s at 36,621 Hz, ${t60[SR].toFixed(2)} s at 48 kHz`
+    expect(t60[HW], label).toBeGreaterThan(14)
+    expect(t60[SR], label).toBeGreaterThan(14)
+    expect(Math.abs(Math.log(t60[SR] / t60[HW])), label).toBeLessThan(Math.log(1.1))
+  })
+
+  it('shortens the ring with damping, the high harmonics most', async () => {
+    const f0 = noteHz(24)
+    async function rates(damp) {
+      const out = pluck(await karplus({ semis: 24, damp, colour: 10 }), 0.6)
+      return [1, 4].map((k) => decayRate(out, k * f0, SR, 0.02, 0.12, 0.02))
+    }
+    const [low1, low4] = await rates(0.2)
+    const [high1, high4] = await rates(0.8)
+    // Rates are negative, in dB per second.
+    expect(low1).toBeLessThan(0)
+    expect(high1).toBeLessThan(low1 - 10)
+    expect(high4 - low4).toBeLessThan(high1 - low1 - 20)
+  })
+
+  it('stops the string while IN2 is above 1 V', async () => {
+    for (const semis of [12, 24]) {
+      const length = Math.round(1.2 * SR)
+      const gate = new Float32Array(length).fill(5, Math.round(0.3 * SR))
+      const open = pluck(await karplus({ semis, damp: 0.2 }), 1.2)
+      const muted = pluck(await karplus({ semis, damp: 0.2 }), 1.2, SR, { [IN2]: gate })
+      const tail = (xs) => xs.subarray(Math.round(1.1 * SR))
+      expect(span(muted.subarray(0, Math.round(0.3 * SR)))).toBeGreaterThan(1)
+      expect(span(tail(open)), `A${1 + semis / 12}`).toBeGreaterThan(0.1)
+      expect(peakAbs(tail(muted)), `A${1 + semis / 12}`).toBe(0)
+    }
+  })
+
+  it('decays a pluck to exactly 0 V in Pluck and in Drone, Drone ringing longer at full damping', async () => {
+    // Drone's feedback is near 1, but the loop's filters take more than that
+    // from each pass, so the string does not sustain on its own.
+    const stop = (xs) => {
+      let i = xs.length - 1
+      while (i > 0 && xs[i] === 0) i--
+      return i / SR
+    }
+    const outs = {}
+    for (const mode of [PLUCK, DRONE]) {
+      outs[mode] = pluck(await karplus({ semis: 24, damp: 1, mode }), 3)
+      expect(span(outs[mode].subarray(0, SR / 10)), `mode ${mode}`).toBeGreaterThan(1)
+      expect(
+        outs[mode].slice(-SR / 2).every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+    }
+    expect(stop(outs[DRONE])).toBeGreaterThan(1.2 * stop(outs[PLUCK]))
+  })
+
+  it('sings in Bow while audio drives it, louder than in Pluck, and stays bounded and still moving after 10 s', async () => {
+    const levels = {}
+    for (const mode of [PLUCK, BOW, DRONE]) {
+      const engine = await karplus({ semis: 24, damp: 0, mode })
+      engine.setSource(CV, 'audio', { wave: 0, pitch: 110, level: 5, mode: 0 })
+      const r = renderJacks(engine, 10)
+      expect(span(r.ins[CV])).toBeGreaterThan(9.9)
+      const out = r.outs[0]
+      expect(out.every(Number.isFinite)).toBe(true)
+      expect(shareAbove(out, 4.99), `mode ${mode}`).toBe(0)
+      const tail = out.subarray(out.length - SR / 2)
+      expect(span(tail), `mode ${mode}`).toBeGreaterThan(2)
+      expect(Math.abs(mean(tail)), `mode ${mode}`).toBeLessThan(0.1)
+      levels[mode] = rms(tail)
+      // Silence on the jack lets the string die out, to exactly 0 V.
+      const quiet = play(engine, 10 * SR)
+      expect(
+        quiet.slice(-BLOCK).every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+    }
+    expect(levels[BOW]).toBeGreaterThan(1.2 * levels[PLUCK])
+  })
+
+  it('rings at the tuned pitch from noise on the CV jack, with no trigger', async () => {
+    // Noise of our own, from a fixed seed: the bench's noise source differs
+    // on each run.
+    let seed = 1
+    const noise = Float32Array.from({ length: Math.round(1.5 * SR) }, () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return 5 * ((2 * seed) / 2 ** 32 - 1)
+    })
+    const f0 = noteHz(24)
+    const engine = await karplus({ semis: 24, damp: 0.2 })
+    const out = play(engine, noise.length, { [CV]: noise }).subarray(SR / 2)
+    expect(span(out)).toBeGreaterThan(1)
+    const db = (hz) => 10 * Math.log10(powerAt(hann(out), hz, SR))
+    // The fundamental stands 23.5 dB above the point between it and the 2nd
+    // harmonic, and the 2nd harmonic 23.8 dB above the next such point. The
+    // second limit was 20 dB once, 0.9 dB below the gap that a darker
+    // string gave; 12 dB still tells a ringing 2nd harmonic from noise.
+    expect(db(f0) - db(1.5 * f0)).toBeGreaterThan(20)
+    expect(db(2 * f0) - db(2.5 * f0)).toBeGreaterThan(12)
+  })
+
+  it('stays bounded when plucks come every 50 ms', async () => {
+    const length = 5 * SR
+    const at = []
+    for (let a = 0; a < length; a += SR / 20) at.push(a)
+    const engine = await karplus({ semis: 24, damp: 0 })
+    play(engine, BLOCK)
+    const out = play(engine, length, { [IN1]: pulses(length, at) })
+    expect(shareAbove(out, 4.99)).toBe(0)
+    const early = rms(out.subarray(SR, 2 * SR))
+    const late = rms(out.subarray(4 * SR))
+    expect(early).toBeGreaterThan(0.2)
+    expect(late).toBeLessThan(1.5 * early)
+  })
+
+  it('passes the excitation at mix 0: 0.15 of the input in Pluck and Drone, 0.5 in Bow', async () => {
+    const xs = sineWave(330, 0.3, SR, 4)
+    for (const [mode, gain] of [
+      [PLUCK, 0.15],
+      [BOW, 0.5],
+      [DRONE, 0.15],
+    ]) {
+      // The input goes through the firmware's input DC blocker first.
+      const out = play(await karplus({ mix: 0, mode }), xs.length, { [CV]: xs })
+      expect(
+        worstDiff(
+          out,
+          inputDcBlock(xs, SR).map((v) => v * gain),
+        ),
+        `mode ${mode}`,
+      ).toBeLessThan(1e-4)
+    }
+  })
+
+  it('glides from wet to dry with no click when the mix jumps', async () => {
+    // The core smooths the mix. A jump from 1 to 0 while the string rings
+    // and a sine plays would otherwise step the output by the difference.
+    const engine = await karplus({ semis: 12, damp: 0, mode: BOW })
+    const xs = sineWave(330, 1, SR, 4)
+    const before = play(engine, SR / 2, { [CV]: xs.subarray(0, SR / 2) })
+    expect(span(before)).toBeGreaterThan(1)
+    engine.setControl(MIX, 0)
+    const after = play(engine, SR / 2, { [CV]: xs.subarray(SR / 2) })
+    // The wet signal and the dry signal differ by volts at the jump.
+    expect(Math.abs(before.at(-1) - 0.5 * xs[SR / 2 - 1])).toBeGreaterThan(0.5)
+    expect(largestStep(after.subarray(0, SR / 20))).toBeLessThan(1.5 * largestStep(before.subarray(SR / 4)))
+  })
+
+  it('snaps to the knob pitch at the start, so a pluck in the first block does not glide', async () => {
+    // The core starts its pitch smoother at the knob on the first sample.
+    // Started at its 220 Hz default, it was still at 692 Hz 10 ms in.
+    const want = noteHz(48)
+    const engine = await karplus({ semis: 48, damp: 0, colour: 10 })
+    const length = Math.round(0.05 * SR)
+    const out = play(engine, length, { [IN1]: pulses(length, [1]) })
+    const early = out.subarray(Math.round(0.004 * SR), Math.round(0.024 * SR))
+    expect(span(early)).toBeGreaterThan(0.5)
+    const c = cents(peakHz(early, want, SR), want)
+    expect(Math.abs(c), `${c.toFixed(2)} cents`).toBeLessThan(10)
+  })
+
+  it('lights the LED with the string, and puts it at exactly 0 after the ring dies', async () => {
+    const engine = await karplus({ semis: 24, damp: 0.2 })
+    const out = pluck(engine, 0.2)
+    expect(out.lights.at(-1)).toBeGreaterThan(0.05)
+    runSilent(engine, 30)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Pluck, Bow, Drone, Pluck', async () => {
+    const engine = await karplus({ colour: 3 })
+    // The button's trigger starts uninitialized: one block with it up first.
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [BOW, DRONE, PLUCK]) {
+      engine.setControl(MODE, 1)
+      renderJacks(engine, BLOCK / SR)
+      engine.setControl(MODE, 0)
+      renderJacks(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want, 3])
+    }
+  })
+
+  // The shared NaN test below picks effects by an audio input that starts
+  // with the audio source. This one starts with its CV jack off, so it gets
+  // its own test, in every mode, and one for IN1 and IN2.
+  it('plays on after a NaN, an infinity or a huge voltage on any jack, in every mode', async () => {
+    for (const mode of [PLUCK, BOW, DRONE]) {
+      for (const jack of [IN1, IN2, CV]) {
+        for (const volts of [NaN, Infinity, 1e30]) {
+          const label = `mode ${mode}, jack ${jack}, ${volts} V`
+          const engine = await karplus({ semis: 24, damp: 0.2, mode })
+          engine.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 2, mode: 0 })
+          engine.setSource(IN1, 'clock')
+          renderJacks(engine, 0.6)
+          engine.setSource(jack, 'voltage', { volts })
+          const bad = renderJacks(engine, 0.1).outs[0]
+          expect(bad.every(Number.isFinite), label).toBe(true)
+          // The output clamp turns a NaN into +5 V, so a module that passed
+          // the NaN on would sit at the clamp.
+          expect(shareAbove(bad, 4.9), label).toBeLessThan(0.01)
+          engine.setSource(jack, jack === CV ? 'audio' : 'clock', { wave: 2, pitch: 330, level: 2, mode: 0 })
+          renderJacks(engine, 0.6)
+          const r = renderJacks(engine, 0.5)
+          expect(span(r.outs[0]), label).toBeGreaterThan(1)
+          expect(shareAbove(r.outs[0], 4.9), label).toBe(0)
+          expect(Number.isFinite(engine.lights()[0]), label).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('puts a NaN pitch knob back to its default, A3', async () => {
+    const want = noteHz(24)
+    const engine = await karplus({ semis: 0, damp: 0, colour: 10 })
+    engine.setControl(PITCH, NaN)
+    const r = ring(pluck(engine, 0.6), want, SR)
+    expect(span(r)).toBeGreaterThan(0.05)
+    expect(Math.abs(cents(peakHz(r, want, SR), want))).toBeLessThan(3)
+  })
+
+  // The core also snaps its damping, color and mix smoothers to their
+  // targets, so that none of them sits in the subnormal range when its
+  // target is 0. That changes no output sample, so no test here can see it;
+  // the host measurement found all three subnormal after 60 s at 0 before
+  // the fix, and none after.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-reverb'))('mod2-reverb behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-reverb')
+  const [SIZE, DECAY, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [MODE_SETTING, DAMP_SETTING] = [0, 1]
+  const [HALL, PLATE] = [0, 1]
+
+  // The control laws, as the core's comments state them. Size scales the
+  // tank delays by 0.35 + 0.65 * knob, Plate by 0.55 more, and the Hall
+  // pre-delay (80 ms at the top) by the same size. Decay is the gain g =
+  // 0.30 + 0.68 * knob, applied twice in each branch of the tank.
+  const sizeOf = (knob) => 0.35 + 0.65 * knob
+  const gainOf = (knob) => 0.3 + 0.68 * knob
+  // Line times in seconds, from ReverbCore.h.
+  const PRE = 0.08
+  const [DD1L, D1L, DD2L, D2L] = [0.022579, 0.149625, 0.060481, 0.124999]
+  const [DD1R, D1R, DD2R, D2R] = [0.030509, 0.141695, 0.089244, 0.10628]
+  // The earliest wet sample: the diffusers pass part of their input at
+  // once, and the output taps sit at the ends of the first tank delays. The
+  // shorter one, D1R, comes first. The pre-delay and D1R are each written
+  // before they are read, so each is one sample short. Plate has no
+  // pre-delay.
+  const firstArrival = (knob, mode, sampleRate) =>
+    mode === HALL
+      ? PRE * sizeOf(knob) + D1R * sizeOf(knob) - 2 / sampleRate
+      : D1R * sizeOf(knob) * 0.55 - 1 / sampleRate
+  // The mean time of one pass through one branch. An all-pass delays its
+  // energy by its own length on average, so each counts in full. The first
+  // all-pass of each branch runs at 97 % of its length.
+  function branchSeconds(knob, mode) {
+    const t = sizeOf(knob) * (mode === PLATE ? 0.55 : 1)
+    const left = 0.97 * DD1L + t * D1L + DD2L + t * D2L
+    const right = 0.97 * DD1R + t * D1R + DD2R + t * D2R
+    return (left + right) / 2
+  }
+  // Each pass through a branch scales the signal by g^2 (no damping).
+  const rt60Of = (sizeKnob, decayKnob, mode) =>
+    (60 * branchSeconds(sizeKnob, mode)) / (-40 * Math.log10(gainOf(decayKnob)))
+
+  // damp is the Damping setting's step: 0 to 10, each 10 %.
+  async function reverb({ size = 0.6, decay = 0.6, mix = 1, mode = HALL, damp = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(SIZE, size)
+    engine.setControl(DECAY, decay)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(DAMP_SETTING, damp)
+    return engine
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources, with IN2 low unless `in2` gives it. Returns the output and the
+  // LED after each block.
+  function play(engine, xs, in2 = null) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+      engine.inputs[IN2].buf.fill(0)
+      if (in2) engine.inputs[IN2].buf.set(in2.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the Mode button. The bench holds a press for one
+  // block of its own process(), so the press goes through it.
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  // Seeded white noise, uniform in +/-volts (the bench noise uses
+  // Math.random).
+  function seededNoise(seconds, sampleRate, volts) {
+    let s = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return volts * ((s / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  // A burst of noise, then silence: the tail is everything after the burst.
+  function burstTail(engine, sampleRate, tailSeconds, volts = 2.5, burstSeconds = 0.3) {
+    const burst = seededNoise(burstSeconds, sampleRate, volts)
+    const xs = new Float32Array(Math.round((burstSeconds + tailSeconds) * sampleRate))
+    xs.set(burst)
+    return play(engine, xs).subarray(burst.length)
+  }
+
+  // RT60 from the Schroeder energy decay curve, fitted from -5 dB to -25 dB.
+  function rt60(xs, sampleRate) {
+    const e = new Float64Array(xs.length + 1)
+    for (let i = xs.length - 1; i >= 0; i--) e[i] = e[i + 1] + xs[i] * xs[i]
+    let i5 = -1
+    for (let i = 0; i < xs.length; i++) {
+      const db = 10 * Math.log10(e[i] / e[0])
+      if (i5 < 0 && db <= -5) i5 = i
+      if (db <= -25) return (3 * (i - i5)) / sampleRate
+    }
+    return Infinity
+  }
+
+  // The signal under a Hann window.
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+
+  // RT60 of one band, from the drop of its power between two stretches of
+  // the tail, 1 s apart. Each stretch is five windows of 0.1 s, and the
+  // power is the mean over 24 frequencies spread evenly in pitch.
+  function bandRt60(tail, sampleRate, lo, hi) {
+    const freqs = Array.from({ length: 24 }, (_, k) => lo * (hi / lo) ** ((k + 0.5) / 24))
+    const n = Math.round(0.1 * sampleRate)
+    const power = (start) => {
+      let p = 0
+      for (let w = 0; w < 5; w++) {
+        const a = Math.round((start + 0.1 * w) * sampleRate)
+        const seg = hann(tail.subarray(a, a + n))
+        for (const f of freqs) p += powerAt(seg, f, sampleRate)
+      }
+      return p
+    }
+    const dbPerSecond = 10 * Math.log10(power(1.1) / power(0.1))
+    return -60 / dbPerSecond
+  }
+
+  it('starts with the audio source on the CV jack, at Hall and 50 % damping, and IN2 off', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(desc.inputs.find((j) => j.index === IN2).defaultSource).toBeUndefined()
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([HALL, 5])
+  })
+
+  // The delays are set in seconds, so the first wet sample comes at the
+  // same time at every rate. 192 kHz with Size at the top also reads the
+  // longest pre-delay and tank delay from the largest buffer.
+  for (const sampleRate of [SR, 44100, 96000, 192000]) {
+    it(`starts the wet signal after the pre-delay and the first tank delay, in each mode, at ${sampleRate} Hz`, async () => {
+      for (const mode of [HALL, PLATE]) {
+        for (const size of [0, 0.6, 1]) {
+          const engine = await reverb({ size, mode, sampleRate })
+          const xs = new Float32Array(Math.round(0.3 * sampleRate))
+          xs[0] = 5
+          const out = play(engine, xs)
+          const first = out.findIndex((v) => Math.abs(v) > 1e-4)
+          expect(first, `mode ${mode} size ${size}`).toBeGreaterThan(0)
+          const want = firstArrival(size, mode, sampleRate)
+          expect(Math.abs(first / sampleRate - want), `mode ${mode} size ${size}`).toBeLessThan(1.5 / sampleRate)
+        }
+      }
+    })
+  }
+
+  // RT60 from a loud noise burst, against 60 * T / (-40 log10 g). The int16
+  // lines truncate toward zero on each write and the interpolation takes
+  // some treble on each pass, so the tail runs a little short of the law,
+  // most of all at the top of Decay.
+  for (const sampleRate of [SR, 44100]) {
+    it(`decays as the Decay law says in each mode, at ${sampleRate} Hz`, async () => {
+      for (const mode of [HALL, PLATE]) {
+        for (const [decay, lo, hi] of [
+          [0, 0.8, 1.15],
+          [0.5, 0.8, 1.15],
+          [1, 0.7, 1.05],
+        ]) {
+          const want = rt60Of(0.6, decay, mode)
+          const engine = await reverb({ decay, mode, sampleRate })
+          const tail = burstTail(engine, sampleRate, decay === 1 ? 30 : 6)
+          expect(span(tail.subarray(0, sampleRate / 10))).toBeGreaterThan(0.5)
+          const got = rt60(tail, sampleRate)
+          expect(
+            got / want,
+            `mode ${mode} decay ${decay}: ${got.toFixed(2)} s, law ${want.toFixed(2)} s`,
+          ).toBeGreaterThan(lo)
+          expect(got / want, `mode ${mode} decay ${decay}: ${got.toFixed(2)} s, law ${want.toFixed(2)} s`).toBeLessThan(
+            hi,
+          )
+        }
+      }
+    })
+  }
+
+  it('makes a longer tail with a larger Size, and a shorter one in Plate', async () => {
+    const hall0 = rt60(burstTail(await reverb({ size: 0, decay: 0.5 }), SR, 6), SR)
+    const hall1 = rt60(burstTail(await reverb({ size: 1, decay: 0.5 }), SR, 6), SR)
+    const plate1 = rt60(burstTail(await reverb({ size: 1, decay: 0.5, mode: PLATE }), SR, 6), SR)
+    // The law gives 1.39 s, 2.33 s and 1.61 s.
+    expect(hall1 / hall0).toBeGreaterThan(1.4)
+    expect(hall1 / plate1).toBeGreaterThan(1.2)
+  })
+
+  // The damping one-pole keeps the cutoff it has on the hardware, in hertz,
+  // at every rate. The core used to apply the hardware's coefficient per
+  // sample at any rate, so the cutoff rose with the rate: at full damping
+  // the 1-2 kHz band rang 2.0 s at 48 kHz and 3.0 s at 96 kHz.
+  it('darkens the tail with damping by the same amount at 44.1, 48 and 96 kHz', async () => {
+    const mids = []
+    for (const sampleRate of [44100, SR, 96000]) {
+      const full = burstTail(await reverb({ decay: 0.75, damp: 10, sampleRate }), sampleRate, 1.8)
+      const none = burstTail(await reverb({ decay: 0.75, damp: 0, sampleRate }), sampleRate, 1.8)
+      const mid = bandRt60(full, sampleRate, 1000, 2000)
+      mids.push(mid)
+      // Full damping is a 614 Hz cutoff: it cuts the 3-4.5 kHz tail to less
+      // than half of its length with no damping (1.0 s against 3.5 to 4.5 s).
+      expect(
+        bandRt60(full, sampleRate, 3000, 4500) / bandRt60(none, sampleRate, 3000, 4500),
+        `${sampleRate} Hz`,
+      ).toBeLessThan(0.5)
+    }
+    // Measured 1.73 s, 1.73 s and 1.69 s.
+    expect(Math.max(...mids) / Math.min(...mids), mids.map((v) => v.toFixed(2)).join(' ')).toBeLessThan(1.2)
+  })
+
+  it('stays bounded at the top of Decay and Size under full-scale noise, still moves after 10 s, and ends at exactly 0 V', async () => {
+    // The gain stops at 0.98, so the tank never grows without bound; the
+    // int16 lines also clamp at full scale. With no input the tail ends,
+    // and the int16 truncation ends it at exactly 0 (45 s after 60 s of
+    // full-scale noise in Hall, 31 s in Plate).
+    for (const mode of [HALL, PLATE]) {
+      const engine = await reverb({ size: 1, decay: 1, mode })
+      const loud = play(engine, seededNoise(10, SR, 5))
+      expect(loud.every(Number.isFinite)).toBe(true)
+      const tail = loud.subarray(loud.length - SR / 2)
+      expect(span(tail), `mode ${mode}`).toBeGreaterThan(4)
+      expect(Math.abs(mean(tail)), `mode ${mode}`).toBeLessThan(0.6)
+      const quiet = play(engine, new Float32Array(60 * SR))
+      expect(span(quiet.subarray(0, SR)), `mode ${mode}`).toBeGreaterThan(1)
+      expect(
+        quiet.slice(-BLOCK).every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+    }
+  })
+
+  it('holds the tail while IN2 is above 1 V, and lets no new input into it', async () => {
+    // Decay 0 dies by 60 dB in about 0.7 s. Frozen, the gain is exactly 1
+    // and the damping is off; only the int16 truncation drains the tail.
+    for (const mode of [HALL, PLATE]) {
+      const engine = await reverb({ decay: 0, mode })
+      const burst = seededNoise(1, SR, 2.5)
+      play(engine, burst)
+      const gate = new Float32Array(3 * SR).fill(1.1)
+      const held = play(engine, new Float32Array(3 * SR), gate)
+      const rms = (xs) => Math.sqrt(mean(xs.map((v) => v * v)))
+      const early = rms(held.subarray(0, SR / 2))
+      const late = rms(held.subarray(held.length - SR / 2))
+      expect(early, `mode ${mode}`).toBeGreaterThan(0.1)
+      expect(late / early, `mode ${mode}`).toBeGreaterThan(0.5)
+      const free = play(engine, new Float32Array(3 * SR))
+      expect(rms(free.subarray(free.length - SR / 2)) / early, `mode ${mode}`).toBeLessThan(1e-3)
+    }
+    // An empty tank, frozen, stays empty while noise plays into it.
+    const engine = await reverb({ decay: 1 })
+    const out = play(engine, seededNoise(1, SR, 5), new Float32Array(SR).fill(1.1))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  // The dry signal is the input after the firmware's input DC blocker.
+  it('passes the input with no change but the input DC blocker at mix 0, and only the late wet signal at mix 1', async () => {
+    for (const mode of [HALL, PLATE]) {
+      const dry = await reverb({ mix: 0, mode })
+      dry.setSource(CV, 'audio', { wave: 3, pitch: 110, level: 5, mode: 0 })
+      const r = renderJacks(dry, 0.3)
+      expect(span(r.ins[CV])).toBeGreaterThan(9)
+      // The noise peaks at 5 V, and the blocker lifts a few peaks past the
+      // output clamp.
+      const want = inputDcBlock(r.ins[CV], SR).map((v) => rackClamp(v, -5, 5))
+      expect(worstDiff(r.outs[0], want), `mode ${mode}`).toBeLessThan(1e-4)
+    }
+    // out = in + (wet - in) * mix, and the wet signal starts 164 ms late, so
+    // a click comes out at (1 - mix) of its size and then nothing. The core
+    // gets the click itself: the input DC blocker would add a small tail.
+    for (const mix of [1, 0.4]) {
+      const click = new Float32Array(SR / 10)
+      click[0] = 2.5
+      const xs = inputDcUnblock(click, SR)
+      const out = play(await reverb({ mix }), xs)
+      expect(Math.abs(out[0] - 2.5 * (1 - mix)), `mix ${mix}`).toBeLessThan(1e-4)
+      expect(
+        out.subarray(1).every((v) => v === 0),
+        `mix ${mix}`,
+      ).toBe(true)
+    }
+  })
+
+  it('lights the LED with the tail, and puts it at exactly 0 after the tail ends', async () => {
+    // The LED level must reach 0, not stop on a subnormal number. The core
+    // used to leave it at about 2.7e-42. The size, decay, damping and mix
+    // smoothers snap the same way, but near 0 they do not reach the output,
+    // so no test here can see them.
+    const engine = await reverb({ decay: 0 })
+    const loud = play(engine, seededNoise(1, SR, 2.5))
+    expect(loud.lights.at(-1)).toBeGreaterThan(0.2)
+    play(engine, new Float32Array(BLOCK))
+    runSilent(engine, 15)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('plays on after a NaN on the audio input in Plate', async () => {
+    // The shared NaN test runs Hall, the default mode.
+    const engine = await reverb({ mode: PLATE, mix: 0.5 })
+    engine.setSource(CV, 'voltage', { volts: NaN })
+    const bad = renderJacks(engine, 0.1)
+    expect(bad.outs[0].every(Number.isFinite)).toBe(true)
+    expect(shareAbove(bad.outs[0], 4.9)).toBe(0)
+    engine.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 2, mode: 0 })
+    renderJacks(engine, 0.3)
+    const r = renderJacks(engine, 0.3)
+    expect(span(r.outs[0])).toBeGreaterThan(1)
+    expect(shareAbove(r.outs[0], 4.9)).toBe(0)
+    expect(Number.isFinite(engine.lights()[0])).toBe(true)
+  })
+
+  it('steps the mode with the button and shows it in the setting: Plate, Hall', async () => {
+    const engine = await reverb({ damp: 3 })
+    // The button's trigger starts uninitialized: one block with it up first.
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [PLATE, HALL]) {
+      press(engine)
+      expect(engine.settings()).toEqual([want, 3])
+    }
+  })
+
+  it('sounds the mode that the button picked, and steps on from the mode that the setting picked', async () => {
+    // The first wet sample tells the mode apart: 164 ms in Hall, 58 ms in
+    // Plate at the default Size.
+    const arrival = (engine) => {
+      const xs = new Float32Array(SR / 4)
+      xs[0] = 5
+      return play(engine, xs).findIndex((v) => Math.abs(v) > 1e-4) / SR
+    }
+    // The presses run the bench, so its audio source must be off: 0 V.
+    const engine = await reverb()
+    engine.setSource(CV, 'voltage', { volts: 0 })
+    renderJacks(engine, BLOCK / SR)
+    press(engine)
+    expect(engine.settings()[0]).toBe(PLATE)
+    expect(Math.abs(arrival(engine) - firstArrival(0.6, PLATE, SR))).toBeLessThan(1.5 / SR)
+    // wm_reset() clears the tank and goes back to Hall; the setting then
+    // picks Plate, and the button steps on from there.
+    engine.wm.wm_reset()
+    engine.setSetting(MODE_SETTING, PLATE)
+    renderJacks(engine, BLOCK / SR)
+    press(engine)
+    expect(engine.settings()[0]).toBe(HALL)
+    expect(Math.abs(arrival(engine) - firstArrival(0.6, HALL, SR))).toBeLessThan(1.5 / SR)
+  })
+
+  it('ignores a mode outside 0 to 1 and a damping outside 0 to 10', async () => {
+    const engine = await reverb({ mode: PLATE, damp: 4 })
+    for (const v of [-1, 2]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(DAMP_SETTING, v)
+    expect(engine.settings()).toEqual([PLATE, 4])
+  })
+
+  it('clears the tank and goes back to Hall and 50 % damping on reset', async () => {
+    const engine = await reverb({ mode: PLATE, damp: 8 })
+    engine.setSource(CV, 'audio', { wave: 3, pitch: 110, level: 5, mode: 0 })
+    expect(span(renderJacks(engine, 0.3).outs[0])).toBeGreaterThan(1)
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([HALL, 5])
+    // A tank that kept its audio would ring on in silence.
+    const out = play(engine, new Float32Array(SR / 2))
+    expect(out.every((v) => v === 0)).toBe(true)
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Size, decay and mix have defaults above 0 (0.6, 0.6 and 0.4). A NaN
+    // clamped to 0 would give a smaller room, a short tail and a dry output.
+    // The core also keeps a NaN parameter out of its smoothers, but the glue
+    // never passes it one, so no test here can see that.
+    const nan = await reverb({ size: 1, decay: 1, mix: 1 })
+    for (const c of [SIZE, DECAY, MIX]) nan.wm.wm_set_control(c, NaN)
+    const ref = await reverb({ size: 0.6, decay: 0.6, mix: 0.4 })
+    const ref2 = await reverb({ size: 0, decay: 0, mix: 0 })
+    const xs = seededNoise(0.5, SR, 2.5)
+    const a = play(nan, xs)
+    const b = play(ref, xs)
+    const c = play(ref2, xs)
+    expect(worstDiff(a, xs)).toBeGreaterThan(0.5)
+    expect(worstDiff(a, b)).toBe(0)
+    expect(worstDiff(a, c)).toBeGreaterThan(0.5)
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-delay'))('mod2-delay behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-delay')
+  const [TIME, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const MODE_SETTING = 0
+  const [CLEAN, DIRTY] = [0, 1]
+
+  // The control laws, as the core's comments state them: the time is
+  // 10 ms * 500 ** knob, the feedback 1.1 * knob, and with a clock on IN1 the
+  // knob picks one of eight ratios of the clock period, in eighths of its
+  // travel.
+  const timeSec = (knob) => 0.01 * 500 ** knob
+  const knobForTime = (sec) => Math.log(sec / 0.01) / Math.log(500)
+  const feedbackOf = (knob) => 1.1 * knob
+  const RATIOS = [1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4, 1, 3 / 2, 2]
+  const knobForRatio = (i) => (i + 0.5) / 8
+
+  async function delay({ time = 0.5, feedback = 0, mix = 1, mode = CLEAN, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources:
+  // `cv` into the audio jack, `in1` and `in2` (or 0 V) into IN1 and IN2.
+  // Returns the output, with the LED after each block.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [j, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[j].buf.fill(0)
+        if (xs) engine.inputs[j].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the colour button through the bench, which holds a
+  // press for one block of its own process().
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  const silence = (seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate))
+
+  // A pulse of `volts` for `width` samples at sample `at`, then silence.
+  function pulse(seconds, { at = 0, volts = 2.5, width = 1, sampleRate = SR } = {}) {
+    const xs = silence(seconds, sampleRate)
+    xs.fill(volts, at, at + width)
+    return xs
+  }
+
+  const sineWave = (hz, seconds, { sampleRate = SR, volts = 1, from = 0, to = Infinity } = {}) =>
+    Float32Array.from({ length: Math.round(seconds * sampleRate) }, (_, i) => {
+      const t = i / sampleRate
+      return t >= from && t < to ? volts * Math.sin(2 * Math.PI * hz * t) : 0
+    })
+
+  // Seeded noise (no Math.random): a 32-bit LCG, +/-volts.
+  function noise(seconds, { volts = 1.5, sampleRate = SR, to = Infinity } = {}) {
+    let s = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, (_, i) => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return i / sampleRate < to ? volts * (s / 2 ** 31 - 1) : 0
+    })
+  }
+
+  const peakIndex = (xs, from = 0) => {
+    let best = from
+    for (let i = from; i < xs.length; i++) if (Math.abs(xs[i]) > Math.abs(xs[best])) best = i
+    return best
+  }
+  const peak = (xs) => xs.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+  const largestStep = (xs) => {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  it('starts with the audio source on the CV jack, IN1 and IN2 off, and Clean repeats', async () => {
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'audio'])
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([CLEAN])
+  })
+
+  // One click in, one echo out: with no feedback and full mix, the output's
+  // only peak is the echo, at 10 ms * 500 ** knob.
+  for (const sampleRate of [SR, 44100]) {
+    it(`echoes a click after 10 ms * 500 ** knob, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.25, 0.5, 0.75]) {
+        const want = timeSec(knob) * sampleRate
+        const engine = await delay({ time: knob, sampleRate })
+        const out = play(engine, pulse(timeSec(knob) + 0.1, { sampleRate }))
+        expect(peak(out), `knob ${knob}`).toBeGreaterThan(1)
+        expect(Math.abs(peakIndex(out) - want), `knob ${knob}`).toBeLessThan(2)
+      }
+    })
+  }
+
+  // The longest time needs the whole buffer, which the glue sizes for 5 s at
+  // the page's rate.
+  for (const sampleRate of [96000, 192000]) {
+    it(`echoes a click after 5 s with the knob fully clockwise, at ${sampleRate} Hz`, async () => {
+      const engine = await delay({ time: 1, sampleRate })
+      const out = play(engine, pulse(5.05, { sampleRate }))
+      expect(peak(out)).toBeGreaterThan(1)
+      expect(Math.abs(peakIndex(out) - 5 * sampleRate)).toBeLessThan(3)
+    })
+  }
+
+  // The dry input is the input after the firmware's input DC blocker.
+  it('passes only the dry input at mix 0, and only the echo at mix 1', async () => {
+    const xs = sineWave(440, 0.5, { volts: 4 })
+    const dry = play(await delay({ mix: 0, feedback: 0.5 }), xs)
+    expect(span(xs)).toBeGreaterThan(7.9)
+    expect(worstDiff(dry, inputDcBlock(xs, SR))).toBeLessThan(1e-4)
+    // Before the first echo (223.6 ms at the middle of the knob) the wet
+    // output is silent.
+    const wet = play(await delay({ mix: 1 }), xs)
+    expect(peak(wet.subarray(0, Math.round(0.2 * SR)))).toBe(0)
+    expect(span(wet.subarray(Math.round(0.25 * SR)))).toBeGreaterThan(5)
+  })
+
+  // Each pass multiplies a small repeat by the feedback, 1.1 * knob, in both
+  // colours. The click is 0.25 V, where the saturators are linear; 2 ms long,
+  // so the Dirty low-pass passes most of its level.
+  it('multiplies each repeat by 1.1 * the feedback knob, Clean and Dirty', async () => {
+    for (const mode of [CLEAN, DIRTY]) {
+      for (const knob of [0.2, 0.5, 0.8]) {
+        const t = timeSec(0.25)
+        const n = Math.round(t * SR)
+        const engine = await delay({ time: 0.25, feedback: knob, mode })
+        const out = play(engine, pulse(3.5 * t, { volts: 0.25, width: 96 }))
+        const pass = (k) => peak(out.subarray(k * n - 50, k * n + 150))
+        expect(pass(1), `mode ${mode} knob ${knob}`).toBeGreaterThan(0.2)
+        const g = pass(2) / pass(1)
+        // Dirty's low-pass takes a little off a 2 ms pulse.
+        expect(g, `mode ${mode} knob ${knob}`).toBeGreaterThan(feedbackOf(knob) * (mode === DIRTY ? 0.95 : 0.97))
+        expect(g, `mode ${mode} knob ${knob}`).toBeLessThan(feedbackOf(knob) * 1.03)
+      }
+    }
+  })
+
+  // The Dirty low-pass is set so that it sounds as on the hardware at
+  // 36,621 Hz: its pole sits at 3265.5 Hz at every rate, so a pass of a
+  // small 2.5 kHz tone loses the same share at 48 kHz and 96 kHz. A one-pole
+  // y += a (x - y), a = 1 - exp(-2 pi 3265.5 / fs), passes
+  // a / |1 - (1 - a) e^(-jw)| at w = 2 pi f / fs. The delay is 50 ms, a whole
+  // number of samples at both rates, so the read adds no filter of its own.
+  it('darkens each Dirty pass by the same one-pole at 48 kHz and at 96 kHz', async () => {
+    const ratios = []
+    for (const sampleRate of [SR, 96000]) {
+      const knob = 0.5
+      const t = 0.05
+      const n = Math.round(t * sampleRate)
+      const engine = await delay({ time: knobForTime(t), feedback: knob, mode: DIRTY, sampleRate })
+      const out = play(engine, sineWave(2500, 3 * t, { sampleRate, volts: 0.25, to: 0.04 }))
+      const win = (k) => out.subarray(k * n + Math.round(0.01 * sampleRate), k * n + Math.round(0.03 * sampleRate))
+      const g = Math.sqrt(powerAt(win(2), 2500, sampleRate) / powerAt(win(1), 2500, sampleRate)) / feedbackOf(knob)
+      const a = 1 - Math.exp((-2 * Math.PI * 3265.5) / sampleRate)
+      const w = (2 * Math.PI * 2500) / sampleRate
+      const want = a / Math.hypot(1 - (1 - a) * Math.cos(w), (1 - a) * Math.sin(w))
+      expect(peak(win(1)), `${sampleRate} Hz`).toBeGreaterThan(0.2)
+      expect(Math.abs(g - want), `${sampleRate} Hz: ${g.toFixed(4)} against ${want.toFixed(4)}`).toBeLessThan(0.01)
+      ratios.push(g)
+    }
+    expect(Math.abs(ratios[0] - ratios[1])).toBeLessThan(0.01)
+  })
+
+  // Below 100 % (91 % of the knob) the repeats decay to the last int16 step
+  // and then stop at exactly 0 V, in both colours.
+  it('ends the repeats at exactly 0 V below 100 % feedback, Clean and Dirty', async () => {
+    for (const mode of [CLEAN, DIRTY]) {
+      const engine = await delay({ time: 0, feedback: 0.85, mode })
+      const out = play(engine, noise(6, { to: 0.1 }))
+      expect(span(out.subarray(0, Math.round(0.2 * SR))), `mode ${mode}`).toBeGreaterThan(1)
+      expect(peak(out.subarray(Math.round(5 * SR))), `mode ${mode}`).toBe(0)
+    }
+  })
+
+  // Above 100 % a repeat grows until the soft saturation holds it at a
+  // steady level: peaks of 0.53 of full scale (2.66 V) Clean and 0.39
+  // (1.93 V) Dirty, at full feedback. It never stops and never clips.
+  for (const sampleRate of [SR, 44100]) {
+    it(`self-oscillates at a steady level for 10 s at full feedback, at ${sampleRate} Hz`, async () => {
+      for (const [mode, lo, hi] of [
+        [CLEAN, 2.2, 3.2],
+        [DIRTY, 1.5, 2.4],
+      ]) {
+        const engine = await delay({ time: knobForTime(0.3), feedback: 1, mode, sampleRate })
+        const out = play(engine, noise(10, { sampleRate, to: 0.1 }))
+        const last = out.subarray(Math.round(9 * sampleRate))
+        expect(peak(last), `mode ${mode}`).toBeGreaterThan(lo)
+        expect(peak(last), `mode ${mode}`).toBeLessThan(hi)
+        expect(span(last), `mode ${mode}`).toBeGreaterThan(2 * lo * 0.9)
+        expect(Math.abs(mean(last)), `mode ${mode}`).toBeLessThan(0.3)
+      }
+    })
+  }
+
+  // Hold: the line repeats every round(time * fs) samples, with no change,
+  // and the input stays out. Here the hold starts during a 2 kHz burst, and
+  // a loud 300 Hz tone plays into the CV jack all through the hold; at full
+  // mix none of it may reach the output. The time is 223.6 ms, 10733.13
+  // samples: a fractional read, which a float rewrite would low-pass on every
+  // pass.
+  for (const mode of [CLEAN, DIRTY]) {
+    it(`repeats the held audio with no change and keeps the input out, ${mode === DIRTY ? 'Dirty' : 'Clean'}`, async () => {
+      const engine = await delay({ time: 0.5, feedback: 0.5, mode })
+      const seconds = 12
+      const cv = sineWave(2000, seconds, { volts: 3, to: 0.5 })
+      const tone = sineWave(300, seconds, { volts: 4, from: 0.5 })
+      for (let i = 0; i < cv.length; i++) cv[i] += tone[i]
+      const in2 = silence(seconds)
+      in2.fill(5, Math.round(0.45 * SR))
+      const out = play(engine, cv, { in2 })
+      const loop = Math.round(timeSec(0.5) * SR)
+      const a = Math.round(1 * SR)
+      const k = Math.floor((10 * SR) / loop)
+      const first = out.subarray(a, a + loop)
+      expect(span(first)).toBeGreaterThan(4)
+      expect(worstDiff(first, out.subarray(a + k * loop, a + (k + 1) * loop))).toBeLessThan(1e-6)
+      // No 300 Hz in the held loop.
+      expect(powerAt(first, 300, SR) / powerAt(first, 2000, SR)).toBeLessThan(1e-3)
+    })
+  }
+
+  it('does not click when the hold gate goes high or low', async () => {
+    const engine = await delay({ time: 0.5, feedback: 0.5, mix: 0.5 })
+    const seconds = 4
+    const cv = sineWave(220, seconds, { volts: 2.5 })
+    const in2 = silence(seconds)
+    in2.fill(5, Math.round(1.5 * SR), Math.round(3 * SR))
+    const out = play(engine, cv, { in2 })
+    const own = largestStep(out.subarray(Math.round(1 * SR), Math.round(1.4 * SR)))
+    expect(own).toBeGreaterThan(0.03)
+    for (const at of [1.5, 3]) {
+      const edge = largestStep(out.subarray(Math.round(at * SR) - 4, Math.round(at * SR) + 4))
+      expect(edge, `at ${at} s`).toBeLessThan(1.5 * own)
+    }
+    // The held repeat goes on after the gate falls, and decays.
+    expect(span(out.subarray(Math.round(3.1 * SR)))).toBeGreaterThan(1)
+  })
+
+  // A time change crossfades from the old read head to the new one in a
+  // 35 ms raised cosine. Here the old head reads silence and the new one a
+  // 2 kHz tone, so the output rises along (1 - cos(pi x)) / 2: from 10 % to
+  // 90 % in 59 % of the fade, 20.6 ms.
+  for (const sampleRate of [SR, 96000]) {
+    it(`crossfades to a new time in 35 ms, with no click, at ${sampleRate} Hz`, async () => {
+      const engine = await delay({ time: 0.5, sampleRate })
+      const seconds = 1.6
+      // Tone for 1 s, then silence. At 1.25 s the old head (223.6 ms) reads
+      // silence and the new one (1.057 s) reads the tone. The input DC
+      // blocker would leave a small tail after the tone; the core gets the
+      // tone itself.
+      const cv = inputDcUnblock(sineWave(2000, seconds, { sampleRate, volts: 4, to: 1 }), sampleRate)
+      const change = Math.round(1.25 * sampleRate)
+      const before = play(engine, cv.subarray(0, change))
+      engine.setControl(TIME, 0.75)
+      const after = play(engine, cv.subarray(change))
+      expect(peak(before.subarray(Math.round(1.24 * sampleRate)))).toBe(0)
+      // The envelope: the peak in each 0.5 ms (one cycle of the tone).
+      const cyc = Math.round(sampleRate / 2000)
+      const env = []
+      for (let i = 0; i + cyc <= Math.round(0.06 * sampleRate); i += cyc) env.push(peak(after.subarray(i, i + cyc)))
+      const full = Math.max(...env)
+      expect(full).toBeGreaterThan(3)
+      const t10 = env.findIndex((v) => v > 0.1 * full) * 0.5
+      const t90 = env.findIndex((v) => v > 0.9 * full) * 0.5
+      expect(t90 - t10).toBeGreaterThan(18)
+      expect(t90 - t10).toBeLessThan(23.5)
+      // The fade starts within one block of the change: the raised cosine
+      // reaches 10 % at 20.5 % of the fade, 7.2 ms.
+      expect(t10).toBeLessThan(10.5)
+      // No step larger than the tone's own.
+      expect(largestStep(after)).toBeLessThan(1.1 * largestStep(before))
+    })
+  }
+
+  it('does not click when the time knob jumps on a steady tone', async () => {
+    const engine = await delay({ time: 0.5, feedback: 0.5 })
+    const cv = sineWave(220, 3, { volts: 4 })
+    const a = play(engine, cv.subarray(0, SR))
+    engine.setControl(TIME, 0.62)
+    const b = play(engine, cv.subarray(SR, 2 * SR))
+    engine.setControl(TIME, 0.4)
+    const c = play(engine, cv.subarray(2 * SR))
+    const own = largestStep(a.subarray(Math.round(0.5 * SR)))
+    expect(own).toBeGreaterThan(0.05)
+    expect(largestStep(b)).toBeLessThan(1.2 * own)
+    expect(largestStep(c)).toBeLessThan(1.2 * own)
+  })
+
+  // With the bench clock at 120 BPM (a 0.5 s period) on IN1, the time is a
+  // ratio of 0.5 s, picked in eighths of the knob.
+  for (const sampleRate of [SR, 44100]) {
+    it(`locks the time to ratios of the bench clock at 120 BPM, at ${sampleRate} Hz`, async () => {
+      for (const i of [0, 2, 5, 7]) {
+        const engine = await delay({ time: knobForRatio(i), sampleRate })
+        engine.setBpm(120)
+        engine.setSource(IN1, 'clock')
+        engine.setSource(CV, 'off')
+        // The jack is high at sample 0, which is no edge. The edges at 0.5 s
+        // and 1 s measure the period.
+        renderJacks(engine, 1.2)
+        // A click of our own, with the clock going on IN1.
+        const want = 0.5 * RATIOS[i] * sampleRate
+        const n = Math.round(0.5 * RATIOS[i] * sampleRate + 0.1 * sampleRate)
+        const out = new Float32Array(n)
+        for (let s = 0; s < n; s += BLOCK) {
+          const m = Math.min(BLOCK, n - s)
+          for (const { jack, buf } of engine.inputs) engine.sources.get(jack.index).fill(buf, m, engine.transport)
+          engine.inputs[CV].buf.fill(0)
+          if (s === 0) engine.inputs[CV].buf[0] = 2.5
+          engine.wm.wm_process(m)
+          engine.transport.advance(m)
+          out.set(engine.outputs[0].buf.subarray(0, m), s)
+        }
+        expect(peak(out), `ratio ${RATIOS[i]}`).toBeGreaterThan(1)
+        expect(Math.abs(peakIndex(out) - want), `ratio ${RATIOS[i]}`).toBeLessThan(3)
+      }
+    })
+  }
+
+  // The firmware's clock rules, with clock pulses of our own on IN1: the
+  // first edge alone sets no time; the time follows the clock until four
+  // periods pass with no edge; a period of 5 s or more is not a clock; and
+  // the time stops at 5 s when a ratio of a slow clock asks for more.
+  it('follows the firmware clock rules: first edge, a clock that stops, a slow clock', async () => {
+    // Echo time, in seconds, of a click at sample `at` after the pulses.
+    async function echoAfter(edges, at, knob) {
+      const engine = await delay({ time: knob })
+      const seconds = at + 5.2
+      const in1 = silence(seconds)
+      for (const e of edges) in1.fill(5, Math.round(e * SR), Math.round(e * SR) + 480)
+      const out = play(engine, pulse(seconds, { at: Math.round(at * SR) }), { in1 })
+      // The first echo. (A later time change can read the click again.)
+      const first = out.findIndex((v, i) => i > at * SR + 1 && Math.abs(v) > 1)
+      expect(first).toBeGreaterThan(0)
+      return (first - at * SR) / SR
+    }
+    const k1 = knobForRatio(5) // ratio 1
+    // One edge at 1.3 s: no period yet, so the knob's own time.
+    expect(Math.abs((await echoAfter([1.3], 1.5, k1)) - timeSec(k1))).toBeLessThan(1e-3)
+    // Edges 0.4 s apart: the time is 0.4 s while the last edge is younger
+    // than 1.6 s ...
+    expect(Math.abs((await echoAfter([0.2, 0.6, 1.0], 2.0, k1)) - 0.4)).toBeLessThan(1e-3)
+    // ... and the knob's again once it is older.
+    expect(Math.abs((await echoAfter([0.2, 0.6, 1.0], 2.8, k1)) - timeSec(k1))).toBeLessThan(1e-3)
+    // Edges 3 s apart at ratio 2 ask for 6 s: the time stops at 5 s. (The
+    // clock also lapses 5 s after its last edge, so it goes on.)
+    expect(Math.abs((await echoAfter([0.1, 3.1, 6.1], 3.3, knobForRatio(7))) - 5)).toBeLessThan(1e-3)
+    // Edges 5.5 s apart are not a clock.
+    expect(Math.abs((await echoAfter([0.1, 5.6], 5.8, k1)) - timeSec(k1))).toBeLessThan(1e-3)
+  })
+
+  it('shares the colour between the button and the Repeat setting', async () => {
+    const engine = await delay()
+    engine.process()
+    press(engine)
+    expect(engine.settings()).toEqual([DIRTY])
+    press(engine)
+    expect(engine.settings()).toEqual([CLEAN])
+    engine.setSetting(MODE_SETTING, DIRTY)
+    press(engine)
+    expect(engine.settings()).toEqual([CLEAN])
+  })
+
+  // Dirty repeats lose their highs: the second echo of an 8 kHz burst keeps
+  // almost all its level Clean (the read is a whole number of samples at
+  // 50 ms) and loses most of it Dirty.
+  it('darkens the Dirty repeats and not the Clean ones', async () => {
+    const loss = {}
+    for (const mode of [CLEAN, DIRTY]) {
+      const t = 0.05
+      const n = Math.round(t * SR)
+      const engine = await delay({ time: knobForTime(t), feedback: 0.8, mode })
+      const out = play(engine, sineWave(8000, 3 * t, { volts: 0.1, to: 0.04 }))
+      const win = (k) => out.subarray(k * n + 480, k * n + 1440)
+      expect(peak(win(1))).toBeGreaterThan(0.08)
+      loss[mode] = Math.sqrt(powerAt(win(2), 8000, SR) / powerAt(win(1), 8000, SR)) / feedbackOf(0.8)
+    }
+    expect(loss[CLEAN]).toBeGreaterThan(0.95)
+    expect(loss[DIRTY]).toBeLessThan(0.5)
+  })
+
+  it('blinks the LED once per delay time', async () => {
+    const engine = await delay({ time: 0.5 })
+    const out = play(engine, silence(4.5))
+    const blinks = risingEdges(out.lights, 0.5).length
+    // 4.5 s / 223.6 ms = 20.1 blinks.
+    expect(blinks).toBeGreaterThanOrEqual(19)
+    expect(blinks).toBeLessThanOrEqual(21)
+  })
+
+  // A NaN control goes back to its default: the time to the middle of the
+  // knob (223.6 ms, not the 10 ms of 0), the feedback to 0.4 (a gain of 0.44).
+  it('puts a NaN time or feedback back to its default', async () => {
+    const engine = await delay({ time: 0, feedback: 0 })
+    engine.setControl(TIME, NaN)
+    engine.setControl(FEEDBACK, NaN)
+    const n = Math.round(timeSec(0.5) * SR)
+    const out = play(engine, pulse(2.5 * timeSec(0.5), { volts: 0.25, width: 8 }))
+    expect(Math.abs(peakIndex(out) - n)).toBeLessThan(3)
+    const g = peak(out.subarray(2 * n - 50, 2 * n + 50)) / peak(out.subarray(n - 50, n + 50))
+    expect(Math.abs(g - feedbackOf(0.4))).toBeLessThan(0.03)
+  })
+
+  // A NaN on IN1 or IN2 is no edge and no gate; a NaN on the audio jack is
+  // silence, in Dirty (with its low-pass) and during a hold too.
+  it('plays on after a NaN on each input, in each colour and during a hold', async () => {
+    for (const mode of [CLEAN, DIRTY]) {
+      for (const [jack, holding] of [
+        [IN1, false],
+        [IN2, false],
+        [CV, false],
+        [CV, true],
+      ]) {
+        const label = `mode ${mode} jack ${jack} hold ${holding}`
+        const engine = await delay({ time: 0.3, feedback: 0.6, mix: 0.5, mode })
+        const cv = sineWave(440, 2, { volts: 4 })
+        const in1 = silence(2)
+        const in2 = silence(2)
+        if (holding) in2.fill(5, 0, SR)
+        ;({ [IN1]: in1, [IN2]: in2, [CV]: cv })[jack].fill(NaN, Math.round(0.5 * SR), Math.round(0.6 * SR))
+        const out = play(engine, cv, { in1, in2 })
+        expect(out.every(Number.isFinite), label).toBe(true)
+        const tail = out.subarray(Math.round(1.5 * SR))
+        expect(span(tail), label).toBeGreaterThan(1)
+        expect(shareAbove(tail, 4.99), label).toBeLessThan(0.01)
+      }
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-glitch-delay'))('mod2-glitch-delay behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-glitch-delay')
+  const [TIME, CHAOS, MIX, PALETTE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [PALETTE_SETTING, FEEDBACK_SETTING, DET_SETTING] = [0, 1, 2]
+  const [SKIPS, REVERSE, STUTTER, ALL] = [0, 1, 2, 3]
+  const saw = (level = 4) => ['audio', { wave: 0, pitch: 110, level, mode: 0 }]
+
+  // The control laws, as the core's mappers state them. The delay time, which
+  // is also the chunk length, runs from 20 ms to 4 s on an exponential curve.
+  // The feedback setting's step is a tenth of the Rack slider, and the loop
+  // gain is 0.98 times the slider. With the deterministic loop off, a chunk
+  // glitches with a chance of 0.9 * chaos, and the palette's weights then
+  // pick the kind (core table kGlitchPaletteWeights, rows: skip, reverse,
+  // stutter, tape cut).
+  const timeSec = (knob) => 0.02 * 200 ** knob
+  const loopGain = (step) => (0.98 * step) / 10
+  const WEIGHTS = {
+    [SKIPS]: [0.7, 0, 0, 0.3],
+    [REVERSE]: [0.15, 0.8, 0, 0.05],
+    [STUTTER]: [0.05, 0, 0.7, 0.25],
+    [ALL]: [0.3, 0.25, 0.25, 0.2],
+  }
+
+  // feedback is the Feedback setting's step: 0 to 10, each 10 %.
+  async function glitch({
+    time = 0.3,
+    chaos = 0,
+    mix = 1,
+    palette = ALL,
+    feedback = 0,
+    det = 0,
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(CHAOS, chaos)
+    engine.setControl(MIX, mix)
+    engine.setSetting(PALETTE_SETTING, palette)
+    engine.setSetting(FEEDBACK_SETTING, feedback)
+    engine.setSetting(DET_SETTING, det)
+    return engine
+  }
+
+  // Play a signal of our own (volts) into the CV jack, past the bench
+  // sources. `in1` and `in2` give IN1 and IN2 (an array, or one voltage for
+  // the whole run); they are low otherwise. Returns the output, with the LED
+  // after each block as `.lights`.
+  function play(engine, xs, { in1 = 0, in2 = 0 } = {}) {
+    const out = new Float32Array(xs.length)
+    const lights = []
+    const fillJack = (jack, v, i, n) => {
+      const buf = engine.inputs[jack].buf
+      if (typeof v === 'number') buf.fill(v)
+      else {
+        buf.fill(0)
+        buf.set(v.subarray(i, i + n))
+      }
+    }
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(dcOf(engine).feed(xs.subarray(i, i + n)))
+      fillJack(IN1, in1, i, n)
+      fillJack(IN2, in2, i, n)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Run the bench sources for `seconds`: the CV input, the output and the
+  // LED after each block.
+  function run(engine, seconds) {
+    const blocks = Math.ceil((seconds * engine.transport.sampleRate) / BLOCK)
+    const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+    r.dry = new Float32Array(blocks * BLOCK)
+    for (let b = 0; b < blocks; b++) {
+      r.out.set(engine.process()[0].buf, b * BLOCK)
+      r.input.set(engine.inputs[CV].buf, b * BLOCK)
+      r.dry.set(dcOf(engine).see(engine.inputs[CV].buf), b * BLOCK)
+      r.lights.push(engine.lights()[0])
+    }
+    return r
+  }
+
+  // The blocks where the LED starts a flash. A glitch sets it to full and it
+  // then falls to 0 in 50 ms, so it rises only when a new glitch starts.
+  function flashBlocks(lights) {
+    const at = []
+    for (let b = 0; b < lights.length; b++) if (lights[b] > (b ? lights[b - 1] : 0) + 0.1) at.push(b)
+    return at
+  }
+
+  // The taps one click made: the centroid of each run of samples above
+  // `level` volts, in ms after sample `start`. A tap between two samples
+  // splits the click over both, so the centroid is the fractional delay.
+  function tapsAfter(out, start, sampleRate, level = 0.01) {
+    const taps = []
+    let i = start
+    while (i < out.length) {
+      if (out[i] > level) {
+        let s = 0
+        let w = 0
+        while (i < out.length && out[i] > level) {
+          s += (i - start) * out[i]
+          w += out[i]
+          i++
+        }
+        taps.push(((s / w) * 1000) / sampleRate)
+      } else i++
+    }
+    return taps
+  }
+
+  // A rising ramp from -1.5 V to +1.5 V that starts again every second. The
+  // output then shows where the read head is and how fast it moves: the
+  // ramp's slope out of a plain read, minus the slope out of a reversed one.
+  // Small, so the soft clip on the write stays out of the way.
+  function ramp(sampleRate, seconds) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (let i = 0; i < xs.length; i++) xs[i] = 3 * ((i / sampleRate) % 1) - 1.5
+    return xs
+  }
+
+  // Share of 1 ms windows of the output whose slope, against the ramp's own
+  // slope, falls near each read speed: 1, -1, 0.5, 2. A window with a jump in
+  // it (a crossfade, a skip, the ramp starting again) counts for none.
+  function readSpeeds(out, sampleRate) {
+    const w = Math.round(sampleRate / 1000)
+    const own = (3 / sampleRate) * w
+    const near = { 1: 0, '-1': 0, 0.5: 0, 2: 0 }
+    let total = 0
+    for (let i = 0; i + w < out.length; i += w) {
+      let jump = false
+      for (let k = i + 1; k <= i + w; k++) if (Math.abs(out[k] - out[k - 1]) > 0.02) jump = true
+      total++
+      if (jump) continue
+      const r = (out[i + w] - out[i]) / own
+      for (const v of [1, -1, 0.5, 2]) if (Math.abs(r - v) < 0.15 * Math.abs(v)) near[v]++
+    }
+    for (const v in near) near[v] /= total
+    return near
+  }
+
+  it('starts with the audio source on the CV jack, IN1 and IN2 off, at All, 40 % feedback and the loop on', async () => {
+    expect(desc.inputs.map(initialSourceKind)).toEqual(['off', 'off', 'audio'])
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([ALL, 4, 1])
+    // A fresh page plays the bench audio (its default: a plucked 110 Hz saw)
+    // through 166 ms chunks with some glitches: the output moves and is not
+    // the input.
+    engine.setSource(CV, 'audio', { wave: 0, pitch: 110, level: 5, mode: 1 })
+    const r = run(engine, 3)
+    expect(span(r.input)).toBeGreaterThan(5)
+    expect(span(r.out)).toBeGreaterThan(2)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(1)
+  })
+
+  // At chaos 0 it is a plain delay. The core reads the line before it writes
+  // the new sample, so the tap is the whole delay time, not one sample short.
+  for (const sampleRate of [SR, 44100]) {
+    it(`puts a click out at 0.02 * 200 ** knob s with chaos 0, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.2, 0.4, 0.6, 0.8]) {
+        const engine = await glitch({ time: knob, sampleRate })
+        const xs = new Float32Array(Math.round((timeSec(knob) + 0.05) * sampleRate))
+        xs[0] = 0.5
+        const taps = tapsAfter(play(engine, xs), 0, sampleRate)
+        expect(taps.length, `knob ${knob}`).toBe(1)
+        expect(Math.abs(taps[0] - timeSec(knob) * 1000), `knob ${knob}`).toBeLessThan(0.01)
+      }
+    })
+  }
+
+  it('holds the whole 4 s in its buffer at 192 kHz', async () => {
+    const sampleRate = 192000
+    const engine = await glitch({ time: 1, sampleRate })
+    const xs = new Float32Array(Math.round(4.05 * sampleRate))
+    xs[0] = 0.5
+    const taps = tapsAfter(play(engine, xs), 0, sampleRate)
+    expect(taps.length).toBe(1)
+    expect(Math.abs(taps[0] - 4000)).toBeLessThan(0.01)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats a click with each repeat 0.98 * step / 10 times the last, at ${sampleRate} Hz`, async () => {
+      // 20 ms is a whole number of samples at both rates, so each repeat
+      // lands on one sample plus the spread of the loop's low-pass; the sum
+      // of 9 samples holds it. The soft clip on the write takes 0.3 % off a
+      // 0.5 V click.
+      const d = Math.round(0.02 * sampleRate)
+      const tap = (out, c) => out.subarray(c - 4, c + 5).reduce((a, v) => a + v, 0)
+      for (const step of [2, 5, 8, 10]) {
+        const engine = await glitch({ time: 0, feedback: step, sampleRate })
+        const xs = new Float32Array(4 * d + 10)
+        xs[0] = 0.5
+        const out = play(engine, xs)
+        const [e1, e2, e3] = [tap(out, d), tap(out, 2 * d), tap(out, 3 * d)]
+        expect(e1, `step ${step}`).toBeGreaterThan(0.49)
+        expect(Math.abs(e2 / e1 - loopGain(step)), `step ${step}`).toBeLessThan(0.02 * loopGain(step))
+        // The int16 line truncates each sample: a small third repeat is up
+        // to 0.005 off.
+        expect(Math.abs(e3 / e2 - loopGain(step)), `step ${step}`).toBeLessThan(0.02 * loopGain(step) + 0.005)
+      }
+    })
+  }
+
+  // The loop low-pass keeps the hardware's response at every rate. On the
+  // hardware (36,621 Hz) its pole sits near 26.8 kHz, so a 10 kHz repeat
+  // loses 0.2 dB at 48 kHz and 44.1 kHz. Before the fix the same code made
+  // a 6 kHz low-pass at these rates: 1.3 to 1.8 dB lost on each repeat.
+  for (const sampleRate of [SR, 44100]) {
+    it(`keeps 10 kHz in the repeats, at ${sampleRate} Hz`, async () => {
+      const d = Math.round(0.02 * sampleRate)
+      const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+      const engine = await glitch({ time: 0, feedback: 10, sampleRate })
+      const xs = new Float32Array(4 * d)
+      for (let i = 0; i < d / 2; i++) xs[i] = 0.5 * Math.sin((2 * Math.PI * 10000 * i) / sampleRate)
+      const out = play(engine, xs)
+      const e1 = rms(out.subarray(d + 20, d + d / 2 - 20))
+      const e2 = rms(out.subarray(2 * d + 20, 2 * d + d / 2 - 20))
+      expect(e1).toBeGreaterThan(0.3)
+      const lossDb = 20 * Math.log10(e2 / e1 / loopGain(10))
+      expect(lossDb).toBeGreaterThan(-0.5)
+      expect(lossDb).toBeLessThan(0.05)
+    })
+  }
+
+  it('stays bounded and keeps moving for 10 s at 100 % feedback and full chaos', async () => {
+    for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+      const engine = await glitch({ chaos: 1, feedback: 10, palette })
+      engine.setSource(CV, ...saw(4))
+      const r = run(engine, 10)
+      const last = r.out.subarray(r.out.length - SR)
+      expect(span(r.input.subarray(r.input.length - SR))).toBeGreaterThan(7.9)
+      expect(last.every(Number.isFinite), `palette ${palette}`).toBe(true)
+      // The soft clip on the write holds the loop under full scale: with a
+      // 0.8 input and a loop gain of 0.98, softSat settles near 0.965, 4.83 V.
+      expect(Math.max(...last.map(Math.abs)), `palette ${palette}`).toBeLessThan(4.9)
+      expect(span(last), `palette ${palette}`).toBeGreaterThan(4)
+    }
+  })
+
+  it('is a plain delay at chaos 0: the LED never flashes, in each palette', async () => {
+    for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+      for (const det of [0, 1]) {
+        const engine = await glitch({ chaos: 0, palette, det })
+        const out = play(engine, ramp(SR, 10))
+        expect(
+          out.lights.every((l) => l === 0),
+          `palette ${palette} det ${det}`,
+        ).toBe(true)
+        const speeds = readSpeeds(out.subarray(SR), SR)
+        expect(speeds[1], `palette ${palette} det ${det}`).toBeGreaterThan(0.95)
+      }
+    }
+  })
+
+  // 60 s of 98 ms chunks is 612 chunks. A share near 0.45 then has a
+  // standard deviation of 0.02, so 0.08 is four of them.
+  it('glitches a share of 0.9 * chaos of the chunks with the deterministic loop off', async () => {
+    const chunks = 60 / timeSec(0.3)
+    for (const chaos of [0.25, 0.5, 1]) {
+      const engine = await glitch({ chaos })
+      const out = play(engine, new Float32Array(60 * SR))
+      const share = flashBlocks(out.lights).length / chunks
+      expect(Math.abs(share - 0.9 * chaos), `chaos ${chaos}`).toBeLessThan(0.08)
+    }
+  })
+
+  // The chunk is the delay time in seconds, counted in samples: each chunk
+  // lasts the same at any rate. A phase summed from dt in float drifted by up
+  // to 0.5 % (6.8 ms on a 4 s chunk at 48 kHz, 19 ms at 192 kHz).
+  for (const [sampleRate, knob] of [
+    [SR, 1],
+    [192000, 1],
+    [SR, 0.3],
+    [44100, 0.3],
+  ]) {
+    it(`makes each chunk ${Math.round(timeSec(knob) * 1000)} ms long at ${sampleRate} Hz (IN2 high: every boundary glitches)`, async () => {
+      const engine = await glitch({ time: knob, sampleRate })
+      const seconds = 4.5 * timeSec(knob)
+      const out = play(engine, new Float32Array(Math.round(seconds * sampleRate)), { in2: 5 })
+      const at = flashBlocks(out.lights)
+      expect(at.length).toBe(4)
+      const blockMs = (BLOCK / sampleRate) * 1000
+      for (let k = 1; k < at.length; k++) {
+        // The LED shows a flash at the end of the block it starts in: one
+        // block of jitter each.
+        expect(Math.abs((at[k] - at[k - 1]) * blockMs - timeSec(knob) * 1000)).toBeLessThan(blockMs + 0.01)
+      }
+      // The first boundary is one chunk after the start.
+      expect(Math.abs((at[0] + 1) * blockMs - timeSec(knob) * 1000)).toBeLessThan(blockMs + 0.01)
+      expect(Math.abs(((at[3] - at[0]) * blockMs) / 3 - timeSec(knob) * 1000)).toBeLessThan(blockMs / 2)
+    })
+  }
+
+  it('makes every chunk boundary a glitch while IN2 is high, and none at chaos 0 while it is low', async () => {
+    const engine = await glitch({ time: 0.3 })
+    const half = 20 * SR
+    const in2 = new Float32Array(2 * half)
+    in2.fill(5, 0, half)
+    const out = play(engine, new Float32Array(2 * half), { in2 })
+    const at = flashBlocks(out.lights)
+    const halfBlock = half / BLOCK
+    const chunks = 20 / timeSec(0.3)
+    expect(Math.abs(at.filter((b) => b < halfBlock).length - chunks)).toBeLessThan(1.5)
+    expect(at.filter((b) => b >= halfBlock).length).toBe(0)
+  })
+
+  it('repeats its glitch pattern every 16 chunks with the deterministic loop on, and not with it off', async () => {
+    const L = timeSec(0.3)
+    for (const det of [1, 0]) {
+      const engine = await glitch({ chaos: 0.6, det })
+      const out = play(engine, new Float32Array(Math.round(64 * L * SR + BLOCK)))
+      const blockSec = BLOCK / SR
+      // Chunk number of each flash: the k-th boundary is at k chunks.
+      const chunksHit = flashBlocks(out.lights).map((b) => Math.round(((b + 1) * blockSec) / L))
+      const loops = [0, 1, 2, 3].map((n) =>
+        chunksHit.filter((c) => c > n * 16 && c <= (n + 1) * 16).map((c) => c - n * 16),
+      )
+      expect(loops[0].length, `det ${det}`).toBeGreaterThan(3)
+      const same = loops.every((l) => JSON.stringify(l) === JSON.stringify(loops[0]))
+      expect(same, `det ${det}`).toBe(det === 1)
+    }
+  })
+
+  // wm_reset() reseeds the glitch generator, so a test can count on one
+  // fixed glitch sequence.
+  it('gives the same output after a reset, and on a second load', async () => {
+    const xs = ramp(SR, 3)
+    const engine = await glitch({ chaos: 1, feedback: 5 })
+    const a = play(engine, xs)
+    engine.wm.wm_reset()
+    dcOf(engine).reset()
+    engine.setSetting(DET_SETTING, 0)
+    engine.setSetting(FEEDBACK_SETTING, 5)
+    const b = play(engine, xs)
+    const c = play(await glitch({ chaos: 1, feedback: 5 }), xs)
+    expect(span(a)).toBeGreaterThan(2)
+    expect(flashBlocks(a.lights).length).toBeGreaterThan(10)
+    expect(worstDiff(a, c)).toBe(0)
+    expect(worstDiff(a, b)).toBe(0)
+  })
+
+  // Each palette's weights times 0.9 give the share of chunks of each kind.
+  // A reversed chunk reads the ramp backwards (speed -1), a tape cut at half
+  // or double speed, and the rest at speed 1. Crossfades and jumps take a few
+  // % of the windows, so the bounds are wide; 306 chunks give a standard
+  // deviation of at most 0.03.
+  it('plays each glitch kind in the share its palette weights give', async () => {
+    for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+      const engine = await glitch({ chaos: 1, palette })
+      const speeds = readSpeeds(play(engine, ramp(SR, 30)).subarray(SR), SR)
+      const [, rev, , tape] = WEIGHTS[palette].map((w) => 0.9 * w)
+      expect(Math.abs(speeds[-1] - rev), `palette ${palette} reverse`).toBeLessThan(0.1)
+      expect(Math.abs(speeds[0.5] - tape / 2), `palette ${palette} half speed`).toBeLessThan(0.06)
+      expect(Math.abs(speeds[2] - tape / 2), `palette ${palette} double speed`).toBeLessThan(0.06)
+      expect(speeds[1] + speeds[-1] + speeds[0.5] + speeds[2], `palette ${palette}`).toBeGreaterThan(0.8)
+    }
+  })
+
+  // A stutter chunk after a stutter chunk plays the same audio again: the
+  // output equals itself one chunk earlier. With the ramp, any other chunk
+  // differs from the one before by 3 V/s times the chunk, 0.29 V. A chunk
+  // repeats when it and the one before are both stutters: (0.9 * 0.7)^2 of
+  // the chunks in the Stutter palette, (0.9 * 0.25)^2 in All.
+  it('repeats a chunk in place on consecutive stutters', async () => {
+    const L = Math.round(timeSec(0.3) * SR)
+    for (const [palette, want] of [
+      [STUTTER, (0.9 * 0.7) ** 2],
+      [ALL, (0.9 * 0.25) ** 2],
+      [SKIPS, 0],
+    ]) {
+      const engine = await glitch({ chaos: 1, palette })
+      const out = play(engine, ramp(SR, 30))
+      let same = 0
+      let total = 0
+      for (let i = SR; i < out.length; i++) {
+        total++
+        if (Math.abs(out[i] - out[i - L]) < 0.01 && Math.abs(out[i] - out[i - 1]) < 0.02) same++
+      }
+      expect(Math.abs(same / total - want), `palette ${palette}`).toBeLessThan(0.1)
+    }
+  })
+
+  it('takes the chunk length from a 120 BPM clock on IN1, and goes back to the knob when it stops', async () => {
+    // Knob 0.5 picks a ratio of 2/3 of the 0.5 s period: 333 ms chunks. The
+    // knob alone gives 283 ms. IN2 high makes every boundary flash.
+    const engine = await glitch({ time: 0.5 })
+    engine.setSource(IN2, 'voltage', { volts: 5 })
+    engine.setSource(IN1, 'clock')
+    const blockMs = (BLOCK / SR) * 1000
+    const intervals = (lights) => {
+      const at = flashBlocks(lights)
+      return at.slice(1).map((b, k) => (b - at[k]) * blockMs)
+    }
+    // The first period is known at the second edge, 1 s in.
+    run(engine, 1.5)
+    const clocked = intervals(run(engine, 4).lights)
+    expect(clocked.length).toBeGreaterThan(9)
+    for (const ms of clocked) expect(Math.abs(ms - 333.33)).toBeLessThan(blockMs + 0.01)
+    // Clock off: four periods (2 s) later the knob's 283 ms is back.
+    engine.setSource(IN1, 'off')
+    run(engine, 2.5)
+    const free = intervals(run(engine, 3).lights)
+    for (const ms of free) expect(Math.abs(ms - timeSec(0.5) * 1000)).toBeLessThan(blockMs + 0.01)
+    // Other ratios of the same clock: 1/4 at knob 0 and 2 at knob 1.
+    for (const [knob, ms] of [
+      [0, 125],
+      [1, 1000],
+    ]) {
+      const e = await glitch({ time: knob })
+      e.setSource(IN2, 'voltage', { volts: 5 })
+      e.setSource(IN1, 'clock')
+      run(e, 1.5)
+      const got = intervals(run(e, 5).lights)
+      expect(got.length).toBeGreaterThan(2)
+      for (const g of got) expect(Math.abs(g - ms), `knob ${knob}`).toBeLessThan(blockMs + 0.01)
+    }
+  })
+
+  it('steps the palette setting with the button', async () => {
+    const { engine } = await load(desc)
+    const press = () => {
+      engine.setControl(PALETTE, 1)
+      engine.process()
+      engine.setControl(PALETTE, 0)
+      engine.process()
+    }
+    expect(engine.settings()[PALETTE_SETTING]).toBe(ALL)
+    // The button's trigger starts uninitialized: run a block first, as a
+    // page does before a reader can press anything.
+    engine.process()
+    press()
+    expect(engine.settings()[PALETTE_SETTING]).toBe(SKIPS)
+    press()
+    expect(engine.settings()[PALETTE_SETTING]).toBe(REVERSE)
+    engine.setSetting(PALETTE_SETTING, STUTTER)
+    press()
+    expect(engine.settings()[PALETTE_SETTING]).toBe(ALL)
+  })
+
+  it('passes the input at mix 0 and half the echo at mix 0.5', async () => {
+    const engine = await glitch({ chaos: 1, mix: 0 })
+    engine.setSource(CV, ...saw(4))
+    const r = run(engine, 2)
+    expect(span(r.input)).toBeGreaterThan(7.9)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+    const half = await glitch({ time: 0, mix: 0.5 })
+    const xs = new Float32Array(Math.round(0.03 * SR))
+    xs[0] = 0.5
+    const out = play(half, xs)
+    expect(Math.abs(out[0] - 0.25)).toBeLessThan(1e-4)
+    expect(Math.abs(out[960] - 0.25)).toBeLessThan(1e-3)
+  })
+
+  it('ends at exactly 0 V after the input stops', async () => {
+    for (const chaos of [0, 0.4, 1]) {
+      const engine = await glitch({ chaos, feedback: 4 })
+      engine.setSource(CV, ...saw(4))
+      run(engine, 1)
+      engine.setSource(CV, 'off')
+      run(engine, 10)
+      const tail = run(engine, 1).out
+      expect(
+        tail.every((v) => v === 0),
+        `chaos ${chaos}`,
+      ).toBe(true)
+    }
+  })
+
+  it('plays on after a NaN on IN1 or IN2, in each palette', async () => {
+    for (const jack of [IN1, IN2]) {
+      for (const palette of [SKIPS, REVERSE, STUTTER, ALL]) {
+        const engine = await glitch({ chaos: 0.6, palette, feedback: 5 })
+        engine.setSource(CV, ...saw(4))
+        engine.setSource(IN1, 'clock')
+        run(engine, 1.5)
+        engine.setSource(jack, 'voltage', { volts: NaN })
+        const bad = run(engine, 0.5)
+        expect(bad.out.every(Number.isFinite), `jack ${jack} palette ${palette}`).toBe(true)
+        engine.setSource(jack, jack === IN1 ? 'clock' : 'off')
+        run(engine, 1)
+        const r = run(engine, 1)
+        expect(span(r.out), `jack ${jack} palette ${palette}`).toBeGreaterThan(2)
+        expect(shareAbove(r.out, 4.99), `jack ${jack} palette ${palette}`).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  it('puts a NaN control back to its default: 0.4 on the time knob is a 166 ms delay', async () => {
+    const engine = await glitch({ time: 0 })
+    engine.setControl(TIME, NaN)
+    const xs = new Float32Array(Math.round(0.25 * SR))
+    xs[0] = 0.5
+    const taps = tapsAfter(play(engine, xs), 0, SR)
+    expect(taps.length).toBe(1)
+    expect(Math.abs(taps[0] - timeSec(0.4) * 1000)).toBeLessThan(0.01)
+  })
+
+  // The core also snaps its smoothers to their targets, so that none of them
+  // sits in the subnormal range after a control goes to 0. With steady
+  // controls that changes no output sample, so no test here can see it; the
+  // host measurement found the feedback, mix and chaos smoothers at 2e-43
+  // after 60 s of silence before the fix, and at 0 after. A stutter repeat
+  // now moves its anchor by the whole samples since the last boundary, not
+  // by the fractional chunk length: with the chunk counted in samples the two
+  // differ by less than one sample, so no test here can see that either.
+  // The core's NaN guards on its controls are also out of reach: the glue
+  // puts a NaN control back to its default before the core sees it.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-granular'))('mod2-granular behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-granular')
+  const [SIZE, TEXTURE, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, PITCH_SETTING] = [0, 1]
+  const [SMOOTH, PERC, REVERSE] = [0, 1, 2]
+  const PITCHES = [-12, -7, 0, 7, 12]
+
+  // The laws, as the core's comments state them. A grain lasts
+  // 0.010 * 25 ** knob seconds, floor(seconds * rate) samples. At zero
+  // texture there is no spray and no jitter: a grain starts one grain length
+  // plus a 4-sample guard behind the write head, and at unity pitch it keeps
+  // that distance, so it plays the input that much later. Grains arrive at
+  // random, 0.4 + 7.6 * texture ** 2 of them per grain length, so at zero
+  // texture a Poisson process keeps a grain sounding 1 - exp(-0.4) of the
+  // time.
+  const sizeSec = (knob) => 0.01 * 25 ** knob
+  const lifeOf = (knob, sampleRate) => Math.floor(sizeSec(knob) * sampleRate)
+  const grainsPerLength = (texture) => 0.4 + 7.6 * texture ** 2
+
+  async function granular({ size = 1, texture = 0, mix = 1, mode = SMOOTH, pitch = 2, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(SIZE, size)
+    engine.setControl(TEXTURE, texture)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(PITCH_SETTING, pitch)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources:
+  // `cv` on the CV jack, and `freeze` or `trig` on IN2 or IN1 if given.
+  // Returns the output and the LED after each block.
+  function play(engine, cv, { freeze = null, trig = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN2, freeze],
+        [IN1, trig],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs)
+          engine.inputs[jack].buf.set(jack === CV ? dcOf(engine).feed(xs.subarray(i, i + n)) : xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  const seconds = (s, sampleRate = SR) => Math.round(s * sampleRate)
+  const sineWave = (hz, s, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: seconds(s, sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+  const steady = (volts, s, sampleRate = SR) => new Float32Array(seconds(s, sampleRate)).fill(volts)
+  const concat = (...parts) => {
+    const out = new Float32Array(parts.reduce((n, p) => n + p.length, 0))
+    let at = 0
+    for (const p of parts) {
+      out.set(p, at)
+      at += p.length
+    }
+    return out
+  }
+  // Seeded noise, +/- `volts`: the bench noise source uses Math.random.
+  function seededNoise(s, volts = 2.5, sampleRate = SR) {
+    const r = xorshift32(GLUE_SEED)
+    return Float32Array.from({ length: seconds(s, sampleRate) }, () => volts * ((r() >>> 8) / 2 ** 23 - 1))
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // Runs of samples that are not 0 V, as [start, end) pairs. Runs less
+  // than `merge` samples apart count as one.
+  function nonzeroRuns(xs, merge = 0) {
+    const runs = []
+    let start = -1
+    for (let i = 0; i <= xs.length; i++) {
+      const on = i < xs.length && xs[i] !== 0
+      if (on && start < 0) start = i
+      if (!on && start >= 0) {
+        const last = runs[runs.length - 1]
+        if (last && start - last[1] < merge) last[1] = i
+        else runs.push([start, i])
+        start = -1
+      }
+    }
+    return runs
+  }
+
+  // Grains that sound alone: runs at least `gap` samples after the run
+  // before, and as long as one grain (its first sample has a window of 0,
+  // so a grain of `life` samples makes a run of life - 1). The mix rounds
+  // a wet value below 2e-9 of the dry input to 0 V, which can break the
+  // faint tail of a Perc grain, so runs 100 samples apart merge.
+  function loneGrains(xs, life, gap) {
+    const runs = nonzeroRuns(xs, 100)
+    return runs.filter(([s, e], k) => k > 0 && s - runs[k - 1][1] >= gap && Math.abs(e - s - (life - 1)) <= 2)
+  }
+
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  // Power of a signal within 60 cents of `hz`, on a 2-cent grid, and the
+  // share of it more than 15 cents from `hz`.
+  function band(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let total = 0
+    let off = 0
+    for (let c = -60; c <= 60; c += 2) {
+      const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+      total += p
+      if (Math.abs(c) > 15) off += p
+    }
+    return { power: total, offShare: off / total }
+  }
+
+  // Clicks of `volts` every `period` seconds: returns the clicks and their
+  // sample indices.
+  function clicks(s, period, sampleRate, volts = 2.5) {
+    const xs = new Float32Array(seconds(s, sampleRate))
+    const at = []
+    for (let i = seconds(period, sampleRate); i < xs.length; i += seconds(period, sampleRate)) {
+      xs[i] = volts
+      at.push(i)
+    }
+    return { xs, at }
+  }
+
+  // The delays of every echo of a click train: for each output sample that
+  // is not 0 V, the samples since the click before it.
+  function echoDelays(engine, sampleRate, s = 30, period = 0.3) {
+    const { xs, at } = clicks(s, period, sampleRate)
+    const out = play(engine, xs)
+    const delays = []
+    let k = -1
+    for (let i = 0; i < out.length; i++) {
+      while (k + 1 < at.length && at[k + 1] <= i) k++
+      if (out[i] !== 0 && k >= 0) delays.push(i - at[k])
+    }
+    return delays
+  }
+
+  it('starts with the audio source on the CV jack, IN1 and IN2 off, Smooth and 0 semitones', async () => {
+    expect(initialSourceKind(desc.inputs[CV])).toBe('audio')
+    expect(initialSourceKind(desc.inputs[IN1])).toBe('off')
+    expect(initialSourceKind(desc.inputs[IN2])).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([SMOOTH, 2])
+    // A fresh page plays: the audio source alone makes grains.
+    engine.setSource(CV, initialSourceKind(desc.inputs[CV]))
+    const out = render(engine, 2)
+    expect(out.every(Number.isFinite)).toBe(true)
+    expect(span(out.subarray(seconds(1)))).toBeGreaterThan(2)
+  })
+
+  // At zero texture a grain plays each click once, one grain length plus
+  // the guard later. That ties the grain length to the size knob in
+  // seconds at every rate.
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`plays the input one grain length (0.010 * 25 ** knob s) late at zero texture, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0.5, 1]) {
+        const delays = echoDelays(await granular({ size: knob, sampleRate }), sampleRate)
+        // About a third of the 99 clicks fall inside a grain.
+        expect(delays.length, `knob ${knob}`).toBeGreaterThan(10)
+        const want = lifeOf(knob, sampleRate) + 4
+        for (const d of delays) expect(Math.abs(d - want), `knob ${knob}`).toBeLessThanOrEqual(2)
+      }
+    })
+  }
+
+  it('puts a NaN size back to its default (31 ms), not to 10 ms', async () => {
+    const engine = await granular({ size: 1 })
+    engine.wm.wm_set_control(SIZE, NaN)
+    const delays = echoDelays(engine, SR)
+    expect(delays.length).toBeGreaterThan(10)
+    const want = lifeOf(0.35, SR) + 4
+    for (const d of delays) expect(Math.abs(d - want)).toBeLessThanOrEqual(2)
+  })
+
+  // A steady input shows the window itself: 0.25 V of DC, scaled by the
+  // window. Smooth is a Hann window, 0 at both ends; Perc is the same window
+  // times exp(-4 t / length), which peaks at 0.20 a third of the way in.
+  it('shapes a lone grain with a Hann window, and a Perc grain with a Hann window times exp(-4 t)', async () => {
+    for (const [mode, knob] of [
+      [SMOOTH, 1],
+      [SMOOTH, 0],
+      [PERC, 1],
+    ]) {
+      const life = lifeOf(knob, SR)
+      const out = play(await granular({ size: knob, mode }), steady(0.25, 30))
+      const lone = loneGrains(out, life, seconds(0.05))
+      expect(lone.length, `mode ${mode} knob ${knob}`).toBeGreaterThan(3)
+      for (const [s, e] of lone) {
+        let worst = 0
+        let peak = 0
+        let peakAt = 0
+        for (let i = s; i < e; i++) {
+          const t = (i - s + 1) / life
+          const want = 0.25 * (0.5 - 0.5 * Math.cos(2 * Math.PI * t)) * (mode === PERC ? Math.exp(-4 * t) : 1)
+          worst = Math.max(worst, Math.abs(out[i] - want))
+          if (out[i] > peak) {
+            peak = out[i]
+            peakAt = t
+          }
+        }
+        // softSat bends 0.05 of full scale by 0.07 %.
+        expect(worst, `mode ${mode} knob ${knob}`).toBeLessThan(0.0025)
+        expect(out[e - 1], `mode ${mode} knob ${knob}`).toBeLessThan(0.005)
+        if (mode === PERC) {
+          expect(peak / 0.25).toBeCloseTo(0.198, 2)
+          expect(peakAt).toBeGreaterThan(0.29)
+          expect(peakAt).toBeLessThan(0.35)
+        } else {
+          expect(peak).toBeGreaterThan(0.249)
+        }
+      }
+    }
+  })
+
+  // A rising ramp, 0.25 V/s (small, so softSat stays straight): a forward
+  // grain reads it rising, a reverse grain reads it falling. Divide by the
+  // Hann window and compare the level a quarter and three quarters of the
+  // way in: 0.25 V/s over 125 ms is 0.031 V.
+  it('reads the buffer backwards in Reverse', async () => {
+    const life = lifeOf(1, SR)
+    const ramp = Float32Array.from({ length: seconds(20) }, (_, i) => -0.5 + ((i / SR) % 4) / 4)
+    for (const [mode, sign] of [
+      [SMOOTH, 1],
+      [REVERSE, -1],
+    ]) {
+      const out = play(await granular({ size: 1, mode }), ramp)
+      const lone = loneGrains(out, life, seconds(0.05))
+      expect(lone.length, `mode ${mode}`).toBeGreaterThan(2)
+      const rises = lone.map(([s]) => {
+        const at = (t) => out[s - 1 + Math.round(t * life)] / (0.5 - 0.5 * Math.cos(2 * Math.PI * t))
+        return at(0.75) - at(0.25)
+      })
+      rises.sort((a, b) => a - b)
+      const median = rises[Math.floor(rises.length / 2)]
+      expect(sign * median, `mode ${mode}`).toBeGreaterThan(0.025)
+      expect(sign * median, `mode ${mode}`).toBeLessThan(0.037)
+    }
+  })
+
+  // A frozen 2 kHz sine, read at zero texture (no jitter): every grain
+  // plays at 2 kHz * 2 ** (semitones / 12). The read head holds an integer
+  // index and a fraction. One float index rounded its step to 1/64 of a
+  // sample above index 131,072 (1/16 above 524,288 at 192 kHz), and the
+  // fifth down played 11.5 cents sharp at 48 kHz and 44.1 kHz and 51 cents
+  // sharp at 192 kHz. Four seconds of recording put the write head above
+  // those indices.
+  for (const [sampleRate, pitches] of [
+    [SR, [0, 1, 2, 3, 4]],
+    [44100, [1, 3]],
+    [192000, [1, 3]],
+  ]) {
+    it(`plays each grain pitch within 4 cents of its law, at ${sampleRate} Hz`, async () => {
+      const f0 = 2000
+      for (const step of pitches) {
+        const engine = await granular({ size: 1, pitch: step, sampleRate })
+        const cv = concat(sineWave(f0, 4, sampleRate), new Float32Array(seconds(2.5, sampleRate)))
+        const freeze = concat(new Float32Array(seconds(4, sampleRate)), steady(5, 2.5, sampleRate))
+        const out = play(engine, cv, { freeze }).subarray(seconds(4.5, sampleRate))
+        expect(span(out), `step ${step}`).toBeGreaterThan(0.5)
+        const want = f0 * 2 ** (PITCHES[step] / 12)
+        // The grains sit near `want`, not a semitone away from it.
+        const near = band(out, want, sampleRate).power
+        expect(near, `step ${step}`).toBeGreaterThan(30 * band(out, want * 2 ** (1 / 12), sampleRate).power)
+        const c = cents(peakHz(out, want, sampleRate), want)
+        expect(Math.abs(c), `${PITCHES[step]} st: ${c.toFixed(2)} cents`).toBeLessThan(4)
+      }
+    })
+  }
+
+  // Texture adds pitch jitter: with probability texture / 2 a grain jumps
+  // an octave or a fifth (each of the four jumps an eighth of the grains at
+  // full texture), and every grain is detuned by up to texture / 2
+  // semitones. At zero texture every grain sits on the frozen 2 kHz.
+  it('jitters grain pitches by octaves, fifths and up to 50 cents at full texture, and not at zero', async () => {
+    const f0 = 2000
+    const result = {}
+    for (const texture of [0, 1]) {
+      const engine = await granular({ size: 1, texture })
+      const cv = concat(sineWave(f0, 2), new Float32Array(seconds(4)))
+      const freeze = concat(new Float32Array(seconds(2)), steady(5, 4))
+      const out = play(engine, cv, { freeze }).subarray(seconds(2.5))
+      expect(span(out)).toBeGreaterThan(0.5)
+      const center = band(out, f0, SR)
+      const octave = band(out, 2 * f0, SR)
+      result[texture] = { octaveDb: 10 * Math.log10(octave.power / center.power), offShare: center.offShare }
+    }
+    // An eighth of the grains an octave up against half on the center:
+    // about -6 dB.
+    expect(result[1].octaveDb).toBeGreaterThan(-15)
+    expect(result[1].octaveDb).toBeLessThan(0)
+    expect(result[0].octaveDb).toBeLessThan(-40)
+    // Detune spread evenly over +/-50 cents puts most of the band more than
+    // 15 cents off the center; without detune, almost none.
+    expect(result[1].offShare).toBeGreaterThan(0.4)
+    expect(result[0].offShare).toBeLessThan(0.05)
+  })
+
+  // Steady DC: the output is 0 V exactly while no grain sounds. With
+  // Poisson arrivals of n grains per grain length, a grain sounds
+  // 1 - exp(-n) of the time, and lone runs start n * exp(-n) times per
+  // grain length.
+  for (const sampleRate of [SR, 96000]) {
+    it(`spawns 0.4 + 7.6 * texture ** 2 grains per grain length, at ${sampleRate} Hz`, async () => {
+      for (const texture of [0, 0.25, 0.5]) {
+        const n = grainsPerLength(texture)
+        const out = play(await granular({ size: 0, texture, sampleRate }), steady(0.25, 20, sampleRate))
+        const busy = out.filter((v) => v !== 0).length / out.length
+        expect(busy, `texture ${texture}`).toBeGreaterThan(0.85 * (1 - Math.exp(-n)))
+        expect(busy, `texture ${texture}`).toBeLessThan(Math.min(1, 1.15 * (1 - Math.exp(-n))))
+        if (texture === 0) {
+          const perSecond = nonzeroRuns(out).length / 20
+          const want = (n / sizeSec(0)) * Math.exp(-n)
+          expect(perSecond).toBeGreaterThan(0.85 * want)
+          expect(perSecond).toBeLessThan(1.15 * want)
+        }
+      }
+    })
+  }
+
+  // Texture also sprays the start up to 0.5 s further back. At zero texture
+  // every echo of a click comes one grain length late; at full texture most
+  // come later.
+  it('sprays grains up to 0.5 s back at full texture', async () => {
+    const want = lifeOf(0.5, SR) + 4
+    const late = (delays) => delays.filter((d) => d > want + seconds(0.02)).length / delays.length
+    const still = echoDelays(await granular({ size: 0.5, texture: 0 }), SR, 40, 1)
+    const sprayed = echoDelays(await granular({ size: 0.5, texture: 1 }), SR, 40, 1)
+    expect(still.length).toBeGreaterThan(4)
+    expect(sprayed.length).toBeGreaterThan(100)
+    expect(late(still)).toBe(0)
+    expect(late(sprayed)).toBeGreaterThan(0.6)
+    // 0.5 s of spray, plus a 50 ms grain that may read four times as fast:
+    // under 0.8 s, inside the 1 s between clicks.
+    expect(sprayed.reduce((m, d) => Math.max(m, d), 0)).toBeLessThan(seconds(0.8))
+  })
+
+  // The sum of the grains is divided by the square root of their number,
+  // so the level hardly follows the texture: without that, 6.9 grains at
+  // full texture against 0.4 at zero would be 12 dB louder. Perc grains are
+  // about 14 dB quieter than Smooth ones: the Perc window peaks at 0.20.
+  it('keeps the wet level within 8 dB from zero to full texture, unclipped, and Perc about 14 dB below', async () => {
+    for (const [name, xs] of [
+      ['noise', seededNoise(12)],
+      ['sine', sineWave(220, 12)],
+    ]) {
+      const level = {}
+      for (const [mode, texture] of [
+        [SMOOTH, 0],
+        [SMOOTH, 0.5],
+        [SMOOTH, 1],
+        [PERC, 1],
+      ]) {
+        const out = play(await granular({ size: 0.65, texture, mode }), xs).subarray(seconds(2))
+        expect(out.every(Number.isFinite)).toBe(true)
+        const peak = out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+        expect(peak, `${name} mode ${mode} texture ${texture}`).toBeLessThan(4.9)
+        level[`${mode}/${texture}`] = rms(out) / rms(xs)
+      }
+      const db = (a, b) => 20 * Math.log10(a / b)
+      expect(level['0/0'], name).toBeGreaterThan(0.2)
+      expect(db(level['0/1'], level['0/0']), name).toBeGreaterThan(0)
+      expect(db(level['0/1'], level['0/0']), name).toBeLessThan(8)
+      expect(db(level['0/0.5'], level['0/0']), name).toBeLessThan(8)
+      expect(db(level['1/1'], level['0/1']), name).toBeGreaterThan(-20)
+      expect(db(level['1/1'], level['0/1']), name).toBeLessThan(-9)
+    }
+  })
+
+  it('passes the input unchanged at mix 0 and only grains at mix 1', async () => {
+    const xs = sineWave(330, 1)
+    const dry = play(await granular({ mix: 0 }), xs)
+    expect(span(xs)).toBeGreaterThan(4)
+    expect(worstDiff(dry, xs)).toBeLessThan(1e-5)
+    // Steady 0.25 V: at mix 1 the output is 0 V between grains, so none of
+    // the input leaks through.
+    const wet = play(await granular({ mix: 1 }), steady(0.25, 5))
+    expect(wet.some((v) => v === 0)).toBe(true)
+    expect(wet.some((v) => v > 0.2)).toBe(true)
+  })
+
+  // The grains read at most 1.77 s back (0.5 s of spray plus a 250 ms
+  // reverse grain at four times the speed). So 2 s after the input stops,
+  // every grain reads silence and the output is exactly 0 V.
+  it('ends at exactly 0 V 2 s after the input stops, even at the longest reach', async () => {
+    const engine = await granular({ size: 1, texture: 1, mode: REVERSE, pitch: 4 })
+    const out = play(engine, concat(seededNoise(3), new Float32Array(seconds(5))))
+    expect(span(out.subarray(seconds(3), seconds(3.5)))).toBeGreaterThan(0.1)
+    expect(out.subarray(seconds(5)).every((v) => v === 0)).toBe(true)
+  })
+
+  it('holds the recording while IN2 is high, and records again when it falls', async () => {
+    const [f1, f2] = [1000, 1500]
+    const engine = await granular({ size: 1 })
+    const cv = concat(sineWave(f1, 2), sineWave(f2, 6))
+    const freeze = concat(new Float32Array(seconds(2)), steady(5, 3), new Float32Array(seconds(3)))
+    const out = play(engine, cv, { freeze })
+    const held = out.subarray(seconds(3), seconds(5))
+    const after = out.subarray(seconds(7), seconds(8))
+    expect(span(held)).toBeGreaterThan(0.5)
+    expect(span(after)).toBeGreaterThan(0.5)
+    expect(powerAt(held, f1, SR)).toBeGreaterThan(100 * powerAt(held, f2, SR))
+    expect(powerAt(after, f2, SR)).toBeGreaterThan(100 * powerAt(after, f1, SR))
+  })
+
+  // The bench clock at 120 BPM, 99 % wide, holds the recording except for
+  // 5 ms each half second. Silence that follows plays on from the held
+  // audio; with IN2 off, the output ends at 0 V.
+  it('keeps playing held audio with the bench clock at 120 BPM on IN2', async () => {
+    const tail = {}
+    for (const clocked of [false, true]) {
+      const engine = await granular({ size: 1, texture: 0.5 })
+      engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+      render(engine, 2)
+      if (clocked) engine.setSource(IN2, 'clock', { width: 99 })
+      engine.setSource(CV, 'off')
+      render(engine, 2.5)
+      tail[clocked] = render(engine, 1)
+    }
+    expect(tail[false].every((v) => v === 0)).toBe(true)
+    expect(span(tail[true])).toBeGreaterThan(0.5)
+  })
+
+  // Each rising edge on IN1 starts a grain of one grain length: with the
+  // bench clock at 120 BPM and steady DC in, the output is never 0 V for
+  // the 250 ms after an edge. Stochastic grains (0.4 per grain length)
+  // cover only a third of the time, so without the trigger such a run
+  // after every edge does not happen. The LED flashes at each new grain.
+  it('starts a grain at each clock edge on IN1, at 120 BPM', async () => {
+    const engine = await granular({ size: 1 })
+    const life = lifeOf(1, SR)
+    // A steady 0.25 V as the core gets it, past the input DC blocker.
+    engine.sources.set(CV, steadySource(0.25, SR))
+    engine.setSource(IN1, 'clock')
+    const blocks = Math.ceil(seconds(6) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const clock = new Float32Array(blocks * BLOCK)
+    const lights = []
+    for (let b = 0; b < blocks; b++) {
+      out.set(engine.process()[0].buf, b * BLOCK)
+      clock.set(engine.inputs[IN1].buf, b * BLOCK)
+      lights.push(engine.lights()[0])
+    }
+    // The first edge is at 0.5 s: the clock is high at sample 0, and a
+    // trigger that starts high gives no edge.
+    const edges = risingEdges(clock)
+    expect(edges.length).toBe(11)
+    for (const e of edges) {
+      expect(out.subarray(e + 1, e + life - 1).every((v) => v !== 0)).toBe(true)
+      // ledFlash is 1 at the spawn and loses 1/e in 13 ms (12 Hz).
+      expect(lights[Math.floor(e / BLOCK)]).toBeGreaterThan(0.7)
+    }
+  })
+
+  // Press and release the Character button: one block down, one up.
+  function pressMode(engine) {
+    engine.setControl(MODE, 1)
+    render(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    render(engine, BLOCK / SR)
+  }
+
+  it('steps the character with the button, and the setting and the button share it', async () => {
+    const engine = await granular()
+    // A Rack BooleanTrigger starts high, so the button needs one block up
+    // before its first press.
+    render(engine, BLOCK / SR)
+    for (const want of [PERC, REVERSE, SMOOTH]) {
+      pressMode(engine)
+      expect(engine.settings()[MODE_SETTING]).toBe(want)
+    }
+    engine.setSetting(MODE_SETTING, REVERSE)
+    pressMode(engine)
+    expect(engine.settings()[MODE_SETTING]).toBe(SMOOTH)
+  })
+
+  it('plays on after a NaN on IN1 or IN2, in each character', async () => {
+    for (const mode of [SMOOTH, PERC, REVERSE]) {
+      for (const jack of [IN1, IN2]) {
+        const engine = await granular({ mode, texture: 0.5, mix: 1 })
+        engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+        render(engine, 1)
+        engine.setSource(jack, 'voltage', { volts: NaN })
+        const bad = render(engine, 0.2)
+        expect(bad.every(Number.isFinite), `mode ${mode} jack ${jack}`).toBe(true)
+        engine.setSource(jack, 'off')
+        const out = render(engine, 1)
+        expect(out.every(Number.isFinite), `mode ${mode} jack ${jack}`).toBe(true)
+        expect(span(out), `mode ${mode} jack ${jack}`).toBeGreaterThan(mode === PERC ? 0.2 : 1)
+        expect(shareAbove(out, 4.9), `mode ${mode} jack ${jack}`).toBe(0)
+      }
+    }
+  })
+
+  // Not seen from the output: the core now snaps its smoothers to their
+  // targets, so a texture, mix or pitch back at 0 no longer leaves them in
+  // the subnormal range (the host measurement found all three at about
+  // 2e-43 after 60 s), and it clamps NaN parameters, which the glue never
+  // sends.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-stutter'))('mod2-stutter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-stutter')
+  const [LENGTH, BEHAV, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, PROB_SETTING] = [0, 1]
+  const [STRAIGHT, DECAY, UP, DOWN] = [0, 1, 2, 3]
+
+  // The laws, as the core's comments state them. With no clock the length
+  // is 0.02 * 50 ** knob seconds. With a clock the knob picks one of eight
+  // ratios of the period, and a length above 1.3 s is cut to 1.3 s. The
+  // slice is that length rounded to whole samples.
+  const freeSec = (knob) => 0.02 * 50 ** knob
+  const RATIOS = [1 / 8, 1 / 4, 1 / 3, 1 / 2, 2 / 3, 1, 2, 4]
+  const knobForRatio = (r) => (RATIOS.indexOf(r) + 0.5) / 8
+  const BUFFER_SEC = 1.3
+  // The engage fade is a one-pole with a 4 ms time constant that snaps to 1
+  // within 1e-4: after 9.2 time constants, 37 ms. Copies are compared from
+  // 40 ms in, and 4 ms clear of the grain window at the slice end.
+  const SETTLE_SEC = 0.04
+  const EDGE_SEC = 0.004
+  // int16 storage: a 5 V sample comes back within about 3e-4 V.
+  const COPY_TOL = 1e-3
+
+  async function stutter({ length = 0.4, behav = 0.5, mix = 1, mode = STRAIGHT, prob = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(LENGTH, length)
+    engine.setControl(BEHAV, behav)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(PROB_SETTING, prob)
+    return engine
+  }
+
+  // Play signals of our own into the jacks, past the bench sources. Each of
+  // cv, in1 and in2 is a function of the sample index (volts), or null for
+  // 0 V. Returns the output, the CV input and the LED after each block.
+  function play(engine, seconds, { cv = null, in1 = null, in2 = null } = {}) {
+    const sr = engine.transport.sampleRate
+    const len = Math.round(seconds * sr)
+    const out = new Float32Array(len)
+    const input = new Float32Array(len)
+    const lights = []
+    const start = engine.played ?? 0
+    for (let i = 0; i < len; i += BLOCK) {
+      const n = Math.min(BLOCK, len - i)
+      for (let k = 0; k < n; k++) {
+        const t = start + i + k
+        input[i + k] = cv ? cv(t) : 0
+        engine.inputs[IN1].buf[k] = in1 ? in1(t) : 0
+        engine.inputs[IN2].buf[k] = in2 ? in2(t) : 0
+      }
+      // `input` is the signal as the core gets it; the jack gets what leaves
+      // the input DC blocker as that (see inputDcTracker).
+      engine.inputs[CV].buf.set(dcOf(engine).feed(input.subarray(i, i + n)))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    engine.played = start + len
+    return { out, input, lights }
+  }
+
+  // A clock of 1 ms pulses, one every `period` samples, from sample `from`.
+  const pulses =
+    (period, from = 0, until = Infinity) =>
+    (t) =>
+      t >= from && t < until && (t - from) % period < 48 ? 10 : 0
+  // A gate that is high from sample `on` to sample `off`.
+  const gate =
+    (on, off = Infinity) =>
+    (t) =>
+      t >= on && t < off ? 10 : 0
+  // A linear chirp from 50 Hz to 8 kHz over 4 s, 4 V peak: no two slices
+  // of it are alike, so a copy from the wrong place does not match.
+  const chirp = (sr) => (t) => 4 * Math.sin(2 * Math.PI * (50 * (t / sr) + 0.5 * (7950 / 4) * (t / sr) ** 2))
+  const sine =
+    (hz, sr, volts = 4) =>
+    (t) =>
+      volts * Math.sin((2 * Math.PI * hz * t) / sr)
+
+  // The worst difference between out[from + i] and input[from + i - lag]
+  // for i in 0 .. n.
+  function copyError(out, input, from, n, lag) {
+    let worst = 0
+    for (let i = from; i < from + n; i++) worst = Math.max(worst, Math.abs(out[i] - input[i - lag]))
+    return worst
+  }
+
+  // The largest one-sample step from a to b.
+  function maxStep(xs, a, b) {
+    let m = 0
+    for (let i = Math.max(1, a); i < b; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  // With a steady input, the grain window is exactly 0 on the first sample
+  // of each repeat, so the output is exactly 0 there. The slice can end one
+  // sample before its division and start again for that sample, so a run
+  // of zeros counts once, at its last sample.
+  function zeros(out, from, to = out.length) {
+    const z = []
+    for (let i = from; i < to; i++) {
+      if (out[i] !== 0) continue
+      if (z.length && z[z.length - 1] === i - 1) z[z.length - 1] = i
+      else z.push(i)
+    }
+    return z
+  }
+
+  it('starts with the clock on IN1 and IN2 and audio on the CV jack, at Straight and 100 %', async () => {
+    const kinds = desc.inputs.map((j) => initialSourceKind(j))
+    expect(kinds).toEqual(['clock', 'clock', 'audio'])
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([STRAIGHT, 0])
+  })
+
+  // A fresh page: the bench clock (120 BPM, 50 % width) on IN1 and IN2 and
+  // the plucked audio source on the CV jack. The gate rises on each beat
+  // and stays high for half a beat. From the third beat the clock period is
+  // known (24,000 samples), and the default length knob (0.4) picks half
+  // of it: 0.25 s. So the first half of each beat replays the half beat
+  // before it, sample for sample, and the second half is dry. This guards
+  // the gate: a gate taken from the trigger's rising edge alone engaged for
+  // one sample and the stutter made no sound.
+  it('replays the half beat before each beat on a fresh page at 120 BPM', async () => {
+    const { engine } = await load(desc)
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    const { outs, ins } = renderJacks(engine, 4.2)
+    const out = outs[0]
+    // The input as the core gets it, after the input DC blocker.
+    const input = afterInputDcBlocker([], ins[CV], SR)
+    expect(span(input)).toBeGreaterThan(4)
+    const beats = risingEdges(ins[IN2]).filter((b) => b >= 3 * 24000 - 10 && b + 24000 <= out.length)
+    expect(beats.length).toBeGreaterThanOrEqual(2)
+    const L = 12000
+    const from = Math.round(SETTLE_SEC * SR)
+    const edge = Math.round(EDGE_SEC * SR)
+    for (const b of beats) {
+      expect(copyError(out, input, b + from, L - from - edge, L), `beat at ${b}`).toBeLessThan(COPY_TOL)
+      // The dry input differs from the half beat before it.
+      expect(copyError(out, input, b + from, L - from - edge, 0)).toBeGreaterThan(0.5)
+      // Second half of the beat: dry again, once the fade-out is over.
+      expect(copyError(out, input, b + L + from, L - from - edge, 0)).toBeLessThan(1e-5)
+    }
+  })
+
+  // The repeats keep the clock's grid. Clock: one pulse every half second
+  // (24,000 samples at 48 kHz, 48,000 at 96 kHz). The default knob picks
+  // half the period, so with the gate held high for 30 s a repeat starts
+  // every quarter second, within one sample. With a steady 1 V input the
+  // output is exactly 0 on the first sample of each repeat. The core's old
+  // seconds timer drifted 88 samples over 30 s at 48 kHz, and a clock count
+  // that left out the edge sample made each period one sample short (30
+  // samples over 30 s). The LED flashes on each repeat and goes dark
+  // between them.
+  for (const sampleRate of [SR, 96000]) {
+    it(`starts a repeat every half clock period for 30 s with no drift, at ${sampleRate} Hz`, async () => {
+      const engine = await stutter({ sampleRate })
+      const P = sampleRate / 2
+      const E = 3 * P
+      const { out, lights } = play(engine, 33.5, { cv: () => 1, in1: pulses(P), in2: gate(E) })
+      // The first sample of the first repeat still has the dry input under
+      // the engage fade, so the search starts one sample later.
+      const z = zeros(out, E + 1)
+      expect(z.length).toBeGreaterThan(100)
+      for (let k = 0; k < z.length; k++) {
+        expect(Math.abs(z[k] - (E + ((k + 1) * P) / 2)), `repeat ${k + 1}`).toBeLessThanOrEqual(1)
+      }
+      // Between the seams the steady 1 V comes back at full level.
+      expect(out[E + P / 4 + P / 8]).toBeCloseTo(1, 3)
+      const late = lights.slice(Math.ceil((E + P) / BLOCK))
+      expect(Math.max(...late)).toBeGreaterThan(0.9)
+      expect(Math.min(...late)).toBeLessThan(0.1)
+    })
+  }
+
+  // With no clock, the knob sets the length: 0.02 * 50 ** knob seconds,
+  // rounded to whole samples. Each repeat is the slice before the gate,
+  // sample for sample. A fractional slice length made every repeat an
+  // interpolated copy: 1 V off on this chirp.
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats the slice before the gate sample for sample, 0.02 * 50 ** knob s long, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0.2, 0.5, 0.77, 1]) {
+        const engine = await stutter({ length: knob, sampleRate })
+        const E = Math.round(1.5 * sampleRate)
+        const L = Math.round(freeSec(knob) * sampleRate)
+        const { out, input } = play(engine, 1.5 + 3.5 * freeSec(knob) + 0.1, { cv: chirp(sampleRate), in2: gate(E) })
+        expect(span(input)).toBeGreaterThan(7)
+        const from = Math.round(SETTLE_SEC * sampleRate)
+        const edge = Math.round(EDGE_SEC * sampleRate)
+        // First repeat: lag L. Second and third: the same slice again.
+        expect(copyError(out, input, E + from, L - from - edge, L), `knob ${knob}`).toBeLessThan(COPY_TOL)
+        // Repeat k starts within a sample of k * the length in samples.
+        for (const k of [1, 2]) {
+          const s = Math.round(E + k * freeSec(knob) * sampleRate)
+          const errs = [s - 1, s, s + 1].map((b) => copyError(out, input, b + edge, L - 2 * edge, b - E + L))
+          expect(Math.min(...errs), `knob ${knob} repeat ${k + 1}`).toBeLessThan(COPY_TOL)
+        }
+      }
+    })
+  }
+
+  // With a clock, each knob step picks its ratio of the period. A clock of
+  // 0.6 s at 192 kHz and the ratio 2 make a 1.2 s slice: 230,400 samples,
+  // nearly all of the buffer. The ratio 4 asks for 2.4 s, which the module
+  // cuts to 1.3 s.
+  it('picks each clock ratio, and cuts a length above 1.3 s, at 48 kHz and 192 kHz', async () => {
+    for (const [sampleRate, periodSec, ratios] of [
+      [SR, 0.5, RATIOS],
+      [192000, 0.6, [2, 4]],
+    ]) {
+      for (const r of ratios) {
+        const engine = await stutter({ length: knobForRatio(r), sampleRate })
+        const P = Math.round(periodSec * sampleRate)
+        const E = 3 * P
+        const L = Math.round(Math.min(r * periodSec, BUFFER_SEC) * sampleRate)
+        const { out, input } = play(engine, E / sampleRate + Math.min(r * periodSec, BUFFER_SEC) + 0.01, {
+          cv: chirp(sampleRate),
+          in1: pulses(P),
+          in2: gate(E),
+        })
+        const from = Math.round(SETTLE_SEC * sampleRate)
+        const edge = Math.round(EDGE_SEC * sampleRate)
+        expect(copyError(out, input, E + from, L - from - edge, L), `${sampleRate} Hz ratio ${r}`).toBeLessThan(
+          COPY_TOL,
+        )
+      }
+    }
+  })
+
+  // The firmware's clock rule: the first tick only starts the count; the
+  // clock is lost when its last tick is four periods old; a period of 1.3 s
+  // or more is not a clock. In each case the length falls back to the free
+  // length of the knob (0.4: 95.7 ms).
+  it('uses the free length with one tick, after the clock stops and with a clock slower than 1.3 s', async () => {
+    const freeL = Math.round(freeSec(0.4) * SR)
+    // The stopped clock ticks at 1, 2, 3 and 4 periods; it is lost at 8,
+    // and the gate comes 0.2 s later, when the length has settled.
+    const cases = [
+      ['one tick', pulses(24000, 100, 101), SR],
+      ['stopped clock', pulses(24000, 0, 24000 * 4 + 1), 8 * 24000 + 9600],
+      ['1.4 s clock', pulses(Math.round(1.4 * SR)), Math.round(3.5 * SR)],
+    ]
+    for (const [name, in1, E] of cases) {
+      const engine = await stutter()
+      const { out, input } = play(engine, E / SR + 0.15, { cv: chirp(SR), in1, in2: gate(E) })
+      const from = Math.round(SETTLE_SEC * SR)
+      expect(copyError(out, input, E + from, freeL - from - 200, freeL), name).toBeLessThan(COPY_TOL)
+    }
+    // Control: with the clock still running, the same gate gives the clock
+    // length (half the period).
+    const engine = await stutter()
+    const E = 8 * 24000 + 100
+    const { out, input } = play(engine, E / SR + 0.3, { cv: chirp(SR), in1: pulses(24000), in2: gate(E) })
+    expect(copyError(out, input, E + 2000, 12000 - 2400, 12000)).toBeLessThan(COPY_TOL)
+  })
+
+  // A release in mid-slice fades the repeat out over the engage fade (a
+  // one-pole, 4 ms time constant) while the dry input fades in. The slice
+  // here is not a whole number of periods of the 100 Hz sine, so the
+  // repeat and the dry input differ at the release. Before the fix the
+  // output jumped there by 3.2 V.
+  it('fades out on a release in mid-slice, in every flavour, with no click', async () => {
+    for (const mode of [STRAIGHT, DECAY, UP, DOWN]) {
+      const engine = await stutter({ length: 0.45, behav: 1, mode })
+      const E = SR
+      const R = E + Math.round(0.43 * SR)
+      const { out } = play(engine, 2, { cv: sine(100, SR), in2: gate(E, R) })
+      const own = (4 * 2 * Math.PI * 100) / SR
+      // Decay at full travel is down to 1/8 (0.5 V) by the release.
+      expect(span(out.subarray(R - 2000, R))).toBeGreaterThan(0.9)
+      // The repeat and the dry input really differ at the release.
+      let differ = 0
+      for (let i = R - 50; i < R; i++) differ = Math.max(differ, Math.abs(out[i] - sine(100, SR)(i)))
+      expect(differ, `mode ${mode}`).toBeGreaterThan(0.5)
+      expect(maxStep(out, R - 2, R + 3000), `mode ${mode}`).toBeLessThan(2 * own)
+      expect(maxStep(out, E - 2, E + 3000), `mode ${mode}`).toBeLessThan(2 * own)
+    }
+  })
+
+  // A release at the end of the slice: the grain window is at 0 there, so
+  // the output is the dry input under the engage fade-out alone,
+  // in * (1 - (1 - dt / 4 ms) ** (k + 1)) at k samples after the release.
+  // Before the fix the slice started again under the fade-out and played
+  // its first 20 ms or so a second time, at up to half level.
+  it('plays only the fading dry input after a release at the slice end', async () => {
+    const engine = await stutter({ length: 0.5 })
+    const E = SR
+    const L = Math.round(freeSec(0.5) * SR)
+    const R = E + L
+    const { out, input } = play(engine, 1.5, { cv: chirp(SR), in2: gate(E, R) })
+    const step = 1 / SR / 0.004
+    let worst = 0
+    for (let k = 0; k < 2000; k++) {
+      const want = input[R + k] * (1 - (1 - step) ** (k + 1))
+      worst = Math.max(worst, Math.abs(out[R + k] - want))
+    }
+    expect(span(input.subarray(R, R + 2000))).toBeGreaterThan(7)
+    expect(worst).toBeLessThan(COPY_TOL)
+  })
+
+  // A release 0.3 ms before a division ends, in the pitch flavours: the
+  // read is in mid-slice there, and only the division term of the grain
+  // window has closed it. That term must stay during the fade-out. Before
+  // the fix it went away with the gate, the window opened again, and the
+  // output stepped by 3.6 V.
+  it('does not click on a release just before a division ends, in pitch up and pitch down', async () => {
+    for (const mode of [UP, DOWN]) {
+      const engine = await stutter({ length: 0.67, behav: 1, mode })
+      const E = SR
+      const divLen = freeSec(0.67) * SR
+      const R = E + Math.ceil(3 * divLen) - Math.round(0.0003 * SR)
+      const { out } = play(engine, 2, { cv: sine(100, SR), in2: gate(E, R) })
+      expect(span(out.subarray(R - 3000, R - 300)), `mode ${mode}`).toBeGreaterThan(5)
+      // The third repeat plays up to 1.12 ** 2 faster.
+      const own = (4 * 2 * Math.PI * 100 * 1.12 ** 2) / SR
+      expect(maxStep(out, R - 300, R + 3000), `mode ${mode}`).toBeLessThan(1.5 * own)
+    }
+  })
+
+  // A flavour change with the gate held: the next repeat starts with the
+  // rate and gain of the new flavour. Before the fix, Straight after eight
+  // full Decay repeats stayed at 0.05 (-26 dB) until the gate dropped. The
+  // change comes at a division boundary, where the window is closed, so it
+  // does not click.
+  it('drops the old decay at the next repeat after a flavour change', async () => {
+    const engine = await stutter({ length: 0.67, behav: 1, mode: DECAY })
+    const E = SR
+    const L = Math.round(freeSec(0.67) * SR)
+    const M = Math.round(E + 8.5 * freeSec(0.67) * SR)
+    const first = play(engine, M / SR, { cv: sine(500, SR), in2: gate(E) })
+    engine.setSetting(MODE_SETTING, STRAIGHT)
+    const after = play(engine, 3 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+    const rms = (xs, a) => Math.sqrt(mean(xs.subarray(a + L / 4, a + (3 * L) / 4).map((v) => v * v)))
+    const r0 = rms(first.out, E)
+    const r8 = rms(first.out, E + 8 * L)
+    expect(r8 / r0).toBeCloseTo(0.05, 2)
+    // The next boundary is at 9 divisions: half a division into `after`.
+    const r9 = rms(after.out, Math.round(9 * freeSec(0.67) * SR) + E - M)
+    expect(r9 / r0).toBeCloseTo(1, 2)
+    const own = (4 * 2 * Math.PI * 500) / SR
+    expect(maxStep(after.out, 1, after.out.length)).toBeLessThan(1.5 * own)
+  })
+
+  // The same for the rate: Decay after six full Pitch up repeats plays the
+  // next repeat at the slice's own pitch (500 Hz), not 1.12 ** 6 above it.
+  it('drops the old pitch ramp at the next repeat after a flavour change', async () => {
+    const engine = await stutter({ length: 0.67, behav: 1, mode: UP })
+    const E = SR
+    const div = freeSec(0.67) * SR
+    const M = Math.round(E + 6.5 * div)
+    play(engine, M / SR, { cv: sine(500, SR), in2: gate(E) })
+    engine.setSetting(MODE_SETTING, DECAY)
+    const { out } = play(engine, 2 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+    const a = Math.round(E + 7 * div) - M + Math.round(div / 8)
+    const part = out.subarray(a, a + Math.round(div / 2))
+    expect(span(part)).toBeGreaterThan(2)
+    const hz = (risingZeroCrossings(part) * SR) / part.length
+    expect(Math.abs(hz - 500)).toBeLessThan(10)
+  })
+
+  // Pitch up and down: each repeat reads faster or slower by
+  // 1 +/- 0.12 * knob, so repeat n of a 500 Hz sine plays at
+  // 500 * (1 +/- 0.12 * knob) ** n Hz. A ramp reaches the end of the
+  // division in mid-slice; the grain window fades out there too. Without
+  // that, the restart stepped the output by 4 V.
+  for (const [mode, sign] of [
+    [UP, 1],
+    [DOWN, -1],
+  ]) {
+    it(`pitches each repeat ${sign > 0 ? 'up' : 'down'} by 0.12 * knob, with no click at the seams`, async () => {
+      for (const behav of [0.5, 1]) {
+        const engine = await stutter({ length: 0.67, behav, mode })
+        const E = SR
+        const L = Math.round(freeSec(0.67) * SR)
+        const { out } = play(engine, 1 + 6 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+        const k = 1 + sign * 0.12 * behav
+        for (let n = 0; n < 5; n++) {
+          // A faster read wraps to the slice start at L / k ** n samples;
+          // measure before that, clear of the grain window.
+          const a = E + n * L + Math.round(L / 8)
+          const b = E + n * L + Math.round(Math.min((3 * L) / 4, L / k ** n - 300))
+          let first = -1
+          let last = -1
+          let count = 0
+          for (let i = a + 1; i < b; i++) {
+            if (out[i - 1] < 0 && out[i] >= 0) {
+              if (first < 0) first = i
+              last = i
+              count++
+            }
+          }
+          const hz = ((count - 1) * SR) / (last - first)
+          const want = 500 * k ** n
+          expect(Math.abs(hz - want) / want, `knob ${behav} repeat ${n}: ${hz} Hz`).toBeLessThan(0.01)
+        }
+        // The signal's own largest step grows with its pitch: at most 1.12 ** 5.
+        const own = (4 * 2 * Math.PI * 500 * Math.max(1, k ** 5)) / SR
+        expect(maxStep(out, E + 3000, E + 5 * L), `knob ${behav}`).toBeLessThan(1.5 * own)
+      }
+    })
+  }
+
+  // Decay: each repeat is quieter by 1 - 0.5 * knob, down to 0.05 of the
+  // first.
+  it('makes each repeat quieter by 1 - 0.5 * knob in Decay, down to 0.05', async () => {
+    for (const behav of [0.4, 1]) {
+      const engine = await stutter({ length: 0.67, behav, mode: DECAY })
+      const E = SR
+      const L = Math.round(freeSec(0.67) * SR)
+      const { out } = play(engine, 1 + 7 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+      const rms = (n) => {
+        const part = out.subarray(E + n * L + L / 4, E + n * L + (3 * L) / 4)
+        return Math.sqrt(mean(part.map((v) => v * v)))
+      }
+      const first = rms(0)
+      expect(first).toBeGreaterThan(2.5)
+      for (let n = 1; n < 7; n++) {
+        const want = Math.max(0.05, (1 - 0.5 * behav) ** n)
+        expect(rms(n) / first, `knob ${behav} repeat ${n}`).toBeCloseTo(want, 2)
+      }
+    }
+  })
+
+  // Full pitch up for 10 s: the rate stops at x4 and the output stays
+  // bounded and moving.
+  it('stays bounded and moving after 10 s of full pitch up', async () => {
+    const engine = await stutter({ length: 0.3, behav: 1, mode: UP })
+    const { out } = play(engine, 11, { cv: sine(200, SR), in2: gate(SR) })
+    const last = out.subarray(out.length - SR)
+    expect(last.every(Number.isFinite)).toBe(true)
+    expect(span(last)).toBeGreaterThan(2)
+    expect(shareAbove(last, 4.9)).toBe(0)
+  })
+
+  it('steps the flavour with the button and shares it with the setting', async () => {
+    const engine = await stutter()
+    // A Rack BooleanTrigger starts unset: the first block must see the
+    // button up, as it does on the page. The bench holds a press for one
+    // block of its own process(), so the press goes through it.
+    renderJacks(engine, BLOCK / SR)
+    const press = () => {
+      engine.setControl(MODE, 1)
+      renderJacks(engine, BLOCK / SR)
+      engine.setControl(MODE, 0)
+      renderJacks(engine, BLOCK / SR)
+    }
+    const seen = []
+    for (let i = 0; i < 4; i++) {
+      press()
+      seen.push(engine.settings()[MODE_SETTING])
+    }
+    expect(seen).toEqual([DECAY, UP, DOWN, STRAIGHT])
+    engine.setSetting(MODE_SETTING, DOWN)
+    press()
+    expect(engine.settings()[MODE_SETTING]).toBe(STRAIGHT)
+  })
+
+  // Probability 0 %: no division repeats and the output is the dry input.
+  // 50 %: about half of the divisions repeat, and the LED flashes for each
+  // one. A skipped division fades the dry input in from the seam's
+  // silence. The old core switched to the dry input in one sample: a step
+  // of 4 V with this sine.
+  it('repeats no division at 0 % and about half of them at 50 %, with no click', async () => {
+    const engine = await stutter({ length: 0.2, prob: 4 })
+    const { out, input } = play(engine, 3, { cv: chirp(SR), in2: gate(SR) })
+    expect(copyError(out, input, SR, 2 * SR - 1, 0)).toBeLessThan(1e-5)
+
+    const half = await stutter({ length: 0.5, prob: 2 })
+    const res = play(half, 1 + 40 * freeSec(0.5), { cv: sine(100, SR), in2: gate(SR) })
+    let flashes = 0
+    for (let b = 1; b < res.lights.length; b++) if (res.lights[b] - res.lights[b - 1] > 0.5) flashes++
+    expect(flashes).toBeGreaterThan(10)
+    expect(flashes).toBeLessThan(30)
+    const own = (4 * 2 * Math.PI * 100) / SR
+    expect(maxStep(res.out, SR - 2, res.out.length)).toBeLessThan(1.5 * own)
+  })
+
+  // Mix: out = dry + mix * (repeat - dry), so mix 0 is the dry input
+  // exactly and mix 0.5 is the mean of the two.
+  it('mixes the repeat with the dry input', async () => {
+    for (const mix of [0, 0.5]) {
+      const engine = await stutter({ length: 0.5, mix })
+      const E = SR
+      const L = Math.round(freeSec(0.5) * SR)
+      const { out, input } = play(engine, 1 + freeSec(0.5), { cv: chirp(SR), in2: gate(E) })
+      let worst = 0
+      for (let i = E + 2400; i < E + L - 300; i++) {
+        worst = Math.max(worst, Math.abs(out[i] - (input[i] + mix * (input[i - L] - input[i]))))
+      }
+      expect(worst, `mix ${mix}`).toBeLessThan(COPY_TOL)
+    }
+  })
+
+  it('ends at exactly 0 V in silence after a stutter', async () => {
+    const engine = await stutter({ mode: DECAY, behav: 0.7 })
+    play(engine, 2, { cv: sine(300, SR), in2: (t) => ((t / 6000) % 2 < 1 ? 10 : 0) })
+    const { out } = play(engine, 1)
+    expect(out.subarray(out.length / 2).every((v) => v === 0)).toBe(true)
+  })
+
+  // A huge sample on the CV jack while the buffer records counts as
+  // silence. Stored, it would come back as a full-scale click in every
+  // repeat.
+  it('keeps one huge input sample out of the repeats', async () => {
+    for (const bad of [Infinity, 1e30, NaN]) {
+      const engine = await stutter({ length: 0.5 })
+      const B = SR - 2000
+      const cv = (t) => (t === B ? bad : sine(200, SR, 1)(t))
+      const { out } = play(engine, 1.6, { cv, in2: gate(SR) })
+      const after = out.subarray(SR, out.length)
+      expect(span(after)).toBeGreaterThan(1.5)
+      expect(
+        after.every((v) => Math.abs(v) < 1.01),
+        `${bad}`,
+      ).toBe(true)
+    }
+  })
+
+  // A NaN on IN1 or IN2 leaves the trigger as it was, and a NaN control
+  // goes back to its default (the length knob: 0.4, a 95.7 ms free slice).
+  it('ignores a NaN on IN1 and IN2, and puts a NaN length back to 0.4', async () => {
+    const engine = await stutter({ length: 1 })
+    engine.setControl(LENGTH, NaN)
+    const E = SR
+    const L = Math.round(freeSec(0.4) * SR)
+    const { out, input } = play(engine, 1.3, {
+      cv: chirp(SR),
+      in1: (t) => (t % 1000 === 0 ? NaN : 0),
+      in2: (t) => (t >= E && t % 7 === 0 ? NaN : t >= E ? 10 : 0),
+    })
+    expect(copyError(out, input, E + 2000, L - 2400, L)).toBeLessThan(COPY_TOL)
+    expect(out.every(Number.isFinite)).toBe(true)
+  })
+
+  // Not testable from the output: the smoothers of the amount and the mix
+  // now snap to a target of 0 instead of decaying into subnormal numbers
+  // (the host measurement found both subnormal after 60 s of silence
+  // before the fix, and both exactly 0 after), and the core clamps a NaN
+  // parameter, which the glue's own control clamp already stops.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-tape-echo'))('mod2-tape-echo behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-tape-echo')
+  const [TIME, AGE, MIX, FEEDBACK, TAP] = [0, 1, 2, 3, 4]
+  const [IN1, IN2, CV] = [0, 1, 2]
+
+  // The control laws, as the core's comments state them. The time is
+  // 30 ms * (2 s / 30 ms) ** knob, and the tape servo glides the read/write
+  // gap to a new time with a 220 ms time constant: the read rate is
+  // 1 + (gap error in seconds) / 0.22 s, held to 0.3 .. 2.5. The feedback is
+  // the small-signal loop gain, 1.1 * knob, at every age: the core divides
+  // it by the gain of its saturator, tanh(r * d * x) / tanh(r) with
+  // d = 1 + 1.5 * age and r = 1.5 + 2 * age.
+  const timeSec = (knob) => 0.03 * (2 / 0.03) ** knob
+  const loopGain = (knob) => 1.1 * knob
+  const TAU = 0.22
+
+  async function tape({ time = 0.5, age = 0, mix = 1, feedback = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(AGE, age)
+    engine.setControl(MIX, mix)
+    engine.setControl(FEEDBACK, feedback)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // `cv` is the audio; `in1` and `in2` are optional. Returns the output and
+  // the LED after each block.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  // One click of `volts` at sample `at`, then silence.
+  function click(sampleRate, seconds, volts = 2.5, at = 0) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    xs[at] = volts
+    return xs
+  }
+
+  const peakIndex = (xs) => xs.reduce((best, v, i) => (Math.abs(v) > Math.abs(xs[best]) ? i : best), 0)
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+  const maxStep = (xs) => xs.reduce((m, v, i) => (i ? Math.max(m, Math.abs(v - xs[i - 1])) : m), 0)
+
+  // Frequency of a tone from its rising zero crossings in xs[from, to).
+  function toneHz(xs, from, to, sampleRate) {
+    let first = -1
+    let last = -1
+    let n = 0
+    for (let i = Math.max(1, from); i < to; i++) {
+      if (xs[i - 1] < 0 && xs[i] >= 0) {
+        const x = i - 1 + xs[i - 1] / (xs[i - 1] - xs[i])
+        if (first < 0) first = x
+        else n++
+        last = x
+      }
+    }
+    return n > 0 ? (n * sampleRate) / (last - first) : 0
+  }
+
+  // Instantaneous frequency of a tone at each rising zero crossing, with its
+  // time in seconds.
+  function crossings(xs, sampleRate) {
+    const ts = []
+    const hz = []
+    let prev = -1
+    for (let i = 1; i < xs.length; i++) {
+      if (xs[i - 1] < 0 && xs[i] >= 0) {
+        const x = i - 1 + xs[i - 1] / (xs[i - 1] - xs[i])
+        if (prev >= 0) {
+          ts.push(x / sampleRate)
+          hz.push(sampleRate / (x - prev))
+        }
+        prev = x
+      }
+    }
+    return { ts, hz }
+  }
+
+  // Amplitude of one frequency in a trace sampled at uneven times.
+  function traceAmp(ts, ys, hz) {
+    let re = 0
+    let im = 0
+    for (let i = 0; i < ys.length; i++) {
+      re += ys[i] * Math.cos(2 * Math.PI * hz * ts[i])
+      im += ys[i] * Math.sin(2 * Math.PI * hz * ts[i])
+    }
+    return (2 * Math.hypot(re, im)) / ys.length
+  }
+
+  // A clock of our own: a 5 V pulse of 1 ms every `period` samples.
+  function pulses(length, period, sampleRate) {
+    const xs = new Float32Array(length)
+    const width = Math.round(0.001 * sampleRate)
+    for (let i = 0; i < length; i++) if (i % period < width) xs[i] = 5
+    return xs
+  }
+
+  // The knob that gives a delay of `sec`.
+  const knobFor = (sec) => Math.log(sec / 0.03) / Math.log(2 / 0.03)
+
+  // Echo 2 over echo 1, by RMS, for a 0.2 s tone burst. The delay is a whole
+  // number of samples, so no interpolation loss adds to the loop's own at
+  // age 0. The windows skip the first and last 50 ms of each echo.
+  function echoRatio(engine, hz, sampleRate, volts) {
+    const d = Math.round(0.4 * sampleRate)
+    engine.setControl(TIME, knobFor(d / sampleRate))
+    const burst = Math.round(0.2 * sampleRate)
+    const cv = Float32Array.from({ length: 3 * d }, (_, i) =>
+      i < burst ? volts * Math.sin((2 * Math.PI * hz * i) / sampleRate) : 0,
+    )
+    const out = play(engine, cv)
+    const w0 = Math.round(0.05 * sampleRate)
+    const w1 = Math.round(0.15 * sampleRate)
+    const e1 = rms(out.subarray(d + w0, d + w1))
+    const e2 = rms(out.subarray(2 * d + w0, 2 * d + w1))
+    expect(e1).toBeGreaterThan(0.001)
+    return e2 / e1
+  }
+
+  it('starts with the audio source on the CV jack and IN1 and IN2 off', () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('off')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN2))).toBe('off')
+  })
+
+  // A click comes back after timeSec(knob). The wow is off at age 0, and the
+  // first echo has no feedback in it.
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats a click after 30 ms * (2 s / 30 ms) ** knob at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.25, 0.5, 0.75, 1]) {
+        const want = timeSec(knob) * sampleRate
+        const engine = await tape({ time: knob, sampleRate })
+        const out = play(engine, click(sampleRate, timeSec(knob) + 0.1))
+        expect(Math.abs(out[peakIndex(out)]), `knob ${knob}`).toBeGreaterThan(0.8)
+        expect(Math.abs(peakIndex(out) - want), `knob ${knob}`).toBeLessThan(2)
+      }
+    })
+  }
+
+  // The full 2 s needs 384,000 samples of tape at 192 kHz. The glue's static
+  // buffer holds 3 s at that rate, and the wasm has 2 MB of memory for it.
+  for (const sampleRate of [96000, 192000]) {
+    it(`holds the full 2 s delay at ${sampleRate} Hz`, async () => {
+      const engine = await tape({ time: 1, sampleRate })
+      const out = play(engine, click(sampleRate, 2.05))
+      expect(Math.abs(out[peakIndex(out)])).toBeGreaterThan(1)
+      expect(Math.abs(peakIndex(out) - 2 * sampleRate)).toBeLessThan(2)
+    })
+  }
+
+  // A time change glides: the read rate jumps to 1 + error / 0.22 s and the
+  // error decays with the 220 ms time constant, so a steady 1 kHz tone bends
+  // down and returns. The bend is the same at every rate.
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`glides to a new time with a 220 ms tape-speed bend at ${sampleRate} Hz`, async () => {
+      const engine = await tape({ time: 0.5, sampleRate })
+      const settle = play(engine, sineWave(1000, 0.5, sampleRate))
+      expect(span(settle.subarray(settle.length / 2))).toBeGreaterThan(4)
+      engine.setControl(TIME, 0.6)
+      const out = play(engine, sineWave(1000, 1.2, sampleRate))
+      const e0 = timeSec(0.5) - timeSec(0.6)
+      for (const t of [0.05, 0.3, 0.6]) {
+        const want = 1000 * (1 + (e0 / TAU) * Math.exp(-t / TAU))
+        const got = toneHz(out, Math.round((t - 0.005) * sampleRate), Math.round((t + 0.005) * sampleRate), sampleRate)
+        expect(Math.abs(cents(got, want)), `t ${t}: ${got.toFixed(1)} Hz, want ${want.toFixed(1)}`).toBeLessThan(25)
+      }
+    })
+  }
+
+  it('holds a long jump to 0.3x tape speed, -2084 cents', async () => {
+    const engine = await tape({ time: 0 })
+    play(engine, sineWave(1000, 0.5))
+    engine.setControl(TIME, 1)
+    const out = play(engine, sineWave(1000, 0.2))
+    const got = toneHz(out, Math.round(0.02 * SR), Math.round(0.1 * SR), SR)
+    expect(Math.abs(cents(got, 300))).toBeLessThan(10)
+  })
+
+  // Wow is a 0.9 Hz sine of 3 ms on the read head and flutter an 8 Hz sine
+  // of 0.6 * 0.4 ms (plus filtered noise), both times age squared. A pitch
+  // bend is the slope of the delay: 2 pi f * depth. At age 1 that is
+  // 29.3 cents of wow and 20.9 cents of flutter; at age 0.5 a quarter.
+  for (const sampleRate of [SR, 44100]) {
+    it(`bends the pitch with wow and flutter that grow with age squared at ${sampleRate} Hz`, async () => {
+      const centsOf = (hz, depthSec) => 1200 * Math.log2(1 + 2 * Math.PI * hz * depthSec)
+      for (const age of [0.5, 1]) {
+        const engine = await tape({ time: 0.3, age, sampleRate })
+        const out = play(engine, sineWave(1000, 10.5, sampleRate))
+        const { ts, hz } = crossings(out.subarray(Math.round(0.5 * sampleRate)), sampleRate)
+        const c = hz.map((f) => cents(f, 1000))
+        const wow = traceAmp(ts, c, 0.9)
+        const flutter = traceAmp(ts, c, 8)
+        const a2 = age * age
+        expect(wow, `age ${age} wow`).toBeGreaterThan(0.8 * centsOf(0.9, 0.003 * a2))
+        expect(wow, `age ${age} wow`).toBeLessThan(1.2 * centsOf(0.9, 0.003 * a2))
+        expect(flutter, `age ${age} flutter`).toBeGreaterThan(0.8 * centsOf(8, 0.00024 * a2))
+        expect(flutter, `age ${age} flutter`).toBeLessThan(1.2 * centsOf(8, 0.00024 * a2))
+      }
+    })
+  }
+
+  it('is a clean delay at age 0: the pitch holds still', async () => {
+    const engine = await tape({ time: 0.3, age: 0 })
+    const out = play(engine, sineWave(1000, 3))
+    const { hz } = crossings(out.subarray(Math.round(0.5 * SR)), SR)
+    expect(hz.length).toBeGreaterThan(2000)
+    for (const f of hz) expect(Math.abs(cents(f, 1000))).toBeLessThan(1)
+  })
+
+  // A small repeat comes back at loopGain(knob) times its level, at every
+  // age: the saturator's own gain (1.66 at age 0, 3.68 at age 0.5) is
+  // divided out. Before, it multiplied the feedback, and this ratio was
+  // 3.68 times too high at age 0.5. Big repeats are held back by the
+  // saturators. Age 0.5 has no dropouts yet.
+  for (const sampleRate of [SR, 44100]) {
+    it(`scales each small repeat by the loop gain, 1.1 * knob, at any age at ${sampleRate} Hz`, async () => {
+      for (const [age, knob] of [
+        [0, 0.2],
+        [0, 0.8],
+        [0.5, 0.2],
+        [0.5, 0.8],
+      ]) {
+        const want = loopGain(knob)
+        const engine = await tape({ age, feedback: knob, sampleRate })
+        const got = echoRatio(engine, 100, sampleRate, 0.05)
+        expect(got / want, `age ${age} knob ${knob}`).toBeGreaterThan(0.93)
+        expect(got / want, `age ${age} knob ${knob}`).toBeLessThan(1.07)
+      }
+      const big = echoRatio(await tape({ feedback: 0.8, sampleRate }), 100, sampleRate, 2.5)
+      expect(big).toBeLessThan(0.92 * loopGain(0.8))
+    })
+  }
+
+  // A -20 dBFS burst (0.5 V) at 50 % and 80 % of the knob: the loop gain
+  // is 0.55 and 0.88, so the repeats die away. Host measurement at
+  // 36,621 Hz, 0.11 s delay: the last repeat above -60 dBFS comes 1.0 s
+  // (50 %) and 4.1 s (80 %) after the burst at age 0, and 1.0 s and 3.3 s
+  // at age 1. 12 s is far past both.
+  for (const sampleRate of [SR, 44100]) {
+    it(`lets the repeats die away at 50 % and 80 % of the feedback knob at ${sampleRate} Hz`, async () => {
+      for (const age of [0, 1]) {
+        for (const knob of [0.5, 0.8]) {
+          const engine = await tape({ time: knobFor(0.11), age, feedback: knob, sampleRate })
+          const burst = sineWave(220, 12, sampleRate, 0.5).map((v, i) => (i < 0.1 * sampleRate ? v : 0))
+          const out = play(engine, burst)
+          // The first repeats are there...
+          expect(span(out.subarray(0.15 * sampleRate, 0.4 * sampleRate)), `age ${age} knob ${knob}`).toBeGreaterThan(
+            0.1,
+          )
+          // ... and below -60 dBFS (5 mV) by the end.
+          expect(span(out.subarray(10 * sampleRate)), `age ${age} knob ${knob}`).toBeLessThan(0.01)
+        }
+      }
+    })
+  }
+
+  // At the top of the knob (loop gain 1.1) a quiet burst grows until the
+  // saturator holds it, and the loop sustains. Host measurement, -40 dBFS
+  // burst, 60 s: a peak of 0.39 of full scale (1.9 V) at age 0 and 0.08
+  // (0.4 V) at age 1, where the saturator's drive is higher. The level is
+  // bounded and stays off the output clamp.
+  for (const sampleRate of [SR, 44100]) {
+    it(`sustains a quiet burst at a bounded level at full feedback for 30 s at ${sampleRate} Hz`, async () => {
+      for (const [age, lo, hi] of [
+        [0, 1.2, 3],
+        [1, 0.2, 1],
+      ]) {
+        const engine = await tape({ time: knobFor(0.11), age, feedback: 1, sampleRate })
+        const burst = sineWave(220, 30, sampleRate, 0.05).map((v, i) => (i < 0.1 * sampleRate ? v : 0))
+        const out = play(engine, burst)
+        expect(out.every(Number.isFinite)).toBe(true)
+        expect(shareAbove(out, 4.99)).toBe(0)
+        const last = out.subarray(29 * sampleRate)
+        const peak = last.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+        expect(peak, `age ${age}`).toBeGreaterThan(lo)
+        expect(peak, `age ${age}`).toBeLessThan(hi)
+      }
+    })
+  }
+
+  // The loop's low-pass has, at every rate, the cutoff the hardware gives
+  // it at 36,621 Hz. At age 0 the hardware coefficient is clamped at 0.99,
+  // so the filter is almost open. Before the fix the loop at 96 kHz lost
+  // 3 dB at 12 kHz per pass at age 0.
+  for (const sampleRate of [SR, 96000]) {
+    it(`darkens the repeats with age, with the hardware's cutoff, at ${sampleRate} Hz`, async () => {
+      const lossDb = async (age, hz) => {
+        const ref = echoRatio(await tape({ age, feedback: 0.05, sampleRate }), 100, sampleRate, 0.05)
+        return 20 * Math.log10(echoRatio(await tape({ age, feedback: 0.05, sampleRate }), hz, sampleRate, 0.05) / ref)
+      }
+      expect(await lossDb(0, 12000)).toBeGreaterThan(-1)
+      // Age 0.5: the hardware's one-pole at 8 kHz. Its coefficient is
+      // 2 pi * 8000 * 0.15 ** 0.5 / 36621 and its gain a / |1 - (1 - a) e^-jw|.
+      // A one-pole at another rate differs near the hardware's Nyquist
+      // frequency, and the wow moves the read head between samples, which
+      // costs 0.8 dB at 8 kHz at 48 kHz. Before the fix the loss at 96 kHz
+      // was 2.7 dB more than the hardware's.
+      const a = (2 * Math.PI * 8000 * 0.15 ** 0.5) / 36621.09
+      const w = (2 * Math.PI * 8000) / 36621.09
+      const hwDb = 20 * Math.log10(a / Math.hypot(1 - (1 - a) * Math.cos(w), (1 - a) * Math.sin(w)))
+      const got = await lossDb(0.5, 8000)
+      expect(Math.abs(got - hwDb), `${got.toFixed(2)} dB, hardware ${hwDb.toFixed(2)} dB`).toBeLessThan(1.5)
+    })
+  }
+
+  // Above half age, dips of -12 dB and 25 ms come at random, 1.43 per
+  // second on average at age 1. None come at age 0.5.
+  it('drops out at random above half age, without a click', async () => {
+    for (const sampleRate of [SR, 44100]) {
+      for (const [age, lo, hi] of [
+        [0.5, 0, 0],
+        [1, 6, 30],
+      ]) {
+        const engine = await tape({ time: 0.1, age, sampleRate })
+        const xs = sineWave(200, 10.2, sampleRate)
+        const out = play(engine, xs).subarray(Math.round(0.2 * sampleRate))
+        // Envelope: the peak of each 5 ms window.
+        const win = Math.round(0.005 * sampleRate)
+        const env = []
+        for (let i = 0; i + win <= out.length; i += win) env.push(span(out.subarray(i, i + win)) / 2)
+        const steady = Math.max(...env)
+        let dips = 0
+        let run = 0
+        let longest = 0
+        for (const e of env) {
+          if (e < 0.5 * steady) {
+            if (run === 0) dips++
+            run++
+            longest = Math.max(longest, run)
+          } else run = 0
+        }
+        expect(dips, `age ${age} at ${sampleRate}`).toBeGreaterThanOrEqual(lo)
+        expect(dips, `age ${age} at ${sampleRate}`).toBeLessThanOrEqual(hi)
+        if (age === 1) {
+          expect(Math.min(...env) / steady).toBeGreaterThan(0.18)
+          expect(Math.min(...env) / steady).toBeLessThan(0.35)
+          // 25 ms, or two dips back to back.
+          expect(longest * 5).toBeLessThan(60)
+          // The gain slews, so a dip edge steps no more than the tone does.
+          expect(maxStep(out)).toBeLessThan(1.2 * maxStep(xs))
+        }
+      }
+    }
+  })
+
+  // The splice gate: the tape speed falls to 0 with a 60 ms time constant
+  // and the echo fades; on release the servo runs the tape up to 2.5x until
+  // the gap is back.
+  it('stops the tape while IN2 is high and lurches back on release', async () => {
+    const engine = await tape({ time: 0.3 })
+    const xs = sineWave(220, 4)
+    const gate = Float32Array.from(xs, (_, i) => (i >= SR && i < 1.5 * SR ? 5 : 0))
+    const out = play(engine, xs, { in2: gate })
+    const at = (t) => Math.round(t * SR)
+    const before = rms(out.subarray(at(0.8), at(1)))
+    expect(before).toBeGreaterThan(1)
+    // The pitch dives right after the gate goes high.
+    expect(toneHz(out, at(1.03), at(1.08), SR)).toBeLessThan(0.75 * 220)
+    // The echo has faded by the end of the gate.
+    expect(rms(out.subarray(at(1.4), at(1.5)))).toBeLessThan(0.05 * before)
+    // After the release the pitch rises above the input, then returns.
+    let peak = 0
+    for (let t = 1.5; t < 2; t += 0.02) peak = Math.max(peak, toneHz(out, at(t), at(t + 0.02), SR))
+    expect(peak).toBeGreaterThan(1.8 * 220)
+    expect(Math.abs(cents(toneHz(out, at(3.5), at(4), SR), 220))).toBeLessThan(5)
+    expect(maxStep(out)).toBeLessThan(0.4)
+    // The LED goes dark with the stopped tape.
+    expect(out.lights[Math.floor(at(1.49) / BLOCK)]).toBeLessThan(0.05)
+    expect(out.lights[Math.floor(at(0.9) / BLOCK)]).toBeGreaterThan(0.5)
+  })
+
+  it('keeps playing with the bench clock at 120 BPM on IN2', async () => {
+    const { engine } = await load(desc)
+    engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+    engine.setSource(IN2, 'clock')
+    const r = renderJacks(engine, 3)
+    expect(span(r.ins[CV])).toBeGreaterThan(9)
+    const out = r.outs[0]
+    expect(out.every(Number.isFinite)).toBe(true)
+    expect(span(out.subarray(out.length / 2))).toBeGreaterThan(1)
+    expect(shareAbove(out, 4.99)).toBeLessThan(0.01)
+  })
+
+  // A clock on IN1 sets the time to its period: 0.5 s at the bench's
+  // 120 BPM. The first tick only starts the timer. Four periods with no tick
+  // give the time back to the knob. The glue counts the period in whole
+  // samples, as the firmware does.
+  it('follows the bench clock at 120 BPM on IN1, and lets it go when it stops', async () => {
+    const { engine } = await load(desc)
+    engine.setControl(AGE, 0)
+    engine.setControl(FEEDBACK, 0)
+    engine.setControl(MIX, 1)
+    engine.setSource(CV, 'off')
+    engine.setSource(IN1, 'clock')
+    renderJacks(engine, 4)
+    // One block of 2.5 V: its echo starts one clock period later.
+    const echoStart = () => {
+      engine.setSource(CV, 'voltage', { volts: 2.5 })
+      const first = renderJacks(engine, BLOCK / SR)
+      engine.setSource(CV, 'off')
+      const rest = renderJacks(engine, 0.8)
+      expect(first.ins[CV][0]).toBe(2.5)
+      const out = Float32Array.from([...first.outs[0], ...rest.outs[0]])
+      return out.findIndex((v) => v > 1)
+    }
+    expect(Math.abs(echoStart() - 0.5 * SR)).toBeLessThan(2)
+    engine.setSource(IN1, 'off')
+    renderJacks(engine, 5)
+    expect(Math.abs(echoStart() - timeSec(0.5) * SR)).toBeLessThan(2)
+  })
+
+  // A slow clock puts the echo on the beat to within one sample. A float
+  // timer that adds dt on each sample was off by 31 samples for a 1 s clock
+  // at 48 kHz, and by 96 samples (1 s) and 323 samples (2 s) at 96 kHz. The
+  // time is held at 2 s, which hides a long error on a 2 s clock, so 1.9 s
+  // tests a long period too.
+  for (const sampleRate of [SR, 96000]) {
+    it(`puts the echo on the beat of a 1 s, a 1.9 s and a 2 s clock at ${sampleRate} Hz`, async () => {
+      for (const sec of [1, 1.9, 2]) {
+        const period = Math.round(sec * sampleRate)
+        // Start near the clock's time, so the tape glide is short.
+        const engine = await tape({ time: knobFor(sec * 0.99), sampleRate })
+        // The first tick (at one period) starts the timer, the second sets
+        // the time; then 2 s for the glide, and the click on a beat.
+        const at = 3 * period + Math.round(2 * sampleRate)
+        const length = at + period + Math.round(0.01 * sampleRate)
+        const cv = new Float32Array(length)
+        cv[at] = 2.5
+        const out = play(engine, cv, { in1: pulses(length, period, sampleRate) })
+        const echo = out.subarray(at + Math.round(period / 2))
+        const got = peakIndex(echo) + at + Math.round(period / 2) - at
+        expect(Math.abs(echo[peakIndex(echo)]), `${sec} s`).toBeGreaterThan(1)
+        expect(Math.abs(got - period), `${sec} s: ${got - period} samples`).toBeLessThanOrEqual(1)
+      }
+    })
+  }
+
+  // Two taps set the time to their interval; a move of the Time knob gives
+  // it back. The glue reads the button once per block, so the interval is a
+  // whole number of blocks.
+  it('takes the time from two taps, and gives it back to the knob when the knob moves', async () => {
+    const engine = await tape({ time: 0.5 })
+    // play() runs the wasm past the bench, so the press goes straight in.
+    const tap = () => {
+      engine.wm.wm_set_control(TAP, 1)
+      play(engine, new Float32Array(BLOCK))
+      engine.wm.wm_set_control(TAP, 0)
+    }
+    // The button's trigger starts unset: it needs one block released first.
+    play(engine, new Float32Array(BLOCK))
+    tap()
+    play(engine, new Float32Array(224 * BLOCK))
+    tap()
+    const want = 225 * BLOCK
+    play(engine, new Float32Array(3 * SR))
+    let out = play(engine, click(SR, 0.7))
+    expect(Math.abs(peakIndex(out) - want)).toBeLessThan(3)
+    engine.setControl(TIME, 0.52)
+    play(engine, new Float32Array(3 * SR))
+    out = play(engine, click(SR, 0.7))
+    expect(Math.abs(peakIndex(out) - timeSec(0.52) * SR)).toBeLessThan(3)
+  })
+
+  // Full feedback, new and worn tape: the saturators bound the loop. The
+  // loop's DC blocker keeps it from settling on an offset: before it, a
+  // short DC pulse left the output at a steady 1.2 V at age 1. The pulse
+  // grows into a repeat that the saturator holds. Measured over the last
+  // 2 s: a span of 3.8 V at age 0, and 0.42 to 0.51 V at age 1, where the
+  // saturator's drive is higher and the dropouts dip the level.
+  it('stays bounded and moving at full feedback for 10 s, with no DC offset', async () => {
+    for (const age of [0, 1]) {
+      const { engine } = await load(desc)
+      engine.setControl(AGE, age)
+      engine.setControl(FEEDBACK, 1)
+      // 4 V: the input DC blocker tilts each half of a square wave, so a
+      // 5 V square comes out of it above full scale, as on the hardware.
+      engine.setSource(CV, 'audio', { wave: 1, pitch: 220, level: 4, mode: 0 })
+      const out = render(engine, 10).subarray(9 * SR)
+      expect(out.every(Number.isFinite), `age ${age}`).toBe(true)
+      expect(span(out), `age ${age}`).toBeGreaterThan(4)
+      expect(shareAbove(out, 4.99), `age ${age}`).toBeLessThan(0.01)
+    }
+    for (const [age, lo] of [
+      [0, 2.5],
+      [1, 0.25],
+    ]) {
+      for (const sampleRate of [SR, 44100]) {
+        const engine = await tape({ time: knobFor(0.25), age, feedback: 1, sampleRate })
+        const xs = new Float32Array(30 * sampleRate)
+        xs.fill(0.25, 0, Math.round(0.01 * sampleRate))
+        const out = play(engine, xs).subarray(28 * sampleRate)
+        expect(span(out), `age ${age} at ${sampleRate} Hz`).toBeGreaterThan(lo)
+        expect(Math.abs(mean(out)), `age ${age} at ${sampleRate} Hz`).toBeLessThan(0.05)
+      }
+    }
+  })
+
+  // With the loop gain below 1 the int16 tape truncates the tail to exact
+  // zeros, and every filter state snaps to 0.
+  it('ends in exact silence after the repeats die away', async () => {
+    for (const age of [0, 0.3]) {
+      const engine = await tape({ time: 0.3, age, feedback: 0.2, mix: 0.5 })
+      const out = play(engine, click(SR, 12))
+      expect(span(out.subarray(0, SR))).toBeGreaterThan(1)
+      expect(
+        out.subarray(11 * SR).every((v) => v === 0),
+        `age ${age}`,
+      ).toBe(true)
+    }
+  })
+
+  // The core smooths the age and the mix. Before, a jump of the age moved
+  // the read head by up to 3 ms in one sample, and a jump of the mix stepped
+  // the output from the dry to the wet signal.
+  it('does not click when the age or the mix jumps', async () => {
+    // The step across the jump counts too: the new block starts with the
+    // last sample before it.
+    const withLast = (before, after) => Float32Array.from([before[before.length - 1], ...after])
+    let engine = await tape({ time: 0.5, age: 0 })
+    const xs = sineWave(200, 4.5)
+    const own = maxStep(xs)
+    let before = play(engine, xs.subarray(0, 4 * SR))
+    expect(maxStep(before.subarray(3 * SR))).toBeLessThan(1.1 * own)
+    engine.setControl(AGE, 1)
+    let out = withLast(before, play(engine, xs.subarray(4 * SR)))
+    expect(maxStep(out)).toBeLessThan(3 * own)
+
+    // +2.5 V, then -2.5 V: 0.1 s later the dry signal is -2.5 V and the
+    // echo still +2.3 V. The mix jumps from dry to wet there. The core gets
+    // the steps themselves: the input DC blocker would let them decay.
+    engine = await tape({ time: 0.5, mix: 0 })
+    const step = inputDcUnblock(
+      Float32Array.from({ length: 2 * SR }, (_, i) => (i < SR ? 2.5 : -2.5)),
+      SR,
+    )
+    before = play(engine, step.subarray(0, 1.1 * SR))
+    engine.setControl(MIX, 1)
+    out = withLast(before, play(engine, step.subarray(1.1 * SR)))
+    expect(out[out.length - 1]).toBeLessThan(-2)
+    expect(out[0]).toBeLessThan(-2)
+    expect(maxStep(out.subarray(0, 0.1 * SR))).toBeLessThan(0.1)
+  })
+
+  // A NaN control goes back to its default: Mix 0.5 brings the dry signal
+  // back while the 2 s echo is still on its way.
+  it('puts a NaN control back to its default', async () => {
+    const engine = await tape({ time: 1, mix: 1 })
+    const xs = sineWave(440, 1)
+    expect(span(play(engine, xs.subarray(0, 0.5 * SR)))).toBeLessThan(0.01)
+    engine.setControl(MIX, NaN)
+    const out = play(engine, xs.subarray(0.5 * SR))
+    const half = span(out.subarray(0.2 * SR)) / span(xs)
+    expect(half).toBeGreaterThan(0.45)
+    expect(half).toBeLessThan(0.55)
+    for (const c of [TIME, AGE, FEEDBACK]) {
+      engine.setControl(c, NaN)
+      const o = play(engine, xs)
+      expect(o.every(Number.isFinite)).toBe(true)
+      expect(span(o)).toBeGreaterThan(1)
+      expect(shareAbove(o, 4.99)).toBeLessThan(0.01)
+    }
+  })
+
+  it('ignores a NaN on IN1 and IN2', async () => {
+    for (const jack of [IN1, IN2]) {
+      const { engine } = await load(desc)
+      engine.setSource(CV, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+      engine.setSource(jack, 'voltage', { volts: NaN })
+      const out = render(engine, 1)
+      expect(out.every(Number.isFinite)).toBe(true)
+      expect(span(out.subarray(SR / 2))).toBeGreaterThan(1)
+      expect(shareAbove(out, 4.9)).toBeLessThan(0.01)
+    }
+  })
+
+  // The LED is steady on new tape and flickers with flutter and dropouts on
+  // worn tape.
+  it('flickers the LED with the tape age', async () => {
+    for (const [age, lo, hi] of [
+      [0, 0, 0.01],
+      [1, 0.2, 1],
+    ]) {
+      const engine = await tape({ age })
+      const lights = play(engine, new Float32Array(3 * SR)).lights.slice(100)
+      expect(span(lights), `age ${age}`).toBeGreaterThanOrEqual(lo)
+      expect(span(lights), `age ${age}`).toBeLessThanOrEqual(hi)
+    }
+  })
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-freeze'))('mod2-freeze behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-freeze')
+  const [LENGTH, POSITION, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const MODE_SETTING = 0
+  const [FORWARD, PINGPONG, HALF] = [0, 1, 2]
+
+  // The laws, as the core's comments state them. Loop length: 5 ms at 0 to
+  // 5.5 s at 1, exponential. The buffer holds floor(5.5 * fs) + 16 samples.
+  // The seam crossfade is fixed at 30 ms and at most half the loop. Lengths
+  // are whole samples. The window (loop + seam) slides back from the newest
+  // audio by round(position * span) samples, span being what the buffer
+  // holds beyond the window and 2 guard samples.
+  const lenSec = (k) => 0.005 * 1100 ** k
+  const loopSamples = (k, fs) => Math.round(lenSec(k) * fs)
+  const seamSamples = (k, fs) => Math.round(Math.min(0.03 * fs, loopSamples(k, fs) / 2))
+  const capOf = (fs) => Math.floor(5.5 * fs) + 16
+  const offsetOf = (k, pos, fs) => Math.round(pos * (capOf(fs) - 2 - loopSamples(k, fs) - seamSamples(k, fs)))
+
+  async function freeze({ length = 0.5, position = 0, mix = 1, mode = FORWARD, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(LENGTH, length)
+    engine.setControl(POSITION, position)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // `cv` is an array; `in1` and `in2` are each an array, a number, or null
+  // for 0 V. Returns the output.
+  function play(engine, cv, in1 = null, in2 = null) {
+    const out = new Float32Array(cv.length)
+    const fill = (jack, src, i, n) => {
+      const buf = engine.inputs[jack].buf
+      if (src === null) buf.fill(0)
+      else if (typeof src === 'number') buf.fill(src)
+      else buf.set(src.subarray(i, i + n))
+    }
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      engine.inputs[CV].buf.fill(0)
+      engine.inputs[CV].buf.set(dcOf(engine).feed(cv.subarray(i, i + n)))
+      fill(IN1, in1, i, n)
+      fill(IN2, in2, i, n)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+
+  const silence = (fs, seconds) => new Float32Array(Math.round(seconds * fs))
+  function sine(fs, seconds, freq, volts = 5) {
+    const xs = new Float32Array(Math.round(seconds * fs))
+    for (let i = 0; i < xs.length; i++) xs[i] = volts * Math.sin((2 * Math.PI * freq * i) / fs)
+    return xs
+  }
+
+  // A ramp that the int16 buffer holds exactly: input sample n carries the
+  // code (n % 30000) - 15000. The core stores trunc(v / 5 * 32767) and reads
+  // code / 32768, so code + 0.5 goes in (code - 0.5 below 0: the cast cuts
+  // toward 0) and the output in volts times 32768 / 5 gives the code back.
+  // The ramp is centred on 0 V: the jack gets what leaves the input DC
+  // blocker as the ramp (see inputDcTracker), and a ramp with an offset would
+  // make that signal grow until float32 rounding moved the codes.
+  const codeOf = (n) => (n % 30000) - 15000
+  function ramp(fs, seconds) {
+    const xs = new Float32Array(Math.round(seconds * fs))
+    for (let i = 0; i < xs.length; i++) {
+      const c = codeOf(i)
+      xs[i] = ((c + (c < 0 ? -0.5 : 0.5)) / 32767) * 5
+    }
+    return xs
+  }
+  const codes = (out) => Array.from(out, (v) => (v * 32768) / 5)
+
+  // Index in the codes `c` where the input samples n0, n0 + 1 and n0 + 2
+  // follow each other, or -1.
+  function findRun(c, n0) {
+    for (let i = 0; i + 2 < c.length; i++)
+      if ([0, 1, 2].every((k) => Math.abs(c[i + k] - codeOf(n0 + k)) < 0.01)) return i
+    return -1
+  }
+
+  // The largest one-sample step.
+  function maxStep(xs) {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  // A seeded generator: the bench noise uses Math.random.
+  function seededNoise(n, volts, seed = 1) {
+    let s = seed
+    const xs = new Float32Array(n)
+    for (let i = 0; i < n; i++) {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      xs[i] = volts * ((s / 2 ** 32) * 2 - 1)
+    }
+    return xs
+  }
+
+  // Fill the buffer with a ramp for 6 s, freeze at the next sample, then
+  // settle for 0.3 s (the live-to-frozen fade) with silence on the CV jack.
+  // Returns F, the index of the first frozen sample.
+  function freezeRamp(engine, fs) {
+    const xs = ramp(fs, 6)
+    play(engine, xs, 0)
+    play(engine, silence(fs, 0.3), 10)
+    return xs.length
+  }
+
+  it('starts with the audio source on the CV jack and the bench clock on IN1, in Forward', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('clock')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN2))).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([FORWARD])
+  })
+
+  it('does something audible on a fresh page: the bench clock freezes each half beat into an 82 ms loop', async () => {
+    // At 120 BPM the clock is high for the first 0.25 s of each 0.5 s beat.
+    // While high, the output loops the 82 ms (length 0.4) before the edge;
+    // while low, it is the dry input.
+    const { engine } = await load(desc)
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    const P = loopSamples(0.4, SR)
+    const { outs, ins } = renderJacks(engine, 2)
+    const out = outs[0]
+    const input = ins[CV]
+    expect(span(input)).toBeGreaterThan(1)
+    // Beat 3 (1.0 to 1.5 s): frozen from 1.0 to 1.25 s (fully frozen from
+    // 1.1 s, past the live-to-frozen fade), live from 1.25 s (fully live
+    // from 1.4 s).
+    const frozen = out.subarray(Math.round(1.1 * SR), Math.round(1.25 * SR))
+    expect(span(frozen)).toBeGreaterThan(0.2)
+    let worst = 0
+    for (let i = 0; i + P < frozen.length; i++) worst = Math.max(worst, Math.abs(frozen[i] - frozen[i + P]))
+    expect(worst).toBeLessThan(1e-3)
+    // The frozen part is not the input.
+    const inFrozen = input.subarray(Math.round(1.1 * SR), Math.round(1.25 * SR))
+    expect(worstDiff(frozen, inFrozen)).toBeGreaterThan(0.2)
+    // Live: the input after the input DC blocker.
+    const dry = clamp5(afterInputDcBlocker([], input, SR))
+    const live = Math.round(1.4 * SR)
+    expect(worstDiff(out.subarray(live, live + 4800), dry.subarray(live, live + 4800))).toBeLessThan(1e-5)
+  })
+
+  it('passes the input through unchanged until the first freeze', async () => {
+    const engine = await freeze()
+    const xs = sine(SR, 0.5, 440, 4)
+    const out = play(engine, xs)
+    expect(span(xs)).toBeGreaterThan(7)
+    expect(worstDiff(out, xs)).toBeLessThan(1e-5)
+  })
+
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`loops an exact copy of the slice before the freeze, round(5 ms * 1100 ** k * fs) samples long, at ${sampleRate} Hz`, async () => {
+      // Length 0.5 is 165.8 ms: a fractional number of samples at each of
+      // these rates, so a read between samples would give fractional codes.
+      const engine = await freeze({ length: 0.5, sampleRate })
+      const F = freezeRamp(engine, sampleRate)
+      const L = loopSamples(0.5, sampleRate)
+      const X = seamSamples(0.5, sampleRate)
+      const out = play(engine, silence(sampleRate, (3 * L) / sampleRate), 10)
+      const c = codes(out)
+      // The period is exactly L samples.
+      for (let i = 0; i + L < c.length; i++) expect(Math.abs(c[i] - c[i + L]) < 0.01, `i ${i}`).toBe(true)
+      // The loop body is the input from F - 1 - L to F - 2 - X, one code per
+      // sample in order, each a whole code (a read between two samples would
+      // give a fraction); the seam blends in the X samples after it.
+      const at = findRun(c, F - 1 - L)
+      expect(at).toBeGreaterThanOrEqual(0)
+      for (let j = 0; j < L - X; j++) expect(Math.abs(c[at + j] - codeOf(F - 1 - L + j)) < 0.01, `j ${j}`).toBe(true)
+    })
+  }
+
+  for (const sampleRate of [SR, 192000]) {
+    it(`slides the window back by round(position * span) samples, at ${sampleRate} Hz`, async () => {
+      // At 192 kHz the buffer is 1,056,016 samples; position 1 reads its
+      // oldest end.
+      const length = 0.4
+      for (const pos of [0, 0.25, 0.5, 1]) {
+        const engine = await freeze({ length, position: pos, sampleRate })
+        const F = freezeRamp(engine, sampleRate)
+        const L = loopSamples(length, sampleRate)
+        const X = seamSamples(length, sampleRate)
+        const off = offsetOf(length, pos, sampleRate)
+        const c = codes(play(engine, silence(sampleRate, (2 * L) / sampleRate), 10))
+        const at = findRun(c, F - 1 - L - off)
+        expect(at, `pos ${pos}`).toBeGreaterThanOrEqual(0)
+        for (let j = 0; j < L - X; j += 97)
+          expect(Math.abs(c[at + j] - codeOf(F - 1 - L - off + j)) < 0.01, `pos ${pos} j ${j}`).toBe(true)
+      }
+    }, 60_000)
+  }
+
+  it('bounces in Ping-pong: forward, then the same samples backward, period 2L', async () => {
+    const engine = await freeze({ length: 0.5, mode: PINGPONG })
+    freezeRamp(engine, SR)
+    const L = loopSamples(0.5, SR)
+    const c = codes(play(engine, silence(SR, (5 * L) / SR), 10))
+    for (let i = 0; i + 2 * L < c.length; i++) expect(Math.abs(c[i] - c[i + 2 * L]) < 0.01, `i ${i}`).toBe(true)
+    // Each step is +1 or -1 code, except at the two turnarounds, where the
+    // output holds for one sample: no jump.
+    let ups = 0
+    let downs = 0
+    for (let i = 1; i < 2 * L; i++) {
+      const d = Math.round(c[i] - c[i - 1])
+      expect(Math.abs(d) <= 1 || Math.abs(d) === 29999, `i ${i}`).toBe(true)
+      if (d === 1) ups++
+      if (d === -1) downs++
+    }
+    expect(Math.abs(ups - downs)).toBeLessThan(4)
+    expect(ups + downs).toBeGreaterThan(2 * L - 8)
+  })
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`plays an octave down in Half-speed, and the loop takes twice as long, at ${sampleRate} Hz`, async () => {
+      for (const mode of [FORWARD, HALF]) {
+        const engine = await freeze({ length: 0.9, mode, sampleRate })
+        play(engine, sine(sampleRate, 6, 440, 4), 0)
+        const out = play(engine, silence(sampleRate, 1.5), 10)
+        // 0.3 s into the freeze, 1 s inside the loop body (length 0.9 is
+        // 2.75 s), away from the seam.
+        const body = out.subarray(Math.round(0.3 * sampleRate), Math.round(1.3 * sampleRate))
+        expect(span(body)).toBeGreaterThan(7)
+        const want = mode === HALF ? 220 : 440
+        expect(Math.abs(risingZeroCrossings(body) - want), `mode ${mode}`).toBeLessThanOrEqual(1)
+      }
+      const engine = await freeze({ length: 0.3, mode: HALF, sampleRate })
+      freezeRamp(engine, sampleRate)
+      const L = loopSamples(0.3, sampleRate)
+      const c = codes(play(engine, silence(sampleRate, (5 * L) / sampleRate), 10))
+      for (let i = 0; i + 2 * L < c.length; i++) expect(Math.abs(c[i] - c[i + 2 * L]) < 0.01, `i ${i}`).toBe(true)
+    })
+  }
+
+  it('keeps the level across the seam with steady noise, and the steps of a looped sine at its own size', async () => {
+    // Equal-power crossfade of uncorrelated noise: the power in the middle
+    // third of the seam equals the power of the loop body. A linear
+    // crossfade would dip 3 dB there. The read phase is 0 at the first
+    // frozen sample, so sample i of the frozen output is at phase i % L.
+    // Eight seeds, so that the 480 samples of one seam middle are not the
+    // only ones counted.
+    const L = loopSamples(0.5, SR)
+    const X = seamSamples(0.5, SR)
+    let seamPower = 0
+    let bodyPower = 0
+    let seamN = 0
+    let bodyN = 0
+    for (let seed = 1; seed <= 8; seed++) {
+      const engine = await freeze({ length: 0.5 })
+      play(engine, seededNoise(6 * SR, 2, seed), 0)
+      const out = play(engine, silence(SR, (4 * L) / SR), 10)
+      for (let i = L; i < out.length; i++) {
+        const ph = i % L
+        if (ph >= X / 3 && ph < (2 * X) / 3) {
+          seamPower += out[i] * out[i]
+          seamN++
+        } else if (ph >= X) {
+          bodyPower += out[i] * out[i]
+          bodyN++
+        }
+      }
+    }
+    expect(bodyPower / bodyN).toBeGreaterThan(0.5)
+    const db = 10 * Math.log10(seamPower / seamN / (bodyPower / bodyN))
+    expect(Math.abs(db)).toBeLessThan(1)
+
+    // 220 Hz in a 165.8 ms loop is 36.5 cycles: the seam meets the sine in
+    // antiphase, the worst case. 100 loops, no step beyond 1.5 times the
+    // sine's own.
+    const e2 = await freeze({ length: 0.5 })
+    const s = sine(SR, 6, 220, 4)
+    play(e2, s, 0)
+    const looped = play(e2, silence(SR, (100 * L) / SR + 0.3), 10).subarray(Math.round(0.3 * SR))
+    expect(span(looped)).toBeGreaterThan(7)
+    expect(maxStep(looped)).toBeLessThan(1.5 * maxStep(s))
+  }, 60_000)
+
+  for (const sampleRate of [SR, 96000]) {
+    it(`keeps the window inside the buffer at full length (5.5 s less the seam), at ${sampleRate} Hz`, async () => {
+      // A slow ramp from -4 V to +4 V over 6 s. If the window's head wrapped
+      // onto the newest audio, the loop would jump by about 7 V once a pass.
+      const engine = await freeze({ length: 1, sampleRate })
+      const n = 6 * sampleRate
+      const xs = new Float32Array(n)
+      for (let i = 0; i < n; i++) xs[i] = -4 + (8 * i) / n
+      play(engine, xs, 0)
+      // Skip the first 0.3 s: the CV jack drops from +4 V to 0 V at the
+      // freeze, and the live-to-frozen fade carries that step.
+      const out = play(engine, silence(sampleRate, 11.5), 10).subarray(Math.round(0.3 * sampleRate))
+      expect(span(out)).toBeGreaterThan(6)
+      // The seam blends the newest (+4 V) into the oldest (-3.3 V) over
+      // 30 ms: steps of about 7.3 V * (pi / 2) / X.
+      expect(maxStep(out)).toBeLessThan(0.05)
+    }, 60_000)
+  }
+
+  it('re-captures the whole window on an IN2 edge, and swaps loops without a click', async () => {
+    // Old audio +2 V, new audio -2 V. After the re-capture every loop
+    // sample is the new audio, seam included. A hard swap would step 4 V.
+    const engine = await freeze({ length: 0.5 })
+    const L = loopSamples(0.5, SR)
+    const plus = new Float32Array(6 * SR).fill(2)
+    play(engine, plus, 0)
+    const minus = new Float32Array(Math.round(0.3 * SR)).fill(-2)
+    const held = play(engine, minus, 10)
+    expect(held.subarray(held.length - 100).every((v) => Math.abs(v - 2) < 0.01)).toBe(true)
+    const trig = new Float32Array(Math.round(1 * SR))
+    for (let i = 0; i < 480; i++) trig[i] = 10
+    const out = play(engine, new Float32Array(trig.length).fill(-2), 10, trig)
+    expect(maxStep(out)).toBeLessThan(0.05)
+    const after = play(engine, new Float32Array(3 * L).fill(-2), 10)
+    expect(Math.max(...after)).toBeLessThan(-1.99)
+  })
+
+  it('re-captures on each beat with the bench clock on IN2 at 120 BPM', async () => {
+    // IN1 is held high from sample 0, so the buffer freezes empty and the
+    // loop is silent once the live-to-frozen fade is over. The clock is high
+    // at sample 0, which is no edge; its first edge comes at 0.5 s and grabs
+    // the plucked audio source.
+    const { engine } = await load(desc)
+    engine.setSource(CV, 'audio')
+    engine.setSource(IN1, 'voltage', { volts: 10 })
+    engine.setSource(IN2, 'clock', { width: 50 })
+    const { outs, ins } = renderJacks(engine, 2)
+    expect(span(ins[CV])).toBeGreaterThan(1)
+    expect(span(outs[0].subarray(Math.round(0.2 * SR), Math.round(0.5 * SR)))).toBeLessThan(1e-3)
+    expect(span(outs[0].subarray(Math.round(1.0 * SR)))).toBeGreaterThan(0.3)
+    // With IN2 off the loop stays silent.
+    const { engine: e2 } = await load(desc)
+    e2.setSource(CV, 'audio')
+    e2.setSource(IN1, 'voltage', { volts: 10 })
+    expect(span(render(e2, 2).subarray(Math.round(0.2 * SR)))).toBeLessThan(1e-3)
+  })
+
+  it('goes into and out of freeze with no step beyond 1.6 times the signal’s own', async () => {
+    // A 220 Hz sine at 2 V; the gate toggles every 0.5 s. Leaving freeze,
+    // the old loop fades out at its own pitch (a trailing read ran it an
+    // octave up, with steps near 2.9 times the sine's). The buffer does not
+    // record while frozen, so each window (loop + 30 ms seam) must fit in
+    // one 0.5 s live stretch; a longer one would splice two stretches.
+    for (const length of [0.3, 0.5, 0.6]) {
+      const engine = await freeze({ length })
+      const xs = sine(SR, 8, 220, 2)
+      const gate = new Float32Array(xs.length)
+      const half = Math.round(0.5 * SR)
+      for (let i = 0; i < gate.length; i++) gate[i] = Math.floor(i / half) % 2 === 1 ? 10 : 0
+      const out = play(engine, xs, gate)
+      const tail = out.subarray(6 * SR)
+      expect(span(tail)).toBeGreaterThan(3.5)
+      expect(maxStep(tail), `length ${length}`).toBeLessThan(1.6 * maxStep(xs))
+    }
+  })
+
+  it('blends live and frozen by the Mix knob: out = (1 - mix) * live + mix * loop', async () => {
+    // The frozen loop is 2 V DC. Length 0.7 is a 0.68 s loop; the first pass
+    // from 0.3 s (past the live-to-frozen fade) to its end is loop body. The
+    // seam would not do: there the equal-power crossfade of DC with itself
+    // rises to 1.41 times.
+    for (const mix of [0, 0.25, 0.5, 1]) {
+      const engine = await freeze({ length: 0.7, mix })
+      play(engine, new Float32Array(6 * SR).fill(2), 0)
+      const live = sine(SR, 1, 440, 1)
+      const body = [Math.round(0.3 * SR), loopSamples(0.7, SR)]
+      const out = play(engine, live, 10).subarray(...body)
+      const liveTail = live.subarray(...body)
+      expect(Math.abs(mean(out) - 2 * mix), `mix ${mix}`).toBeLessThan(0.01)
+      const amp = Math.sqrt(powerAt(out, 440, SR) / powerAt(liveTail, 440, SR))
+      expect(Math.abs(amp - (1 - mix)), `mix ${mix}`).toBeLessThan(0.02)
+    }
+  })
+
+  it('steps the mode with the button, and the Playback setting shares the same state', async () => {
+    const engine = await freeze()
+    // Straight to the wasm: play() runs wm_process, not the engine's block,
+    // so the engine's press-holding rule would never release the button.
+    const press = () => {
+      engine.wm.wm_set_control(MODE, 1)
+      play(engine, silence(SR, BLOCK / SR))
+      engine.wm.wm_set_control(MODE, 0)
+      play(engine, silence(SR, BLOCK / SR))
+    }
+    expect(engine.settings()).toEqual([FORWARD])
+    // A Rack BooleanTrigger starts unset, so a button that is down on the
+    // first block gives no edge: run one block first, as the page does.
+    play(engine, silence(SR, BLOCK / SR))
+    press()
+    expect(engine.settings()).toEqual([PINGPONG])
+    press()
+    expect(engine.settings()).toEqual([HALF])
+    press()
+    expect(engine.settings()).toEqual([FORWARD])
+    engine.setSetting(MODE_SETTING, HALF)
+    press()
+    expect(engine.settings()).toEqual([FORWARD])
+    // The setting changes what plays: Half-speed doubles the period.
+    engine.setSetting(MODE_SETTING, HALF)
+    freezeRamp(engine, SR)
+    const L = loopSamples(0.5, SR)
+    const c = codes(play(engine, silence(SR, (5 * L) / SR), 10))
+    let worst = 0
+    for (let i = 0; i + L < c.length; i++) worst = Math.max(worst, Math.abs(c[i] - c[i + L]))
+    expect(worst).toBeGreaterThan(100)
+  })
+
+  it('holds a frozen loop unchanged for 10 minutes', async () => {
+    const engine = await freeze({ length: 0.5 })
+    play(engine, seededNoise(6 * SR, 2, 7), 0)
+    const L = loopSamples(0.5, SR)
+    const a = play(engine, silence(SR, 0.3 + (2 * L) / SR), 10).subarray(Math.round(0.3 * SR))
+    expect(span(a)).toBeGreaterThan(2)
+    // runSilent keeps the last block's inputs: CV 0 V and IN1 10 V.
+    runSilent(engine, 600)
+    const b = play(engine, silence(SR, (3 * L) / SR), 10)
+    // Same samples at some offset within one period.
+    let best = Infinity
+    for (let lag = 0; lag < L; lag++) {
+      let d = 0
+      for (let i = 0; i < 2000 && d < best; i++) d = Math.max(d, Math.abs(a[i] - b[i + lag]))
+      best = Math.min(best, d)
+    }
+    expect(best).toBeLessThan(1e-6)
+  }, 60_000)
+
+  it('returns to whole samples in Forward and Ping-pong after an odd number of Half-speed samples', async () => {
+    // Half-speed steps the read by half a sample. After an odd number of its
+    // samples the read sits between two samples; Forward and Ping-pong must
+    // drop that half, or they play interpolated, dull audio until the next
+    // freeze.
+    const engine = await freeze({ length: 0.5 })
+    freezeRamp(engine, SR)
+    const L = loopSamples(0.5, SR)
+    const X = seamSamples(0.5, SR)
+    const fractional = (c) => c.filter((v) => Math.abs(v - Math.round(v)) > 0.01).length
+    engine.setSetting(MODE_SETTING, HALF)
+    play(engine, silence(SR, 12345 / SR), 10)
+    engine.setSetting(MODE_SETTING, FORWARD)
+    // Forward: only the seam blends two samples, X of every L.
+    const fwd = codes(play(engine, silence(SR, (3 * L) / SR), 10))
+    expect(fractional(fwd)).toBeLessThanOrEqual(3 * X + 2)
+    expect(fractional(fwd)).toBeGreaterThan(0)
+    // Ping-pong has no seam: every sample is whole.
+    engine.setSetting(MODE_SETTING, PINGPONG)
+    const pp = codes(play(engine, silence(SR, (3 * L) / SR), 10))
+    expect(span(pp)).toBeGreaterThan(1000)
+    expect(fractional(pp)).toBe(0)
+  })
+
+  // With silence in, a released freeze must fade out and leave no residue:
+  // the output ends equal to the silent input. The old core passed this too;
+  // it guards against a fade or a loop read that never lets go, not one of
+  // the fixes.
+  it('ends at exactly 0 V in silence after a freeze is released', async () => {
+    const engine = await freeze()
+    play(engine, sine(SR, 6, 220, 4), 0)
+    play(engine, sine(SR, 0.5, 220, 4), 10)
+    const out = play(engine, silence(SR, 1.5), 0)
+    expect(span(out)).toBeGreaterThan(1)
+    expect(out.subarray(out.length - 4800).every((v) => v === 0)).toBe(true)
+  })
+
+  it('plays on after a NaN on IN1, IN2 or the CV jack while frozen, in each mode', async () => {
+    // 2 V: 220 Hz in a 41 ms loop meets itself in phase at the seam, where
+    // the equal-power crossfade raises it by up to 3 dB.
+    for (const mode of [FORWARD, PINGPONG, HALF]) {
+      for (const jack of [IN1, IN2, CV]) {
+        const engine = await freeze({ length: 0.3, mode })
+        play(engine, sine(SR, 6, 220, 2), 0)
+        play(engine, silence(SR, 0.3), 10)
+        const bad = silence(SR, 0.01).fill(NaN)
+        if (jack === CV) play(engine, bad, 10)
+        else if (jack === IN1) play(engine, silence(SR, 0.01), bad)
+        else play(engine, silence(SR, 0.01), 10, bad)
+        const out = play(engine, silence(SR, 1), 10)
+        expect(out.every(Number.isFinite), `mode ${mode} jack ${jack}`).toBe(true)
+        expect(span(out), `mode ${mode} jack ${jack}`).toBeGreaterThan(3.5)
+        expect(shareAbove(out, 4.99), `mode ${mode} jack ${jack}`).toBeLessThan(0.01)
+        expect(engine.lights().every(Number.isFinite)).toBe(true)
+      }
+    }
+  })
+
+  it('puts a NaN Length back to 0.4 (an 82 ms loop) and a NaN Mix back to 1', async () => {
+    const engine = await freeze({ length: 0.9, mix: 0.2 })
+    engine.wm.wm_set_control(LENGTH, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    const F = freezeRamp(engine, SR)
+    const L = loopSamples(0.4, SR)
+    const out = play(engine, silence(SR, (3 * L) / SR), 10)
+    const c = codes(out)
+    for (let i = 0; i + L < c.length; i++) expect(Math.abs(c[i] - c[i + L]) < 0.01, `i ${i}`).toBe(true)
+    // Mix 1: the output is all loop, at full level: the ramp's own codes. At
+    // Mix 0.2 the silent input would take them down to a fifth.
+    expect(findRun(c, F - 1 - L)).toBeGreaterThanOrEqual(0)
+  })
+
+  // The core also clamps a NaN control (the glue already puts one back to
+  // its default, so no test here can reach that path), and it snaps the
+  // position and mix smoothers to their targets, which ended subnormal
+  // after 60 s at 0 before the fix. With steady controls the snap changes
+  // no output sample, so no test here can see it.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-reverse-delay'))('mod2-reverse-delay behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-reverse-delay')
+  const [TIME, FEEDBACK, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, SWELL_SETTING] = [0, 1]
+  const [REVERSE, ALTERNATING, OCTAVE] = [0, 1, 2]
+
+  // The control laws, as the core's comments state them. The chunk is
+  // 0.1 * 20 ** knob seconds and the feedback is 0.95 * knob. With a clock
+  // on IN1, the knob picks one of eight ratios of the clock period, and the
+  // chunk stays inside 0.1 to 2 s. A new grain starts every half chunk
+  // (every quarter chunk in Octave-up, where a grain lives half as long).
+  const chunkSec = (knob) => 0.1 * 20 ** knob
+  const RATIOS = [1 / 4, 1 / 3, 1 / 2, 2 / 3, 3 / 4, 1, 3 / 2, 2]
+  const ratioOf = (knob) => RATIOS[Math.floor(knob * 7.999)]
+  const feedbackOf = (knob) => 0.95 * knob
+
+  // swell is the Swell setting's step: 0 to 20, each 5 %.
+  async function revDelay({ time = 0.5, feedback = 0, mix = 1, mode = REVERSE, swell = 7, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(TIME, time)
+    engine.setControl(FEEDBACK, feedback)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(SWELL_SETTING, swell)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // A jack with no signal gets 0 V. Returns the output and the LED after
+  // each block.
+  function play(engine, cv, { clock = null, flip = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, clock],
+        [IN2, flip],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs)
+          engine.inputs[jack].buf.set(jack === CV ? dcOf(engine).feed(xs.subarray(i, i + n)) : xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // Press and release the Mode button. The bench holds a press for one
+  // block of its own process(), so the press goes through it.
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / engine.transport.sampleRate)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / engine.transport.sampleRate)
+  }
+
+  // Silence with a click of `volts` at each sample index in `at`.
+  function clicks(sampleRate, seconds, at, volts = 2.5) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (const [i, v] of at) xs[i] = v ?? volts
+    return xs
+  }
+
+  const steady = (volts, seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate)).fill(volts)
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  // Noise from a fixed seed, so a test gives the same result on each run.
+  function seededNoise(n, volts, seed = 1) {
+    let s = seed
+    return Float32Array.from({ length: n }, () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return volts * ((s / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  // A clock of our own: a 10 V pulse 1 ms long at each time in `times`.
+  function pulses(sampleRate, seconds, times) {
+    const xs = new Float32Array(Math.round(seconds * sampleRate))
+    for (const t of times)
+      xs.fill(10, Math.round(t * sampleRate), Math.round(t * sampleRate) + Math.round(sampleRate / 1000))
+    return xs
+  }
+
+  // The echoes of clicks: each run of samples above `thr` volts, closer
+  // than 1 ms together, counts as one echo at its largest sample.
+  function echoes(out, thr = 0.2) {
+    const found = []
+    for (let i = 0; i < out.length; i++) {
+      if (Math.abs(out[i]) < thr) continue
+      const last = found.at(-1)
+      if (last && i - last.end < 48) {
+        last.end = i
+        if (Math.abs(out[i]) > Math.abs(last.v)) Object.assign(last, { i, v: out[i] })
+      } else found.push({ i, v: out[i], end: i })
+    }
+    return found
+  }
+
+  // The time between grain starts, from the LED. The LED follows the newest
+  // grain from 0 up to 0.5, so it falls at each new grain.
+  function grainHopSeconds(lights, sampleRate, fromSecond) {
+    const from = Math.ceil((fromSecond * sampleRate) / BLOCK)
+    const drops = []
+    for (let b = from + 1; b < lights.length; b++) if (lights[b] < lights[b - 1] - 0.2) drops.push(b)
+    expect(drops.length).toBeGreaterThan(3)
+    return (((drops.at(-1) - drops[0]) / (drops.length - 1)) * BLOCK) / sampleRate
+  }
+
+  // The pitch inside the grains: the median time between rising zero
+  // crossings, each found to a fraction of a sample. Each grain starts
+  // the tone at a new phase, which splits its spectrum into lines one
+  // grain rate apart, so the strongest line is not the pitch. The median
+  // skips the few periods that a phase jump between grains disturbs.
+  function grainPitchHz(xs, sampleRate) {
+    const at = []
+    for (let i = 1; i < xs.length; i++)
+      if (xs[i - 1] < 0 && xs[i] >= 0) at.push(i - 1 + -xs[i - 1] / (xs[i] - xs[i - 1]))
+    const periods = at.slice(1).map((t, k) => t - at[k])
+    periods.sort((a, b) => a - b)
+    return sampleRate / periods[Math.floor(periods.length / 2)]
+  }
+
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+  const rmsOf = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // Where a reversed grain plays a click back. A grain that starts at
+  // sample t0 plays the input from t0 - a + 1 at t0 + a, so a click at
+  // sample c comes back at 2 * t0 + 1 - c. Grains start at sample 0 and
+  // then every half chunk, rounded up to a whole sample.
+  const grainStart = (k, chunkSamples) => k * Math.ceil(chunkSamples / 2)
+
+  it('starts with the audio source on the CV jack, nothing on IN1 or IN2, at Reverse and 35 % swell', async () => {
+    const jack = (i) => desc.inputs.find((j) => j.index === i)
+    expect(initialSourceKind(jack(CV))).toBe('audio')
+    expect(initialSourceKind(jack(IN1))).toBe('off')
+    expect(initialSourceKind(jack(IN2))).toBe('off')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([REVERSE, 7])
+  })
+
+  // A click a quarter chunk in is inside two reversed grains: the ones that
+  // start a half chunk and a whole chunk in. So it comes back twice, one
+  // chunk apart, and then never again with no feedback.
+  for (const sampleRate of [SR, 44100]) {
+    it(`plays a click back reversed at the chunk 0.1 * 20 ** knob s, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.25, 0.5, 0.75]) {
+        const L = chunkSec(knob) * sampleRate
+        const c = Math.round(L / 4)
+        const engine = await revDelay({ time: knob, sampleRate })
+        const out = play(engine, clicks(sampleRate, (2.5 * L) / sampleRate, [[c]]))
+        const found = echoes(out.subarray(c + 1))
+        expect(found.length, `knob ${knob}`).toBe(2)
+        for (const [n, k] of [
+          [0, 1],
+          [1, 2],
+        ]) {
+          const want = 2 * grainStart(k, L) + 1 - c
+          expect(Math.abs(found[n].i + c + 1 - want), `knob ${knob} echo ${n}`).toBeLessThanOrEqual(1)
+          expect(found[n].v, `knob ${knob} echo ${n}`).toBeGreaterThan(0.3)
+        }
+      }
+    })
+  }
+
+  // A reversed grain reads up to two chunks behind the write head, so a
+  // 2 s chunk needs a 4 s buffer: 1.5 MB at 192 kHz.
+  it('fits the full 2 s chunk at 192 kHz', async () => {
+    const sampleRate = 192000
+    const L = chunkSec(1) * sampleRate
+    const c = Math.round(L / 4)
+    const engine = await revDelay({ time: 1, sampleRate })
+    const out = play(engine, clicks(sampleRate, 4.2, [[c]]))
+    const found = echoes(out.subarray(c + 1))
+    expect(found.length).toBe(2)
+    expect(Math.abs(found[0].i + c + 1 - (2 * grainStart(1, L) + 1 - c))).toBeLessThanOrEqual(1)
+    expect(Math.abs(found[1].i + c + 1 - (2 * grainStart(2, L) + 1 - c))).toBeLessThanOrEqual(1)
+  })
+
+  // A pair of clicks, + then - 5 ms later. A reversed echo plays - first;
+  // a forward echo (Alternating, or with IN2 high) keeps + first. The pair
+  // starts a quarter chunk in. In Alternating the first grain is reversed
+  // and the second forward, so the pair comes back forward after 5/4 chunk
+  // (one chunk of plain delay, in the grain that starts at 1/2 chunk) and
+  // reversed after 7/4 chunk (in the grain that starts at 1 chunk). With IN2
+  // high every grain is forward, and both grains that hold the pair play it
+  // at 5/4 chunk.
+  it('reverses the order of a click pair in Reverse, alternates in Alternating, and keeps it with IN2 high', async () => {
+    const knob = 0.5
+    const L = chunkSec(knob) * SR
+    const c = Math.round(L / 4)
+    const gap = Math.round(0.005 * SR)
+    const input = clicks(SR, (2.2 * L) / SR, [
+      [c, 2.5],
+      [c + gap, -2.5],
+    ])
+    const pairs = (out) => {
+      const found = echoes(out.subarray(c + gap + 1))
+      expect(found.length % 2).toBe(0)
+      const result = []
+      for (let n = 0; n < found.length; n += 2) {
+        expect(found[n + 1].i - found[n].i).toBe(gap)
+        // The middle of the pair, in chunks from the start.
+        const middle = (found[n].i + found[n + 1].i) / 2 + c + gap + 1
+        result.push({ at: middle / L, firstSign: Math.sign(found[n].v) })
+      }
+      return result
+    }
+
+    const rev = pairs(play(await revDelay({ time: knob }), input))
+    expect(rev.length).toBe(2)
+    expect(rev.map((p) => p.firstSign)).toEqual([-1, -1])
+    expect(rev[0].at).toBeCloseTo(0.75, 1)
+    expect(rev[1].at).toBeCloseTo(1.75, 1)
+
+    const alt = pairs(play(await revDelay({ time: knob, mode: ALTERNATING }), input))
+    expect(alt.length).toBe(2)
+    expect(alt.map((p) => p.firstSign)).toEqual([1, -1])
+    expect(alt[0].at).toBeCloseTo(1.25, 1)
+    expect(alt[1].at).toBeCloseTo(1.75, 1)
+
+    const high = new Float32Array(input.length).fill(5)
+    const flip = pairs(play(await revDelay({ time: knob }), input, { flip: high }))
+    expect(flip.length).toBe(1)
+    expect(flip[0].firstSign).toBe(1)
+    expect(flip[0].at).toBeCloseTo(1.25, 1)
+  })
+
+  // The first grain after a reset must start alone. The core used to start
+  // two identical grains on the first sample in Reverse, and the pair
+  // outweighed the next grain: the first echo of a click came back at 0.64
+  // of the level of the same echo two chunks later. (In Alternating the
+  // pair was a forward and a reversed grain that both read the silence
+  // before the start, so it changed nothing that a test can hear.)
+  it('plays the first echo after a reset as loud as the same echo two chunks later', async () => {
+    for (const mode of [REVERSE]) {
+      const L = chunkSec(0.5) * SR
+      const c = Math.round(L / 4)
+      const c2 = c + 2 * Math.ceil(L / 2) * 2
+      const engine = await revDelay({ mode })
+      const found = echoes(play(engine, clicks(SR, (c2 + 2 * L) / SR, [[c], [c2]])))
+      // Skip the dry clicks (mix 1 has none) and pair each click with the
+      // echo that comes 3/4 chunk later.
+      const near = (t) => found.find((e) => Math.abs(e.i - t) < 8)
+      const first = near(2 * grainStart(1, L) + 1 - c)
+      const later = near(2 * grainStart(5, L) + 1 - c2)
+      expect(first, `mode ${mode}`).toBeDefined()
+      expect(later, `mode ${mode}`).toBeDefined()
+      expect(first.v / later.v, `mode ${mode}`).toBeGreaterThan(0.95)
+      expect(first.v / later.v, `mode ${mode}`).toBeLessThan(1.05)
+    }
+  })
+
+  // Octave-up reads each grain at twice the speed: one octave up, 1200
+  // cents. Reverse keeps the pitch.
+  for (const sampleRate of [SR, 44100]) {
+    it(`plays a 440 Hz sine at 880 Hz in Octave-up and at 440 Hz in Reverse, at ${sampleRate} Hz`, async () => {
+      for (const [mode, want] of [
+        [OCTAVE, 880],
+        [REVERSE, 440],
+      ]) {
+        const engine = await revDelay({ mode, swell: 0, sampleRate })
+        const out = play(engine, sineWave(440, 2, sampleRate))
+        const tail = out.subarray(Math.round(0.5 * sampleRate))
+        expect(span(tail)).toBeGreaterThan(1)
+        const c = cents(grainPitchHz(tail, sampleRate), want)
+        expect(Math.abs(c), `mode ${mode}: ${c.toFixed(2)} cents`).toBeLessThan(3)
+      }
+    })
+  }
+
+  // A steady voltage in, mix 1: each grain reads the same value, so the
+  // loop holds w = in + fb * w, and the output settles at in / (1 - fb)
+  // with fb = 0.95 * knob. The input is small, so the soft limiter in the
+  // write path stays linear.
+  for (const sampleRate of [SR, 44100]) {
+    it(`settles a steady input at in / (1 - 0.95 * knob) with feedback, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0, 0.5, 0.75]) {
+        const engine = await revDelay({ time: 0, feedback: knob, sampleRate })
+        const out = play(engine, steady(0.1, 4, sampleRate))
+        const got = mean(out.subarray(Math.round(3.5 * sampleRate)))
+        const want = 0.1 / (1 - feedbackOf(knob))
+        expect(Math.abs(got / want - 1), `knob ${knob}: ${got}`).toBeLessThan(0.03)
+      }
+    })
+  }
+
+  // out = in + (wet - in) * mix, with the wet signal settled at
+  // in / (1 - fb) as above.
+  it('mixes the dry input with the wet signal linearly', async () => {
+    const wet = 0.1 / (1 - feedbackOf(0.5))
+    for (const mix of [0, 0.5, 1]) {
+      const engine = await revDelay({ time: 0, feedback: 0.5, mix })
+      const out = play(engine, steady(0.1, 4))
+      const got = mean(out.subarray(Math.round(3.5 * SR)))
+      const want = 0.1 + (wet - 0.1) * mix
+      expect(Math.abs(got / want - 1), `mix ${mix}: ${got}`).toBeLessThan(0.03)
+    }
+    // At mix 0 the output is the input, sample for sample.
+    const engine = await revDelay({ mix: 0, feedback: 1 })
+    const xs = seededNoise(SR, 2)
+    expect(worstDiff(play(engine, xs), xs)).toBeLessThan(1e-6)
+  })
+
+  // At the top of the feedback knob (0.95) the loop stays below the
+  // output clamp: the write path's soft limiter and the int16 buffer hold
+  // it. A burst of loud noise and then 10 s of silence: the tail is still
+  // moving, inside +/-5 V and off the clamp.
+  it('stays bounded and moving for 10 s at full feedback, in each mode', async () => {
+    for (const mode of [REVERSE, ALTERNATING, OCTAVE]) {
+      const engine = await revDelay({ feedback: 1, mode })
+      const xs = new Float32Array(10 * SR)
+      xs.set(seededNoise(2 * SR, 5))
+      const out = play(engine, xs)
+      expect(out.every(Number.isFinite), `mode ${mode}`).toBe(true)
+      expect(shareAbove(out, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+      expect(span(out.subarray(2 * SR, 3 * SR)), `mode ${mode}`).toBeGreaterThan(1)
+      expect(rmsOf(out.subarray(9 * SR)), `mode ${mode}`).toBeGreaterThan(0)
+    }
+    // A loud steady input does not run away either.
+    const engine = await revDelay({ feedback: 1 })
+    const out = play(engine, seededNoise(10 * SR, 5))
+    expect(shareAbove(out, 4.9)).toBeLessThan(0.01)
+    expect(span(out.subarray(9 * SR))).toBeGreaterThan(1)
+  })
+
+  // With no feedback, a grain only holds what came in during the last two
+  // chunks, so the output is exactly 0 V two chunks after the input stops.
+  // With full feedback, the int16 buffer ends the tail: a click with a
+  // 0.2 s chunk is silent after 15 s at the hardware rate (the core's
+  // comment).
+  it('ends in exactly 0 V after the input stops', async () => {
+    const L = chunkSec(0.5)
+    const none = await revDelay({ feedback: 0 })
+    const xs = new Float32Array(Math.round((1 + 2 * L + 0.5) * SR))
+    xs.set(seededNoise(SR, 3))
+    const out = play(none, xs)
+    expect(span(out.subarray(0, SR))).toBeGreaterThan(1)
+    expect(out.subarray(Math.round((1 + 2 * L + 0.05) * SR)).every((v) => v === 0)).toBe(true)
+
+    const knob = Math.log(2) / Math.log(20) // a 0.2 s chunk
+    const full = await revDelay({ time: knob, feedback: 1 })
+    const tail = play(full, clicks(SR, 30, [[100]]))
+    expect(rmsOf(tail.subarray(4 * SR, 5 * SR))).toBeGreaterThan(1e-4)
+    expect(tail.subarray(25 * SR).every((v) => v === 0)).toBe(true)
+  })
+
+  // The feedback low-pass has the hardware's cutoff at every rate. It was
+  // a coefficient of 2 pi 4000 / fs, which put the cutoff at 6.8 kHz on the
+  // hardware and at 4 kHz at 96 kHz: a 5 kHz tail at 96 kHz fell 8.9 dB
+  // further in 3 s than on the hardware.
+  it('gives a 5 kHz feedback tail the same fall at 48 kHz and 96 kHz as at the hardware rate', async () => {
+    const fall = async (sampleRate) => {
+      const engine = await revDelay({ feedback: 1, sampleRate })
+      const xs = new Float32Array(4 * sampleRate)
+      xs.set(sineWave(5000, 0.2, sampleRate, 2.5))
+      const out = play(engine, xs)
+      const window = (a, b) => rmsOf(out.subarray(Math.round(a * sampleRate), Math.round(b * sampleRate)))
+      expect(window(0.5, 1)).toBeGreaterThan(0.1)
+      return 20 * Math.log10(window(3.5, 4) / window(0.5, 1))
+    }
+    const hardware = await fall(36621)
+    for (const sampleRate of [SR, 96000]) {
+      const got = await fall(sampleRate)
+      expect(
+        Math.abs(got - hardware),
+        `${sampleRate} Hz: ${got.toFixed(2)} dB, hardware ${hardware.toFixed(2)} dB`,
+      ).toBeLessThan(3)
+    }
+  })
+
+  // The swell shapes the blend between the two grains that overlap. A
+  // higher swell makes them share the output more evenly over a hop, so two
+  // grains of noise, which do not add in phase, lose less level.
+  it('raises the level of steady noise with the swell setting', async () => {
+    const level = async (swell) => {
+      const engine = await revDelay({ swell })
+      const xs = seededNoise(6 * SR, 1.5)
+      const out = play(engine, xs)
+      return 20 * Math.log10(rmsOf(out.subarray(SR)) / rmsOf(xs.subarray(SR)))
+    }
+    const low = await level(0)
+    const high = await level(20)
+    expect(low).toBeLessThan(-1)
+    expect(high - low).toBeGreaterThan(0.6)
+  })
+
+  it('steps the mode with the button, and the Mode setting picks it directly', async () => {
+    const { engine } = await load(desc)
+    // One block with the button up first: the button's trigger has no state
+    // before its first block.
+    renderJacks(engine, BLOCK / SR)
+    const seen = [engine.settings()[MODE_SETTING]]
+    for (let n = 0; n < 3; n++) {
+      press(engine)
+      seen.push(engine.settings()[MODE_SETTING])
+    }
+    expect(seen).toEqual([REVERSE, ALTERNATING, OCTAVE, REVERSE])
+    engine.setSetting(MODE_SETTING, OCTAVE)
+    press(engine)
+    expect(engine.settings()[MODE_SETTING]).toBe(REVERSE)
+  })
+
+  it('ramps the LED from 0 to 0.5 across each half chunk, the time between grains', async () => {
+    for (const knob of [0, 0.5]) {
+      const engine = await revDelay({ time: knob })
+      const out = play(engine, seededNoise(3 * SR, 1))
+      const tail = out.lights.slice(Math.round(SR / BLOCK))
+      expect(Math.max(...tail)).toBeGreaterThan(0.45)
+      expect(Math.max(...tail)).toBeLessThan(0.55)
+      expect(Math.min(...tail)).toBeLessThan(0.05)
+      const hop = grainHopSeconds(out.lights, SR, 0.5)
+      expect(Math.abs(hop / (chunkSec(knob) / 2) - 1), `knob ${knob}`).toBeLessThan(0.02)
+    }
+  })
+
+  // The bench clock at 120 BPM is 2 Hz. Its first edge is at sample 0,
+  // where the trigger has no low state yet, so the edges at 0.5 s and 1 s
+  // measure the first period. The middle of the knob is the ratio 2/3, so
+  // the chunk is 1/3 s.
+  it('locks the chunk to 2/3 of the bench clock period at 120 BPM', async () => {
+    const engine = await revDelay({ time: 0.5 })
+    engine.setSource(IN1, 'clock')
+    engine.setSource(CV, 'audio', { wave: 3, pitch: 110, level: 2, mode: 0 })
+    const lights = []
+    for (let b = 0; b < Math.ceil((4 * SR) / BLOCK); b++) {
+      engine.process()
+      lights.push(engine.lights()[0])
+    }
+    const hop = grainHopSeconds(lights, SR, 1.5)
+    expect(Math.abs(hop / (0.5 * ratioOf(0.5) * 0.5) - 1)).toBeLessThan(0.02)
+  })
+
+  it('sets the chunk to the knob ratio of the clock period, inside 0.1 to 2 s', async () => {
+    for (const [period, knob] of [
+      [0.6, 0],
+      [0.6, 0.3],
+      [0.6, 1],
+      [1.5, 1],
+      [0.2, 0],
+    ]) {
+      const engine = await revDelay({ time: knob })
+      const times = Array.from({ length: Math.floor(9 / period) }, (_, k) => 0.01 + k * period)
+      const out = play(engine, seededNoise(9 * SR, 1), { clock: pulses(SR, 9, times) })
+      const want = Math.min(2, Math.max(0.1, period * ratioOf(knob)))
+      const hop = grainHopSeconds(out.lights, SR, 2)
+      expect(Math.abs(hop / (want / 2) - 1), `period ${period} knob ${knob}`).toBeLessThan(0.02)
+    }
+  })
+
+  // The firmware's rule: the clock leads while its last edge is younger
+  // than 4 periods and younger than 2 s. Two edges further apart than 2 s
+  // are not a clock.
+  it('goes back to the knob when the clock stops, and ignores edges more than 2 s apart', async () => {
+    const knobChunk = chunkSec(0.5)
+    const stops = await revDelay({ time: 0.5 })
+    const times = Array.from({ length: 10 }, (_, k) => 0.01 + k * 0.3)
+    const out = play(stops, seededNoise(9 * SR, 1), { clock: pulses(SR, 9, times) })
+    // The last edge is at 2.71 s, so the knob leads from 3.91 s.
+    const lights = out.lights
+    const clocked = grainHopSeconds(lights.slice(0, Math.round((2.7 * SR) / BLOCK)), SR, 1)
+    expect(Math.abs(clocked / ((0.3 * ratioOf(0.5)) / 2) - 1)).toBeLessThan(0.02)
+    const after = grainHopSeconds(lights, SR, 4.6)
+    expect(Math.abs(after / (knobChunk / 2) - 1)).toBeLessThan(0.02)
+
+    const slow = await revDelay({ time: 0.5 })
+    const slowTimes = [0.01, 2.51, 5.01, 7.51]
+    const slowOut = play(slow, seededNoise(9 * SR, 1), { clock: pulses(SR, 9, slowTimes) })
+    const hop = grainHopSeconds(slowOut.lights, SR, 1)
+    expect(Math.abs(hop / (knobChunk / 2) - 1)).toBeLessThan(0.02)
+  })
+
+  // The glue counts the clock in whole samples, as the firmware does. It
+  // summed a float dt, which drifted: 2 ms on a 1.99 s period at 48 kHz.
+  // The middle ratio (knob 0.7) is 1, so the chunk is the clock period, and
+  // the two echoes of a click are two grain starts apart: twice the period
+  // over two, rounded up to a whole sample. With no feedback the output is
+  // exactly 0 V outside the echoes, so any sample that is not 0 is an echo.
+  for (const sampleRate of [SR, 96000]) {
+    it(`sets the chunk to a slow clock period within one sample, at ${sampleRate} Hz`, async () => {
+      for (const periodSec of [1, 1.9]) {
+        const P = Math.round(periodSec * sampleRate)
+        const first = Math.round(0.01 * sampleRate)
+        const c = first + 2 * P + Math.round(0.1 * sampleRate)
+        const length = c + 2 * P + Math.round(0.2 * sampleRate)
+        const clock = new Float32Array(length)
+        for (let at = first; at < length; at += P) clock.fill(10, at, at + 48)
+        const engine = await revDelay({ time: 0.7, swell: 0, sampleRate })
+        const out = play(engine, clicks(sampleRate, length / sampleRate, [[c]]), { clock })
+        const found = []
+        for (let i = c + 1; i < out.length; i++)
+          if (out[i] !== 0 && (!found.length || i - found.at(-1) > 48)) found.push(i)
+        expect(found.length, `${periodSec} s`).toBe(2)
+        const want = 2 * Math.ceil(P / 2)
+        expect(
+          Math.abs(found[1] - found[0] - want),
+          `${periodSec} s: ${found[1] - found[0]} against ${want}`,
+        ).toBeLessThanOrEqual(1)
+      }
+    })
+  }
+
+  // IN1 and IN2 are read as edges and levels. A NaN is neither high nor
+  // low, so the output is the same as with 0 V on the jack.
+  it('treats a NaN on IN1 or IN2 as 0 V, in each mode', async () => {
+    const xs = seededNoise(2 * SR, 2)
+    for (const mode of [REVERSE, ALTERNATING, OCTAVE]) {
+      const clean = play(await revDelay({ mode, feedback: 0.5 }), xs)
+      expect(span(clean)).toBeGreaterThan(1)
+      const nans = new Float32Array(xs.length).fill(NaN)
+      for (const jacks of [{ clock: nans }, { flip: nans }]) {
+        const got = play(await revDelay({ mode, feedback: 0.5 }), xs, jacks)
+        expect(worstDiff(got, clean), `mode ${mode} ${Object.keys(jacks)[0]}`).toBe(0)
+      }
+    }
+  })
+
+  // One bad sample counts as silence. Noise at 2 V stays far below the
+  // output clamp here, so a bad sample that reached the output (the clamp
+  // turns it into 5 V) shows as one sample above 4.5 V.
+  it('plays on after a NaN, an infinity or a huge sample on the audio input, in each mode', async () => {
+    for (const mode of [REVERSE, ALTERNATING, OCTAVE]) {
+      for (const bad of [NaN, Infinity, 1e30]) {
+        const engine = await revDelay({ mode, feedback: 1, mix: 0.5, time: 0 })
+        const xs = seededNoise(3 * SR, 2)
+        xs[SR] = bad
+        const out = play(engine, xs)
+        expect(out.every(Number.isFinite), `mode ${mode} ${bad}`).toBe(true)
+        expect(shareAbove(out, 4.5), `mode ${mode} ${bad}`).toBe(0)
+        expect(span(out.subarray(2 * SR)), `mode ${mode} ${bad}`).toBeGreaterThan(1)
+      }
+    }
+  })
+
+  // A NaN control goes back to its default: the chunk knob to 0.5 (0.447 s),
+  // the feedback to 0.4 (a steady input settles at 1 / (1 - 0.38)), the
+  // mix to 0.5.
+  it('puts a NaN control back to its default', async () => {
+    const chunk = await revDelay({ time: 0.9 })
+    chunk.setControl(TIME, NaN)
+    const out = play(chunk, seededNoise(3 * SR, 1))
+    expect(Math.abs(grainHopSeconds(out.lights, SR, 1) / (chunkSec(0.5) / 2) - 1)).toBeLessThan(0.02)
+
+    const fb = await revDelay({ time: 0, feedback: 0 })
+    fb.setControl(FEEDBACK, NaN)
+    fb.setControl(MIX, NaN)
+    const dc = play(fb, steady(0.1, 4))
+    const wet = 0.1 / (1 - feedbackOf(0.4))
+    const want = 0.1 + (wet - 0.1) * 0.5
+    expect(Math.abs(mean(dc.subarray(Math.round(3.5 * SR))) / want - 1)).toBeLessThan(0.03)
+  })
+
+  // Fixes in the core that the output cannot show, so no test here guards
+  // them: the core snaps its smoothers and its feedback low-pass to 0 in
+  // silence (they stopped at subnormal values; the output was 0 either
+  // way), and it clamps a NaN control (the glue already puts a NaN control
+  // back to its default).
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-pitch-shifter'))('mod2-pitch-shifter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-pitch-shifter')
+  const [PITCH, GRAIN, MIX, MODE] = [0, 1, 2, 3]
+  const [IN2, CV] = [0, 1]
+  const [MODE_SETTING, FEEDBACK_SETTING] = [0, 1]
+  const [OCT_UP, OCT_DOWN, FREE, DETUNE] = [0, 1, 2, 3]
+  const MODE_NAME = ['octave up', 'octave down', 'free', 'detune']
+  const sine = (pitch = 440, level = 1) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+
+  // The control laws, from the core's mappers. Pitch: round(24 * knob - 12)
+  // semitones, so the knob for a step is (st + 12) / 24. Grain: 10 + 90 *
+  // knob ms. The ratio is 2 ** (st / 12); Detune puts two voices at
+  // 2 ** (+/-18 / 1200).
+  const pitchKnob = (st) => (st + 12) / 24
+  const grainKnob = (ms) => (ms - 10) / 90
+  const cents = (a, b) => 1200 * Math.log2(a / b)
+
+  // A delay-line shifter only bends the pitch inside each grain: its delay
+  // is bounded, so the output's lines sit at f + n * (tap rate), and the
+  // tap rate is |1 - ratio| / grain. A line falls exactly on ratio * f only
+  // when f * grain is a whole number, and the two taps (half a grain apart)
+  // add in phase only when it is even. 440 Hz with a 50 ms grain gives 22:
+  // the shifted tone is a clean line at every step.
+  const GRAIN_50 = grainKnob(50)
+
+  async function shifter({
+    pitch = 0.5,
+    grain = GRAIN_50,
+    mix = 1,
+    mode = FREE,
+    feedback = 0,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    // The input as the core gets it, after the input DC blocker.
+    const dry = dryMirror(sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      r.dry = new Float32Array(blocks * BLOCK)
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dry.block(engine.inputs[CV].buf), b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    // Play a signal of our own (volts) into the CV jack, past the bench
+    // sources, with IN2 low.
+    function play(xs) {
+      const out = new Float32Array(xs.length)
+      for (let i = 0; i < xs.length; i += BLOCK) {
+        const n = Math.min(BLOCK, xs.length - i)
+        engine.inputs[CV].buf.fill(0)
+        engine.inputs[CV].buf.set(xs.subarray(i, i + n))
+        engine.inputs[IN2].buf.fill(0)
+        dry.block(engine.inputs[CV].buf.subarray(0, n))
+        engine.wm.wm_process(n)
+        out.set(engine.outputs[0].buf.subarray(0, n), i)
+      }
+      return out
+    }
+    engine.setControl(PITCH, pitch)
+    engine.setControl(GRAIN, grain)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(FEEDBACK_SETTING, feedback)
+    engine.setSource(CV, ...source)
+    return { engine, run, play }
+  }
+
+  // The frequency of the strongest line within +/-`span` cents of `guess`:
+  // a grid of powerAt, then a parabola through the best three points.
+  function peakHz(xs, guess, sampleRate, span = 30, step = 0.5) {
+    const grid = []
+    for (let c = -span; c <= span + 1e-9; c += step) grid.push(c)
+    const pows = grid.map((c) => powerAt(xs, guess * 2 ** (c / 1200), sampleRate))
+    let k = 0
+    for (let i = 1; i < pows.length; i++) if (pows[i] > pows[k]) k = i
+    let c = grid[k]
+    if (k > 0 && k < pows.length - 1) {
+      const [a, b, d] = [pows[k - 1], pows[k], pows[k + 1]]
+      c += (0.5 * step * (a - d)) / (a - 2 * b + d)
+    }
+    return guess * 2 ** (c / 1200)
+  }
+
+  // The amplitude of one frequency, in volts. A window of whole seconds
+  // puts every whole-hertz frequency on a Goertzel bin.
+  const amplitudeAt = (xs, freq, sampleRate = SR) =>
+    2 * Math.sqrt(powerAt(xs.subarray(0, sampleRate), freq, sampleRate))
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // The highest and the lowest level of a steady tone, in dB: the RMS over a
+  // window of four periods of `freq`, moved an eighth of a window at a time.
+  function envelopeDb(xs, freq, sampleRate) {
+    const w = Math.round((4 * sampleRate) / freq)
+    let hi = 0
+    let lo = Infinity
+    for (let i = 0; i + w <= xs.length; i += w >> 3) {
+      const r = rms(xs.subarray(i, i + w))
+      hi = Math.max(hi, r)
+      lo = Math.min(lo, r)
+    }
+    return { hi: 20 * Math.log10(hi), lo: 20 * Math.log10(lo) }
+  }
+
+  // The input as it was `d` samples ago, read between samples with a
+  // straight line, as the core's delay line reads it.
+  const delayedAt = (xs, i, d) => {
+    const i0 = Math.floor(i - d)
+    const fr = i - d - i0
+    return xs[i0] * (1 - fr) + xs[i0 + 1] * fr
+  }
+
+  it('starts with the audio source on the CV jack, in Free mode with no feedback', async () => {
+    const jack = desc.inputs.find((j) => j.index === CV)
+    expect(initialSourceKind(jack)).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([FREE, 0])
+  })
+
+  // The host measurement found the pitch within 0.2 cents of the ratio at 44.1
+  // and 48 kHz (the float phase of the read tap rounds).
+  for (const sampleRate of [SR, 44100]) {
+    it(`moves a sine by 2 ** (st / 12) at every step of the Pitch knob in Free mode, at ${sampleRate} Hz`, async () => {
+      for (let st = -12; st <= 12; st++) {
+        const { run } = await shifter({ pitch: pitchKnob(st), sampleRate })
+        run(0.5)
+        const r = run(2)
+        expect(amplitudeAt(r.input, 440, sampleRate), `${st} st`).toBeGreaterThan(0.99)
+        const want = 440 * 2 ** (st / 12)
+        expect(Math.abs(cents(peakHz(r.out, want, sampleRate), want)), `${st} st`).toBeLessThan(1)
+        // The shifted tone is the main line, at about the input's level.
+        expect(amplitudeAt(r.out, Math.round(want), sampleRate), `${st} st`).toBeGreaterThan(st === 0 ? 0.9 : 0.5)
+      }
+    })
+
+    it(`plays an octave up and an octave down in the octave modes, at ${sampleRate} Hz`, async () => {
+      for (const [mode, ratio] of [
+        [OCT_UP, 2],
+        [OCT_DOWN, 0.5],
+      ]) {
+        // The Pitch knob does nothing in the octave modes.
+        const { run } = await shifter({ mode, pitch: 1, sampleRate })
+        run(0.5)
+        const r = run(2)
+        expect(amplitudeAt(r.input, 440, sampleRate)).toBeGreaterThan(0.99)
+        const want = 440 * ratio
+        expect(Math.abs(cents(peakHz(r.out, want, sampleRate), want)), MODE_NAME[mode]).toBeLessThan(1)
+        expect(amplitudeAt(r.out, want, sampleRate), MODE_NAME[mode]).toBeGreaterThan(0.9)
+      }
+    })
+
+    it(`splits a sine into two voices 18 cents up and down in Detune mode, at ${sampleRate} Hz`, async () => {
+      // A 10 ms grain at 400 Hz gives f * grain = 4: each voice is a clean
+      // line, with its neighbors |1 - ratio| / grain = 1 Hz away, so a 4 s
+      // window resolves it.
+      const { run } = await shifter({ mode: DETUNE, grain: 0, pitch: 1, source: sine(400), sampleRate })
+      run(0.5)
+      const r = run(4)
+      expect(amplitudeAt(r.input, 400, sampleRate)).toBeGreaterThan(0.99)
+      for (const c of [18, -18]) {
+        const want = 400 * 2 ** (c / 1200)
+        expect(Math.abs(cents(peakHz(r.out, want, sampleRate, 6, 0.1), want)), `${c} cents`).toBeLessThan(1)
+      }
+    })
+  }
+
+  // The equal-power window adds the two taps of a steady tone with a phase
+  // of pi * f * grain. In phase (f * grain even) the level swings from 0 to
+  // +3 dB at the tap rate; the host measured 2.4 to 3.0 dB. In quadrature
+  // (f * grain a whole number and a half) it is steady: 0.1 dB measured. In
+  // antiphase (odd) the taps cancel twice per grain, 18 to 30 dB deep, so
+  // no small bound holds there.
+  for (const sampleRate of [SR, 44100]) {
+    it(`keeps the swing of a steady tone under 4 dB in phase and 1 dB in quadrature, at ${sampleRate} Hz`, async () => {
+      for (const [mode, pitch, ratio] of [
+        [OCT_UP, 0.5, 2],
+        [FREE, pitchKnob(-5), 2 ** (-5 / 12)],
+      ]) {
+        for (const [f, bound] of [
+          [440, 4],
+          [1000, 4],
+          [450, 1],
+        ]) {
+          const label = `${MODE_NAME[mode]}, ${f} Hz`
+          const { run } = await shifter({ mode, pitch, source: sine(f), sampleRate })
+          run(0.5)
+          const r = run(1)
+          expect(span(r.input), label).toBeGreaterThan(1.99)
+          const { hi, lo } = envelopeDb(r.out, f * ratio, sampleRate)
+          expect(hi - lo, label).toBeLessThan(bound)
+          // The swing must come from the taps, not from a silent output.
+          expect(hi, label).toBeGreaterThan(-6)
+        }
+      }
+    })
+  }
+
+  // At no shift the phase of a fresh start stays at 0: one tap reads the
+  // line 1 + grain / 2 samples behind the sample just written (read(1) is
+  // that sample). The soft limiter on the write takes 0.3 % off a 0.5 V
+  // input; the int16 line rounds by 1.5e-4 V.
+  for (const sampleRate of [SR, 44100]) {
+    it(`passes a clean copy 1 + grain / 2 samples late at no shift, at ${sampleRate} Hz`, async () => {
+      const { run } = await shifter({ source: sine(440, 0.5), sampleRate })
+      const r = run(1)
+      expect(span(r.input)).toBeGreaterThan(0.99)
+      const d = 1 + (0.05 * sampleRate) / 2
+      let worst = 0
+      // The copy is of the input as the core gets it, after the input DC
+      // blocker.
+      for (let i = 4000; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - delayedAt(r.dry, i, d)))
+      expect(worst).toBeLessThan(0.003)
+      const { hi, lo } = envelopeDb(r.out.subarray(4000), 440, sampleRate)
+      expect(hi - lo).toBeLessThan(0.2)
+    })
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`delays a click by 1 + grain / 2 samples at no shift, for 10, 50 and 100 ms grains, at ${sampleRate} Hz`, async () => {
+      for (const ms of [10, 50, 100]) {
+        const { play } = await shifter({ grain: grainKnob(ms), sampleRate })
+        const xs = new Float32Array(Math.round(0.2 * sampleRate))
+        xs[0] = 2
+        const out = play(xs)
+        // The centroid of the click: a delay between two samples splits it.
+        let s = 0
+        let w = 0
+        out.forEach((v, i) => {
+          if (v > 0.05) {
+            s += i * v
+            w += v
+          }
+        })
+        expect(Math.abs(s / w - (1 + (ms / 1000) * sampleRate * 0.5)), `${ms} ms`).toBeLessThan(0.01)
+      }
+    })
+  }
+
+  it('passes the input with no change at mix 0, and adds half of each at mix 0.5', async () => {
+    let r = (await shifter({ mode: OCT_UP, mix: 0, feedback: 7 })).run(0.5)
+    expect(span(r.input)).toBeGreaterThan(1.99)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, r.dry)).toBeLessThan(1e-6)
+    const { run } = await shifter({ mode: OCT_UP, mix: 0.5 })
+    run(0.5)
+    r = run(1)
+    expect(Math.abs(amplitudeAt(r.out, 440) - 0.5)).toBeLessThan(0.01)
+    // The shifted half: the in-phase taps average 4 / pi of the input's
+    // level over a grain, less about 1 % that the soft limiter takes off a
+    // 1 V tone.
+    expect(Math.abs(amplitudeAt(r.out, 880) / (0.5 * (4 / Math.PI)) - 1)).toBeLessThan(0.05)
+  })
+
+  it('plays an octave down while IN2 is above 1 V, and not at 1 V', async () => {
+    const { engine, run } = await shifter({ mode: OCT_UP })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.5)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 440)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 220)).toBeGreaterThan(0.9)
+    expect(amplitudeAt(r.out, 880)).toBeLessThan(0.05)
+    // The latch leaves the panel's mode alone.
+    expect(engine.settings()[MODE_SETTING]).toBe(OCT_UP)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.5)
+    r = run(1)
+    expect(amplitudeAt(r.out, 880)).toBeGreaterThan(0.9)
+    expect(amplitudeAt(r.out, 220)).toBeLessThan(0.05)
+  })
+
+  it('steps the mode with the button, and the button and the setting share it', async () => {
+    const { engine, run } = await shifter({ mode: DETUNE })
+    // The button's trigger must see the button up for one block first.
+    run(BLOCK / SR)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    expect(engine.settings()[MODE_SETTING]).toBe(OCT_UP)
+    run(0.5)
+    let r = run(1)
+    expect(amplitudeAt(r.out, 880)).toBeGreaterThan(0.9)
+    engine.setSetting(MODE_SETTING, OCT_UP)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    expect(engine.settings()[MODE_SETTING]).toBe(OCT_DOWN)
+    run(0.5)
+    r = run(1)
+    expect(amplitudeAt(r.out, 220)).toBeGreaterThan(0.9)
+  })
+
+  it('ignores a Mode or Feedback setting outside its list, and goes back to Free and 0 % on reset', async () => {
+    const { engine } = await shifter({ mode: DETUNE, feedback: 4 })
+    for (const v of [-1, 4]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(FEEDBACK_SETTING, v)
+    expect(engine.settings()).toEqual([DETUNE, 4])
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([FREE, 0])
+  })
+
+  // With no shift and the feedback at 100 %, a click comes back every
+  // 1 + grain / 2 samples. Between the two passes the loop gain is 0.92
+  // times the feedback low-pass's first step a. The core puts that pole
+  // where the hardware has it at 36,621 Hz: a = 1 - (1 - 2 pi 4000 /
+  // 36621.09375) ** (36621.09375 / fs). Before the fix, a was 2 pi 4000 / fs:
+  // 11 % lower at 48 kHz, 8 % lower at 44.1 kHz.
+  for (const sampleRate of [SR, 44100]) {
+    it(`brings a click back at 0.92 times the hardware's feedback low-pass step, at ${sampleRate} Hz`, async () => {
+      const { play } = await shifter({ feedback: 10, grain: grainKnob(20), sampleRate })
+      const xs = new Float32Array(Math.round(0.05 * sampleRate))
+      xs[0] = 0.5
+      const out = play(xs)
+      const hw = 150000000 / 4096
+      const a = 1 - (1 - (2 * Math.PI * 4000) / hw) ** (hw / sampleRate)
+      const loop = 1 + (0.02 * sampleRate) / 2
+      const first = Math.round(loop)
+      const second = Math.round(2 * loop + 1)
+      expect(out[first]).toBeGreaterThan(0.49)
+      expect(Math.abs(out[second] / out[first] / (0.92 * a) - 1)).toBeLessThan(0.01)
+    })
+  }
+
+  // On DC or a low tone the two windows add to 4 / pi on average, so the
+  // loop gain there was 0.92 * 4 / pi = 1.17 at full feedback: the loop held
+  // a DC level of up to 4.5 V for good after the input stopped. A DC blocker
+  // in the loop ends it.
+  for (const mode of [OCT_UP, OCT_DOWN, FREE, DETUNE]) {
+    it(`stays bounded at full feedback in ${MODE_NAME[mode]} mode, and ends at exactly 0 V after the input stops`, async () => {
+      const { engine, run } = await shifter({ mode, pitch: pitchKnob(-5), feedback: 10, source: sine(220, 5) })
+      run(10)
+      const playing = run(1)
+      expect(span(playing.input)).toBeGreaterThan(9.9)
+      expect(playing.out.every(Number.isFinite)).toBe(true)
+      expect(span(playing.out)).toBeGreaterThan(1)
+      expect(shareAbove(playing.out, 4.99)).toBeLessThan(0.01)
+      engine.setSource(CV, 'off')
+      run(5)
+      const after = run(1)
+      expect(after.out.every((v) => v === 0)).toBe(true)
+    })
+  }
+
+  // Voice B reads only in Detune. Before the fix it came back on the phase
+  // it had when Detune last ended, so the output stepped by half the gap
+  // between the two voices. Now it starts on voice A's phase.
+  it('does not step when Detune comes back after another mode', async () => {
+    const { engine, run } = await shifter({ mode: DETUNE, pitch: pitchKnob(7) })
+    run(0.5)
+    engine.setSetting(MODE_SETTING, FREE)
+    run(0.537)
+    const before = run(0.2)
+    engine.setSetting(MODE_SETTING, DETUNE)
+    const after = run(0.01)
+    let own = 0
+    for (let i = 1; i < before.out.length; i++) own = Math.max(own, Math.abs(before.out[i] - before.out[i - 1]))
+    let jump = Math.abs(after.out[0] - before.out[before.out.length - 1])
+    for (let i = 1; i < after.out.length; i++) jump = Math.max(jump, Math.abs(after.out[i] - after.out[i - 1]))
+    expect(own).toBeGreaterThan(0.05)
+    expect(jump).toBeLessThan(1.5 * own)
+  })
+
+  it('pulses the LED at 1 Hz with no shift, 7 Hz an octave up and 4 Hz an octave down', async () => {
+    // 1 + 6 * |ratio - 1| Hz, around 0.65 for an up shift and 0.35 for down.
+    for (const [mode, hz, mid] of [
+      [FREE, 1, 0.65],
+      [OCT_UP, 7, 0.65],
+      [OCT_DOWN, 4, 0.35],
+    ]) {
+      const { run } = await shifter({ mode })
+      const lights = run(4).lights
+      expect(Math.max(...lights) - Math.min(...lights), MODE_NAME[mode]).toBeGreaterThan(0.6)
+      expect(Math.abs(risingEdges(lights, mid).length - hz * 4), MODE_NAME[mode]).toBeLessThanOrEqual(1)
+    }
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Pitch +12 and mix 0 (dry). The defaults are no shift and full mix: a
+    // tone at 450 Hz, 27.5 ms late, so not the input. A NaN clamped to 0
+    // would give -12 st and a dry output, and one clamped to 1 +12 st.
+    const { engine, run } = await shifter({ pitch: 1, mix: 0, source: sine(450) })
+    engine.wm.wm_set_control(PITCH, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.5)
+    const r = run(1)
+    expect(amplitudeAt(r.input, 450)).toBeGreaterThan(0.99)
+    expect(amplitudeAt(r.out, 450)).toBeGreaterThan(0.9)
+    expect(amplitudeAt(r.out, 900)).toBeLessThan(0.05)
+    expect(amplitudeAt(r.out, 225)).toBeLessThan(0.05)
+    expect(worstDiff(r.out, r.input)).toBeGreaterThan(0.5)
+  })
+
+  // The last block in this file runs every effect at its defaults. This one
+  // puts a NaN into each mode with feedback, where a NaN that got into the
+  // feedback state would circulate.
+  it('plays on after a NaN on the input in each mode, with feedback', async () => {
+    for (const mode of [OCT_UP, OCT_DOWN, FREE, DETUNE]) {
+      const { engine, run } = await shifter({ mode, pitch: pitchKnob(5), feedback: 8, source: sine(440, 2) })
+      run(0.2)
+      engine.setSource(CV, 'voltage', { volts: NaN })
+      const bad = run(0.1)
+      expect(bad.out.every(Number.isFinite), MODE_NAME[mode]).toBe(true)
+      expect(shareAbove(bad.out.subarray(bad.out.length / 2), 4.9), MODE_NAME[mode]).toBeLessThan(0.01)
+      engine.setSource(CV, ...sine(440, 2))
+      run(0.5)
+      const r = run(0.5)
+      expect(span(r.input), MODE_NAME[mode]).toBeGreaterThan(3.9)
+      expect(span(r.out), MODE_NAME[mode]).toBeGreaterThan(1)
+      expect(shareAbove(r.out, 4.99), MODE_NAME[mode]).toBeLessThan(0.01)
+    }
+  })
+
+  // The core also snaps its smoothers to their targets, so that the mix and
+  // the feedback do not sit in the subnormal range after they go to 0, and
+  // guards each control against a NaN. With the glue's NaN guard and steady
+  // controls neither changes an output sample, so no test here can see it;
+  // the host measurement found the mix and feedback smoothers subnormal
+  // after 60 s of silence before the fix, and none after.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-resonator'))('mod2-resonator behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-resonator')
+  const [PITCH, STRUCT, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, DAMP_SETTING] = [0, 1]
+  const [MODAL, COMB, SYMP] = [0, 1, 2]
+
+  // The laws, as the core's comments state them. The pitch knob picks a
+  // semitone from A1 to A5. The modal Q is 40 * 50 ** damping, and a
+  // band-pass with that Q decays with a time constant of Q / (pi f). The
+  // comb ratios are 1 + (chord - 1) * (0.1 + 1.4 * structure), with the
+  // chord 1, 1.5, 2, 3, so structure 0.9 / 1.4 tunes the root/fifth/octave/
+  // twelfth chord. Sympathetic string 1 is a fifth up, detuned by
+  // -0.5 * structure semitones. Bell partials 2 and 3 sit at 1.88 and 2.83.
+  const pitchHz = (knob) => 55 * 2 ** (Math.round(knob * 48) / 12)
+  const knobFor = (semis) => semis / 48
+  const modalQ = (damp01) => 40 * 50 ** damp01
+  const CHORD = 0.9 / 1.4
+
+  // damp is the Damping setting's step: 0 to 10, each 10 %.
+  async function resonator({ pitch = 0.5, struct = 0.5, mix = 1, mode = MODAL, damp = 10, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(PITCH, pitch)
+    engine.setControl(STRUCT, struct)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(DAMP_SETTING, damp)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  // `cv` is the audio input; `in1` and `in2` are optional. Returns the
+  // output, with the LED after each block.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  const zeros = (seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate))
+
+  // A 10 V pulse, 1 ms long, at each of the `at` times (seconds).
+  function pulses(seconds, at, sampleRate = SR) {
+    const xs = zeros(seconds, sampleRate)
+    for (const t of at) xs.fill(10, Math.round(t * sampleRate), Math.round((t + 0.001) * sampleRate))
+    return xs
+  }
+
+  // Strike once at 1 ms, then listen for `seconds`.
+  const strike = (engine, seconds, sampleRate = SR) =>
+    play(engine, zeros(seconds, sampleRate), { in1: pulses(seconds, [0.001], sampleRate) })
+
+  // One click of `volts` at sample 0 on the audio input, then silence, as
+  // the core sees it: the input DC blocker would add a small negative tail
+  // to a bare click, and the string loops ring with it.
+  function click(seconds, sampleRate = SR, volts = 2.5) {
+    const xs = zeros(seconds, sampleRate)
+    xs[0] = volts
+    return inputDcUnblock(xs, sampleRate)
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+
+  // Time constant (s) of the partial at `hz`: its Hann-windowed level in two
+  // windows `gap` seconds apart.
+  function tauAt(xs, hz, sampleRate, start, length, gap) {
+    const win = (from) => hann(xs.subarray(Math.round(from * sampleRate), Math.round((from + length) * sampleRate)))
+    const a = Math.sqrt(powerAt(win(start), hz, sampleRate))
+    const b = Math.sqrt(powerAt(win(start + gap), hz, sampleRate))
+    return gap / Math.log(a / b)
+  }
+
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // A seeded generator: the bench noise uses Math.random.
+  function seededNoise(seconds, volts, sampleRate = SR) {
+    let s = 12345
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      s = (s * 1664525 + 1013904223) >>> 0
+      return volts * ((s / 2 ** 32) * 2 - 1)
+    })
+  }
+
+  function press(engine) {
+    engine.setControl(MODE, 1)
+    renderJacks(engine, BLOCK / SR)
+    engine.setControl(MODE, 0)
+    renderJacks(engine, BLOCK / SR)
+  }
+
+  it('starts with the clock on IN1, the audio source on the CV jack, at Modal and 50 % damping', async () => {
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === IN1))).toBe('clock')
+    expect(initialSourceKind(desc.inputs.find((j) => j.index === CV))).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([MODAL, 5])
+  })
+
+  // The bench clock runs at 120 BPM: a strike every 0.5 s. With the audio
+  // source off, each clock edge must ring the bank. The first gate starts
+  // high at sample 0, so, as in Rack, it gives no edge.
+  it('rings on each clock edge at the bench default of 120 BPM, with no audio patched', async () => {
+    const { engine } = await load(desc)
+    engine.setSource(IN1, 'clock')
+    const { outs, ins } = renderJacks(engine, 2.2)
+    const out = outs[0]
+    const edges = risingEdges(ins[IN1])
+    expect(edges.length).toBeGreaterThanOrEqual(4)
+    for (const e of edges.slice(0, 4)) {
+      const before = out.subarray(Math.max(0, e - 480), e)
+      const after = out.subarray(e + 480, e + 2880)
+      expect(rms(after)).toBeGreaterThan(0.1)
+      expect(rms(after)).toBeGreaterThan(2 * rms(before))
+    }
+    expect(shareAbove(out, 4.9)).toBeLessThan(0.01)
+  })
+
+  // A strike rings the modal bank at the pitch knob's semitone. The modal
+  // filters are state-variable band-passes; the direct-form biquads they
+  // replace put A1 6 cents sharp at 96 kHz (float coefficients).
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`rings Modal partial 1 at 55 * 2 ** (semitone / 12) Hz at ${sampleRate} Hz`, async () => {
+      for (const semis of [0, 1, 12, 24, 36, 48]) {
+        const want = pitchHz(knobFor(semis))
+        const engine = await resonator({ pitch: knobFor(semis), struct: 0, sampleRate })
+        const out = strike(engine, 1.6, sampleRate).subarray(Math.round(0.1 * sampleRate))
+        expect(span(out), `semis ${semis}`).toBeGreaterThan(0.05)
+        const c = cents(peakHz(out, want, sampleRate), want)
+        expect(Math.abs(c), `semis ${semis}: ${c.toFixed(2)} cents`).toBeLessThan(2)
+      }
+    })
+  }
+
+  it('puts the bell partials 2 and 3 at 1.88 and 2.83 times the pitch', async () => {
+    for (const sampleRate of [SR, 44100]) {
+      const engine = await resonator({ pitch: 0.5, struct: 0.9, sampleRate })
+      const out = strike(engine, 1.1, sampleRate).subarray(Math.round(0.1 * sampleRate))
+      for (const ratio of [1.88, 2.83]) {
+        const c = cents(peakHz(out, 220 * ratio, sampleRate), 220 * ratio)
+        expect(Math.abs(c), `ratio ${ratio}: ${c.toFixed(2)} cents`).toBeLessThan(2)
+      }
+    }
+  })
+
+  // The modal Q is 40 * 50 ** damping; the partial's time constant is
+  // Q / (pi f). A click on the audio input rings the bank: the core scales
+  // that input by 4 / Q, so the ring stays below the soft saturator's knee.
+  // A strike at full damping rings into the knee, which slows the decay.
+  it('decays Modal partial 1 with a time constant of Q / (pi f) for each damping', async () => {
+    for (const sampleRate of [SR, 44100]) {
+      for (const damp of [0, 5, 10]) {
+        const tauWant = modalQ(damp / 10) / (Math.PI * 220)
+        const engine = await resonator({ pitch: 0.5, struct: 0, damp, sampleRate })
+        const len = Math.min(0.5, 2 * tauWant)
+        const out = play(engine, click(0.1 + len * 2 + 0.05, sampleRate, 5))
+        expect(span(out), `damp ${damp}`).toBeGreaterThan(1e-3)
+        const tau = tauAt(out, 220, sampleRate, 0.1, len / 2, len)
+        expect(tau / tauWant, `damp ${damp} at ${sampleRate}`).toBeGreaterThan(0.9)
+        expect(tau / tauWant, `damp ${damp} at ${sampleRate}`).toBeLessThan(1.1)
+      }
+    }
+  })
+
+  // Near its Nyquist frequency the hardware's band-pass decays slower than
+  // Q / (pi f): its time constant is 2 Q / (fs sin(2 pi f / fs)) at
+  // fs = 36,621 Hz. The core keeps that time at every rate. Without that,
+  // the 10.56 kHz partial decayed 26 % faster at 96 kHz than at 48 kHz.
+  it('keeps the hardware decay of a 10.56 kHz partial at 48 kHz and 96 kHz', async () => {
+    const hw = 150e6 / 4096
+    const f = 880 * 12
+    const tauHw = (2 * modalQ(0.5)) / (hw * Math.sin((2 * Math.PI * f) / hw))
+    for (const sampleRate of [SR, 96000]) {
+      const engine = await resonator({ pitch: 1, struct: 0, damp: 5, sampleRate })
+      const out = strike(engine, 0.2, sampleRate)
+      const tau = tauAt(out, f, sampleRate, 0.04, 0.01, 0.02)
+      expect(tau / tauHw, `${sampleRate}`).toBeGreaterThan(0.9)
+      expect(tau / tauHw, `${sampleRate}`).toBeLessThan(1.1)
+    }
+  })
+
+  // The hardware drops a partial at or above 0.45 * 36,621 = 16.48 kHz. At
+  // structure 0.7 and A5, partial 7 lands at 18.7 kHz and partial 6 at
+  // 14.2 kHz. A host at 48 kHz must not add partial 7.
+  it('plays no partial that the hardware drops above 16.48 kHz', async () => {
+    const engine = await resonator({ pitch: 1, struct: 0.7, damp: 10 })
+    const out = strike(engine, 0.6).subarray(Math.round(0.1 * SR))
+    const r7 = 7 * 0.2 + 24.82 * 0.8
+    const r6 = 6 * 0.2 + 18.64 * 0.8
+    const p7 = powerAt(hann(out), 880 * r7, SR)
+    const p6 = powerAt(hann(out), 880 * r6, SR)
+    expect(p6).toBeGreaterThan(0)
+    expect(p7 / p6).toBeLessThan(1e-4)
+  })
+
+  // The strike noise holds each value for one hardware sample period, so its
+  // power per hertz, and the level of a strike, do not fall at a higher host
+  // rate. White noise at 192 kHz rang the modal bank 6 dB quieter. Below the
+  // hardware rate the core scales the noise by sqrt(fs / 36,621 Hz); without
+  // that, a strike was 5.7 dB louder at 8 kHz and 2.3 dB louder at 22.05 kHz
+  // than at 48 kHz.
+  it('strikes the modal bank at the same level at 8 kHz, 22.05 kHz, 48 kHz and 192 kHz', async () => {
+    const level = []
+    for (const sampleRate of [SR, 8000, 22050, 192000]) {
+      const engine = await resonator({ pitch: 0.5, struct: 0.5, damp: 5, sampleRate })
+      const at = [0, 1, 2, 3, 4, 5].map((k) => 0.001 + k)
+      const out = play(engine, zeros(6, sampleRate), { in1: pulses(6, at, sampleRate) })
+      level.push(20 * Math.log10(rms(out)))
+    }
+    for (const other of level.slice(1)) {
+      expect(Math.abs(level[0] - other), `${level[0].toFixed(2)} vs ${other.toFixed(2)} dB`).toBeLessThan(1.5)
+    }
+  })
+
+  // Each comb or string loop holds a low-pass, which delays the loop; the
+  // core shortens the line by that delay. Without that, the 1.32 kHz comb
+  // rang about 30 cents flat at 48 kHz.
+  for (const sampleRate of [SR, 44100]) {
+    it(`tunes the comb chord root and fifth at ${sampleRate} Hz`, async () => {
+      for (const semis of [0, 24, 48]) {
+        const f = pitchHz(knobFor(semis))
+        const engine = await resonator({ pitch: knobFor(semis), struct: CHORD, mode: COMB, sampleRate })
+        const out = play(engine, click(0.06 + 40 / f, sampleRate)).subarray(Math.round(0.02 * sampleRate))
+        expect(span(out), `semis ${semis}`).toBeGreaterThan(0.01)
+        for (const ratio of [1, 1.5]) {
+          const c = cents(peakHz(out, f * ratio, sampleRate), f * ratio)
+          expect(Math.abs(c), `semis ${semis} ratio ${ratio}: ${c.toFixed(2)} cents`).toBeLessThan(3)
+        }
+      }
+    })
+
+    it(`tunes the driven string and the detuned fifth string at ${sampleRate} Hz`, async () => {
+      for (const semis of [0, 24, 48]) {
+        for (const struct of [0, 1]) {
+          const f = pitchHz(knobFor(semis))
+          const engine = await resonator({ pitch: knobFor(semis), struct, mode: SYMP, sampleRate })
+          const out = play(engine, click(0.06 + 40 / f, sampleRate)).subarray(Math.round(0.02 * sampleRate))
+          expect(span(out), `semis ${semis}`).toBeGreaterThan(0.01)
+          for (const ratio of [1, 1.5 * 2 ** ((-0.5 * struct) / 12)]) {
+            const c = cents(peakHz(out, f * ratio, sampleRate), f * ratio)
+            expect(Math.abs(c), `semis ${semis} struct ${struct} ratio ${ratio}: ${c.toFixed(2)} cents`).toBeLessThan(3)
+          }
+        }
+      }
+    })
+  }
+
+  // The loop low-pass keeps the hardware's cutoff in hertz at every rate.
+  // onePoleCoef() alone made the loop darker at a higher rate, so the
+  // 1.32 kHz fifth of the comb chord rang about half as long at 192 kHz as
+  // at 48 kHz.
+  it('rings the comb fifth for the same time at 48 kHz and 192 kHz', async () => {
+    const taus = []
+    for (const sampleRate of [SR, 192000]) {
+      const engine = await resonator({ pitch: 1, struct: CHORD, mode: COMB, sampleRate })
+      const out = play(engine, click(0.3, sampleRate))
+      taus.push(tauAt(out, 1320, sampleRate, 0.01, 0.02, 0.05))
+    }
+    expect(taus[1] / taus[0], taus.map((t) => t.toFixed(4)).join(' vs ')).toBeGreaterThan(0.85)
+    expect(taus[1] / taus[0], taus.map((t) => t.toFixed(4)).join(' vs ')).toBeLessThan(1.15)
+  })
+
+  // Steady audio at the pitch: the modal input is scaled by 4 / Q, the
+  // band-pass peaks at Q, and the bank sum by 0.7, so partial 1 has a gain
+  // of 2.8 (+8.9 dB) while the soft saturator is still linear.
+  // At full damping the partial needs 14 s (five time constants) to settle.
+  it('gives a steady tone at the pitch a Modal gain of 2.8', async () => {
+    for (const damp of [0, 5, 10]) {
+      const settle = 5 * (modalQ(damp / 10) / (Math.PI * 220))
+      const engine = await resonator({ pitch: 0.5, struct: 0, damp })
+      const xs = sineWave(220, settle + 1, SR, 0.2)
+      const out = play(engine, xs)
+      const from = Math.round(settle * SR)
+      const db = 10 * Math.log10(powerAt(out.subarray(from), 220, SR) / powerAt(xs.subarray(from), 220, SR))
+      expect(db, `damp ${damp}`).toBeGreaterThan(8.9 - 1)
+      expect(db, `damp ${damp}`).toBeLessThan(8.9 + 1)
+    }
+  })
+
+  // The mix law: out = in + (wet - in) * mix, so mix 0 is the dry input,
+  // after the firmware's input DC blocker.
+  it('passes the input dry at mix 0, in every mode', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ mix: 0, mode })
+      const xs = sineWave(330, 0.3, SR, 2)
+      const out = play(engine, xs, { in1: pulses(0.3, [0.05]) })
+      expect(worstDiff(out, inputDcBlock(xs, SR)), `mode ${mode}`).toBeLessThan(1e-4)
+    }
+  })
+
+  // The damp gate chokes the bank. At full damping, 200 ms after the gate
+  // rises the ring is 60 dB below its level just before, and the gate edge
+  // makes no step larger than the ring's own.
+  it('chokes each mode on the IN2 gate, with no click at the edge', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0.25, mode, damp: 10 })
+      const in2 = zeros(0.8)
+      in2.fill(5, Math.round(0.4 * SR))
+      const out = play(engine, zeros(0.8), { in1: pulses(0.8, [0.001]), in2 })
+      const before = out.subarray(Math.round(0.35 * SR), Math.round(0.4 * SR))
+      const after = out.subarray(Math.round(0.6 * SR), Math.round(0.65 * SR))
+      expect(rms(before), `mode ${mode}`).toBeGreaterThan(0.005)
+      expect(rms(after) / rms(before), `mode ${mode}`).toBeLessThan(1e-3)
+      let own = 0
+      for (let i = 1; i < before.length; i++) own = Math.max(own, Math.abs(before[i] - before[i - 1]))
+      const edge = Math.round(0.4 * SR)
+      let step = 0
+      for (let i = edge; i < edge + 200; i++) step = Math.max(step, Math.abs(out[i] - out[i - 1]))
+      expect(step, `mode ${mode}`).toBeLessThan(1.5 * own)
+    }
+  })
+
+  it('keeps ringing without the damp gate', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0.25, mode, damp: 10 })
+      const out = strike(engine, 0.8)
+      const before = out.subarray(Math.round(0.35 * SR), Math.round(0.4 * SR))
+      const after = out.subarray(Math.round(0.6 * SR), Math.round(0.65 * SR))
+      expect(rms(after) / rms(before), `mode ${mode}`).toBeGreaterThan(0.1)
+    }
+  })
+
+  // The button's trigger starts uninitialized, as Rack's does: run one
+  // block first, so the first press counts.
+  it('cycles the mode on the button, and the setting reads it back', async () => {
+    const engine = await resonator({ mode: MODAL })
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [COMB, SYMP, MODAL]) {
+      press(engine)
+      expect(engine.settings()[MODE_SETTING]).toBe(want)
+    }
+    engine.setSetting(MODE_SETTING, SYMP)
+    press(engine)
+    expect(engine.settings()[MODE_SETTING]).toBe(MODAL)
+  })
+
+  // Each mode has its own sound: at the same strike, Modal (structure 0)
+  // rings partial 1 far above its neighbors, the comb cluster at
+  // structure 1 puts its combs at 1, 1.75, 2.5 and 4 times the pitch, and
+  // the strings at 1, 1.5, 2, 3 and 4 times.
+  it('makes a different spectrum in each mode', async () => {
+    const at = async (mode) => {
+      const engine = await resonator({ pitch: 0.25, struct: mode === COMB ? 1 : 0, mode })
+      return hann(strike(engine, 0.6).subarray(Math.round(0.1 * SR)))
+    }
+    const f = pitchHz(0.25)
+    const comb = await at(COMB)
+    const symp = await at(SYMP)
+    // 1.75 f: a comb in Comb, nothing in Sympathetic.
+    expect(powerAt(comb, 1.75 * f, SR) / powerAt(symp, 1.75 * f, SR)).toBeGreaterThan(100)
+    // 1.5 f: a string in Sympathetic, nothing in Comb at structure 1.
+    expect(powerAt(symp, 1.5 * f, SR) / powerAt(comb, 1.5 * f, SR)).toBeGreaterThan(100)
+  })
+
+  // Coming back to a mode, its old state must not ring on. A modal ring cut
+  // off by a change to Comb used to resume when the mode came back.
+  it('does not resume a stale ring when a mode comes back', async () => {
+    const engine = await resonator({ pitch: 0.5, mode: MODAL, damp: 10 })
+    const rung = strike(engine, 0.2)
+    expect(rms(rung.subarray(Math.round(0.15 * SR)))).toBeGreaterThan(0.05)
+    engine.setSetting(MODE_SETTING, COMB)
+    play(engine, zeros(0.1))
+    engine.setSetting(MODE_SETTING, MODAL)
+    const back = play(engine, zeros(0.1))
+    expect(span(back)).toBe(0)
+    // Comb, then Modal, then Comb: the comb lines start empty too.
+    engine.setSetting(MODE_SETTING, COMB)
+    strike(engine, 0.2)
+    engine.setSetting(MODE_SETTING, MODAL)
+    play(engine, zeros(0.1))
+    engine.setSetting(MODE_SETTING, COMB)
+    expect(span(play(engine, zeros(0.1)))).toBe(0)
+  })
+
+  // The longest feedback: full damping in Comb and Sympathetic, with loud
+  // noise for 10 s. The soft saturator in each loop keeps it bounded.
+  it('stays bounded and moving at full damping with loud noise for 10 s', async () => {
+    for (const mode of [COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0, mode, damp: 10 })
+      const out = play(engine, seededNoise(10, 5))
+      const last = out.subarray(out.length - SR)
+      expect(last.every(Number.isFinite), `mode ${mode}`).toBe(true)
+      expect(span(last), `mode ${mode}`).toBeGreaterThan(1)
+      expect(shareAbove(last, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+    }
+  })
+
+  it('stays bounded when strikes land while the bank still rings', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0, mode, damp: 10 })
+      const at = Array.from({ length: 40 }, (_, k) => 0.001 + k * 0.05)
+      const out = play(engine, zeros(2.1), { in1: pulses(2.1, at) })
+      expect(span(out), `mode ${mode}`).toBeGreaterThan(1)
+      expect(shareAbove(out, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+    }
+  })
+
+  // In silence each filter state snaps to 0 below 1e-15 rather than decay
+  // into the subnormal range, so a ring ends at exactly 0 V.
+  it('ends a ring at exactly 0 V in silence, in every mode', async () => {
+    for (const mode of [MODAL, COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0, mode, damp: 0, mix: 0.5 })
+      strike(engine, 0.1)
+      runSilent(engine, 20)
+      const out = play(engine, zeros(0.1))
+      expect(
+        out.every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+      expect(engine.lights()[0], `mode ${mode}`).toBe(0)
+    }
+  })
+
+  it('plays on after a NaN on the audio input in Comb and Sympathetic', async () => {
+    for (const mode of [COMB, SYMP]) {
+      const engine = await resonator({ pitch: 0.5, mode, damp: 5 })
+      const xs = sineWave(220, 1, SR, 1)
+      xs[1000] = NaN
+      const out = play(engine, xs)
+      const tail = out.subarray(Math.round(0.5 * SR))
+      expect(tail.every(Number.isFinite), `mode ${mode}`).toBe(true)
+      expect(span(tail), `mode ${mode}`).toBeGreaterThan(0.5)
+      expect(shareAbove(tail, 4.9), `mode ${mode}`).toBeLessThan(0.01)
+    }
+  })
+
+  // A NaN control goes back to its default: the pitch to 0.5 (A3, 220 Hz),
+  // not to 0 (A1).
+  it('puts a NaN pitch back to A3', async () => {
+    const engine = await resonator({ pitch: 0.2, struct: 0 })
+    engine.wm.wm_set_control(PITCH, NaN)
+    const out = strike(engine, 0.6).subarray(Math.round(0.1 * SR))
+    const c = cents(peakHz(out, 220, SR), 220)
+    expect(Math.abs(c)).toBeLessThan(2)
+    expect(powerAt(hann(out), 220, SR)).toBeGreaterThan(100 * powerAt(hann(out), 55, SR))
+  })
+
+  // The structure law of the modal morph: harmonic below 0.25, piano
+  // (n (1 + 0.004 (s - 0.25) n^2)) to 0.5, a blend from harmonic to the
+  // marimba table to 0.75, then the bell table. The core rebuilds its
+  // filters when the structure moves by more than 2e-5 or crosses a zone
+  // edge. Walk across each edge in steps of 1e-5, below that threshold,
+  // then strike: the partial must sit where the new side of the edge puts
+  // it. Without the zone test, partial 6 stayed 61 cents off at 0.5 and
+  // partial 2 stayed 660 cents off at 0.75.
+  const modalRatio = (n, s) => {
+    const marimba = [1, 2.76, 5.4, 8.93, 13.34, 18.64, 24.82, 31.87, 39.81, 48.62, 58.31, 68.88]
+    const bell = [1, 1.88, 2.83, 3.76, 4.67, 5.52, 6.35, 7.15, 7.93, 8.69, 9.43, 10.15]
+    if (s < 0.25) return n
+    if (s < 0.5) return n * (1 + (s - 0.25) * 4 * 0.001 * n * n)
+    if (s < 0.75) return n * (1 - (s - 0.5) * 4) + marimba[n - 1] * (s - 0.5) * 4
+    return bell[n - 1]
+  }
+
+  it('moves a partial to the new zone when the structure creeps across a zone edge', async () => {
+    for (const [edge, n] of [
+      [0.5, 6],
+      [0.75, 2],
+    ]) {
+      for (const dir of [1, -1]) {
+        const engine = await resonator({ pitch: 0.5, struct: edge - dir * 0.0001, damp: 10 })
+        play(engine, zeros(BLOCK / SR))
+        let s = edge - dir * 0.0001
+        for (let k = 0; k < 12; k++) {
+          s += dir * 0.00001
+          engine.setControl(STRUCT, s)
+          play(engine, zeros(BLOCK / SR))
+        }
+        const sNow = Math.fround(s)
+        expect((sNow - edge) * dir).toBeGreaterThan(0)
+        const want = 220 * modalRatio(n, sNow)
+        const out = strike(engine, 1.1).subarray(Math.round(0.1 * SR))
+        const c = cents(peakHz(out, want, SR), want)
+        expect(Math.abs(c), `edge ${edge} dir ${dir}: ${c.toFixed(2)} cents`).toBeLessThan(2)
+      }
+    }
+  })
+
+  // Inside a zone a step of 0.0009 is above the threshold, so partial 12 at
+  // structure 0.6 moves with it. With the old threshold of 0.001 it stayed
+  // 11 cents off.
+  it('follows a small structure step inside the marimba zone', async () => {
+    const engine = await resonator({ pitch: 0.5, struct: 0.6, damp: 10 })
+    play(engine, zeros(BLOCK / SR))
+    engine.setControl(STRUCT, 0.6009)
+    const want = 220 * modalRatio(12, Math.fround(0.6009))
+    const out = strike(engine, 1.1).subarray(Math.round(0.1 * SR))
+    const c = cents(peakHz(out, want, SR), want)
+    expect(Math.abs(c), `${c.toFixed(2)} cents`).toBeLessThan(3)
+  })
+
+  // The core rebuilds its filters at most once in 32 samples. A control that
+  // moves during that wait sets a pending flag, so its last value still gets
+  // its rebuild. Here the structure ramps from 0.55 to 0.70 in blocks of 8
+  // samples for a second; the core rebuilds on every fourth block, at a
+  // multiple of 32 samples from the start. The last block, 8 samples after a
+  // rebuild, jumps to 0.704. Without the flag that last move was lost, and
+  // partial 12 stayed 27 cents off.
+  it('ends a moving structure on the last value, after the rebuild wait', async () => {
+    const engine = await resonator({ pitch: 0.5, struct: 0.55, damp: 10 })
+    for (const jack of [CV, IN1, IN2]) engine.inputs[jack].buf.fill(0)
+    const blocks = 6001
+    for (let k = 0; k <= blocks; k++) {
+      engine.setControl(STRUCT, k < blocks ? 0.55 + (0.15 * k) / (blocks - 1) : 0.704)
+      engine.wm.wm_process(8)
+    }
+    const want = 220 * modalRatio(12, Math.fround(0.704))
+    const out = strike(engine, 1.1).subarray(Math.round(0.1 * SR))
+    const c = cents(peakHz(out, want, SR), want)
+    expect(Math.abs(c), `${c.toFixed(2)} cents`).toBeLessThan(3)
+  })
+
+  // A 55 Hz partial at Q 2000 has a time constant of 2000 / (55 pi) =
+  // 11.575 s. Its pole sits a few millionths inside the unit circle, where
+  // float rounding used to cut the decay short: by 3.5 % at 96 kHz and 10 %
+  // at 192 kHz. A click on the audio input (scaled by 4 / Q) keeps the bank
+  // linear.
+  it('decays a 55 Hz partial at Q 2000 with a time constant of 11.575 s at 96 kHz and 192 kHz', async () => {
+    const tauWant = 2000 / (55 * Math.PI)
+    for (const sampleRate of [96000, 192000]) {
+      const engine = await resonator({ pitch: 0, struct: 0, damp: 10, sampleRate })
+      const out = play(engine, click(7.2, sampleRate, 5))
+      expect(span(out)).toBeGreaterThan(1e-4)
+      const tau = tauAt(out, 55, sampleRate, 1, 1, 5)
+      expect(tau / tauWant, `${sampleRate}: ${tau.toFixed(3)} s`).toBeGreaterThan(0.985)
+      expect(tau / tauWant, `${sampleRate}: ${tau.toFixed(3)} s`).toBeLessThan(1.015)
+    }
+  })
+
+  // The core also snaps the loop low-pass states and the LED level, keeps a
+  // NaN control away from its read index (the glue already puts a NaN
+  // control back to its default), and works out the string ratios only when
+  // a control moves (they cost five powf() calls per sample before). None of
+  // these changes an output sample, so no test here can see them; the host
+  // measurements show them.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-spectral-freeze'))('mod2-spectral-freeze behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-spectral-freeze')
+  const [SHIMMER, TILT, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, ATTACK] = [0, 1]
+  const [SINGLE, AVERAGED, DRIFTING] = [0, 1, 2]
+  const sine = (pitch = 440, level = 2) => ['audio', { wave: 2, pitch, level, mode: 0 }]
+  const saw = (pitch = 110, level = 2) => ['audio', { wave: 0, pitch, level, mode: 0 }]
+  // The frame is 1024 samples at every rate; the unfrozen output is the input
+  // delayed by exactly that much.
+  const N = 1024
+
+  // The wasm on the bench, with nothing on IN1 and IN2 unless a test patches
+  // them. run() returns the span it ran: the CV input, the output and the
+  // LED after each block.
+  async function freezer({
+    shimmer = 0,
+    tilt = 0.5,
+    mix = 1,
+    mode = SINGLE,
+    attack = 3,
+    source = sine(),
+    sampleRate = SR,
+  } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    function run(seconds) {
+      const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+      const r = { input: new Float32Array(blocks * BLOCK), out: new Float32Array(blocks * BLOCK), lights: [] }
+      // The input as the core gets it, after the input DC blocker.
+      r.dry = new Float32Array(blocks * BLOCK)
+      for (let b = 0; b < blocks; b++) {
+        r.out.set(engine.process()[0].buf, b * BLOCK)
+        r.input.set(engine.inputs[CV].buf, b * BLOCK)
+        r.dry.set(dcOf(engine).see(engine.inputs[CV].buf), b * BLOCK)
+        r.lights.push(engine.lights()[0])
+      }
+      return r
+    }
+    engine.setControl(SHIMMER, shimmer)
+    engine.setControl(TILT, tilt)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(ATTACK, attack)
+    engine.setSource(IN1, 'off')
+    engine.setSource(IN2, 'off')
+    engine.setSource(CV, ...source)
+    run(0.3)
+    const freeze = (on = true) => engine.setSource(IN2, 'voltage', { volts: on ? 5 : 0 })
+    // One manual trigger on IN1. The trigger must see the jack low for one
+    // block first.
+    function capture() {
+      engine.setSource(IN1, 'trigger')
+      run(BLOCK / sampleRate)
+      engine.fire(IN1)
+    }
+    return { engine, run, freeze, capture }
+  }
+
+  // The amplitude of one frequency, in volts, over the first second. A
+  // window of exactly one second puts every whole-hertz frequency on a
+  // Goertzel bin, so a strong tone does not leak into its neighbors.
+  const amplitudeAt = (xs, freq, sampleRate = SR) =>
+    2 * Math.sqrt(powerAt(xs.subarray(0, sampleRate), freq, sampleRate))
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const dB = (a, b) => 20 * Math.log10(a / b)
+
+  // The tilt law of sc::spectralTiltSlope: a gain of exp(slope * (x - 0.5))
+  // with slope = (knob - 0.5) * 2.8 nepers and x the frequency over 18,310.5
+  // Hz (half the hardware rate), held at 1 above that.
+  const tiltDb = (knob, hz) => {
+    const x = Math.min(hz / (150e6 / 4096 / 2), 1)
+    return (20 / Math.LN10) * (knob - 0.5) * 2.8 * (x - 0.5)
+  }
+
+  // The time, from the start of `xs`, at which the amplitude of `freq` in
+  // 20 ms windows first falls below (or, with rise = true, rises above)
+  // `share` of `level`. The search starts after the frame latency.
+  function crossTime(xs, freq, level, share, sampleRate, rise = false) {
+    const w = Math.round(0.02 * sampleRate)
+    for (let i = N + Math.round(0.005 * sampleRate); i + w < xs.length; i += Math.round(0.0025 * sampleRate)) {
+      const a = 2 * Math.sqrt(powerAt(xs.subarray(i, i + w), freq, sampleRate))
+      if (rise ? a > share * level : a < share * level) return (i + w / 2) / sampleRate
+    }
+    return Infinity
+  }
+
+  it('starts with the audio source on the CV jack and the clock on IN1 and IN2', () => {
+    const source = (j) => initialSourceKind(desc.inputs.find((x) => x.index === j))
+    expect(source(CV)).toBe('audio')
+    expect(source(IN1)).toBe('clock')
+    expect(source(IN2)).toBe('clock')
+  })
+
+  // A Hann window for analysis and again for synthesis, at 75% overlap, sums
+  // to 1.5 on every sample, and the core divides by that: the unfrozen path
+  // gives back the input, N samples late.
+  for (const sampleRate of [SR, 44100, 96000]) {
+    it(`gives back the input ${N} samples late when not frozen, at ${sampleRate} Hz`, async () => {
+      for (const source of [saw(110, 4), sine(3000, 4)]) {
+        const { run } = await freezer({ source, sampleRate })
+        const r = run(0.5)
+        expect(span(r.input)).toBeGreaterThan(7.9)
+        let worst = 0
+        // The input as the core gets it, after the input DC blocker.
+        for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.dry[i - N]))
+        expect(worst).toBeLessThan(1e-3)
+      }
+    })
+  }
+
+  // The old firmware's freeze, which the core keeps: each bin plays at its
+  // centre frequency k * fs / N with the magnitude it held. The bin
+  // magnitude of a sine of amplitude A, a fraction d of a bin from bin k, is
+  // (A / 4) * N * H(d), where H is the Hann window's normalized spectrum,
+  // sinc(d) / (1 - d^2). The synthesis window sums to 2 over the hop grid and
+  // the core divides by 1.5, so bin k plays a sine of amplitude
+  // (2 / 3) * A * H(d). A frozen sine therefore moves to the bin centres
+  // nearest to it: 440 Hz at 48 kHz plays at 421.9 Hz (1.21 V for 2 V in)
+  // and 468.8 Hz (1.04 V), with smaller lines at 375 and 515.6 Hz, and the
+  // bins beat at the bin spacing.
+  // H(0) = 1 and H(+/-1) = 1/2 are the limits of the formula.
+  const hann = (d) => {
+    if (Math.abs(d) < 1e-9) return 1
+    if (Math.abs(Math.abs(d) - 1) < 1e-9) return 0.5
+    return Math.sin(Math.PI * d) / (Math.PI * d) / (1 - d * d)
+  }
+  const binAmp = (level, f, k, sampleRate) => (2 / 3) * level * Math.abs(hann((f * N) / sampleRate - k))
+  // The amplitude at bin centre k, over a whole number of frames, so that
+  // every bin centre falls on a Goertzel bin.
+  const atBin = (xs, k, sampleRate) => {
+    const len = N * Math.floor(sampleRate / N)
+    return 2 * Math.sqrt(powerAt(xs.subarray(0, len), (k * sampleRate) / N, sampleRate))
+  }
+  // Every line of a frozen tone: the root of the summed squares of the bins
+  // from 3 below to 4 above it. The squares of H over all bins sum to 1.5,
+  // so a frozen sine of amplitude A gives (2 / 3) * sqrt(1.5) * A = 0.816 A.
+  const FROZEN_SHARE = (2 / 3) * Math.sqrt(1.5)
+  const bandAmp = (xs, f, sampleRate = SR) => {
+    const k0 = Math.floor((f * N) / sampleRate)
+    let p = 0
+    for (let k = k0 - 3; k <= k0 + 4; k++) p += atBin(xs, k, sampleRate) ** 2
+    return Math.sqrt(p)
+  }
+
+  // Drive the wasm with any signal: fn(t) gives [IN1, IN2, CV] in volts.
+  // The bench sources give one tone only, and a chord needs three.
+  function drive(engine, seconds, fn, sampleRate = SR) {
+    const blocks = Math.ceil((seconds * sampleRate) / BLOCK)
+    const out = new Float32Array(blocks * BLOCK)
+    const wm = engine.wm
+    for (let b = 0; b < blocks; b++) {
+      const jack = (i) => new Float32Array(wm.memory.buffer, wm.wm_input(i), BLOCK)
+      const [in1, in2, cv] = [jack(IN1), jack(IN2), jack(CV)]
+      for (let s = 0; s < BLOCK; s++) {
+        const v = fn((b * BLOCK + s) / sampleRate)
+        in1[s] = v[0]
+        in2[s] = v[1]
+        cv[s] = v[2]
+      }
+      wm.wm_process(BLOCK)
+      out.set(new Float32Array(wm.memory.buffer, wm.wm_output(0), BLOCK), b * BLOCK)
+    }
+    return out
+  }
+  // Play `signal` for 1 s, freeze it, stop the input, and return 1.1 s of
+  // the frozen output.
+  async function frozenOf(signal, sampleRate = SR) {
+    const { engine } = await freezer({ source: ['off'], sampleRate })
+    drive(engine, 1, (t) => [0, 0, signal(t)], sampleRate)
+    drive(engine, 0.3, (t) => [0, 5, signal(t + 1)], sampleRate)
+    drive(engine, 0.2, () => [0, 5, 0], sampleRate)
+    return drive(engine, 1.1, () => [0, 5, 0], sampleRate)
+  }
+
+  for (const sampleRate of [SR, 44100]) {
+    it(`freezes a sine at the bin centres nearest to it, by the window, at ${sampleRate} Hz`, async () => {
+      for (const f of [220, 440, 1000, 3000]) {
+        const { engine, run, freeze } = await freezer({ source: sine(f), sampleRate })
+        expect(amplitudeAt(run(1).input, f, sampleRate), `${f} Hz`).toBeGreaterThan(1.99)
+        freeze()
+        run(0.2)
+        engine.setSource(CV, 'off')
+        run(0.2)
+        const r = run(1.1)
+        expect(span(r.input), `${f} Hz`).toBe(0)
+        const k0 = Math.floor((f * N) / sampleRate)
+        for (let k = k0 - 1; k <= k0 + 2; k++) {
+          const want = binAmp(2, f, k, sampleRate)
+          expect(Math.abs(atBin(r.out, k, sampleRate) - want), `${f} Hz, bin ${k}`).toBeLessThan(0.03 * want + 0.005)
+        }
+        expect(Math.abs(bandAmp(r.out, f, sampleRate) / (2 * FROZEN_SHARE) - 1), `${f} Hz`).toBeLessThan(0.03)
+        // The two nearest bins beat: for 440 Hz at 48 kHz, 1.21 V and 1.04 V
+        // give an envelope from 0.17 to 2.25 V, 22 dB. Measure it in 2 ms
+        // windows, under a quarter of the 21 ms beat period.
+        const w = Math.round(0.002 * sampleRate)
+        const levels = []
+        for (let i = 0; i + w <= sampleRate; i += w) levels.push(rms(r.out.subarray(i, i + w)))
+        expect(dB(Math.max(...levels), Math.min(...levels)), `${f} Hz`).toBeGreaterThan(6)
+      }
+    })
+  }
+
+  // Each bin keeps its own line, so every partial of a sound survives the
+  // freeze, near its own frequency. (A peak-locking freeze, tried once,
+  // dropped a partial near a stronger one and played wrong notes.)
+  it('keeps all three notes of a frozen chord, each within a bin of its input', async () => {
+    const notes = [220, 277.18, 329.63]
+    const out = await frozenOf((t) => notes.reduce((a, f) => a + 1.2 * Math.sin(2 * Math.PI * f * t), 0))
+    for (const f of notes) {
+      const k = Math.round((f * N) / SR)
+      const near = Math.max(atBin(out, Math.floor((f * N) / SR), SR), atBin(out, Math.ceil((f * N) / SR), SR))
+      // Alone, the nearest bin would play binAmp(); the neighbours' lines
+      // add to it or take from it by a few dB.
+      expect(dB(near, binAmp(1.2, f, k, SR)), `${f} Hz`).toBeGreaterThan(-4)
+    }
+  })
+
+  it("keeps a frozen 110 Hz saw's 2nd, 5th and 6th harmonics", async () => {
+    const out = await frozenOf((t) => 2 * (2 * ((110 * t) % 1) - 1))
+    for (const n of [2, 5, 6]) {
+      const f = 110 * n
+      const k = Math.round((f * N) / SR)
+      const near = Math.max(atBin(out, Math.floor((f * N) / SR), SR), atBin(out, Math.ceil((f * N) / SR), SR))
+      // A saw's harmonic n has amplitude 2 * 2 / (pi * n) for 2 V.
+      expect(dB(near, binAmp(4 / (Math.PI * n), f, k, SR)), `harmonic ${n}`).toBeGreaterThan(-4)
+    }
+  })
+
+  it('keeps both of two frozen tones two bins apart', async () => {
+    const pair = [1000, 1000 + (2 * SR) / N]
+    const out = await frozenOf((t) => pair.reduce((a, f) => a + 1.5 * Math.sin(2 * Math.PI * f * t), 0))
+    for (const f of pair) {
+      const k = Math.round((f * N) / SR)
+      const near = Math.max(atBin(out, Math.floor((f * N) / SR), SR), atBin(out, Math.ceil((f * N) / SR), SR))
+      expect(dB(near, binAmp(1.5, f, k, SR)), `${f} Hz`).toBeGreaterThan(-3)
+    }
+  })
+
+  // With no shimmer each bin advances k * pi / 2 per 256-sample hop, so every
+  // phase comes back after four hops: the frozen sound is an exact loop of
+  // 1024 samples. Over minutes the float error of the advance lets the high
+  // bins slip in phase, so after 10 minutes only the level must hold (it
+  // moves by up to 0.09 dB at the hardware rate).
+  it('freezes an exact 1024-sample loop, and holds its level for 10 minutes', async () => {
+    const { engine, run, freeze } = await freezer({ source: saw(110) })
+    freeze()
+    run(0.2)
+    engine.setSource(CV, 'off')
+    run(0.2)
+    const before = run(1)
+    expect(rms(before.out)).toBeGreaterThan(0.5)
+    let worst = 0
+    for (let i = 0; i + N < before.out.length; i++) worst = Math.max(worst, Math.abs(before.out[i + N] - before.out[i]))
+    expect(worst).toBeLessThan(1e-4)
+    // runSilent() keeps the last block's inputs: IN2 high and the CV jack
+    // at 0 V.
+    runSilent(engine, 600)
+    const after = run(1)
+    expect(Math.abs(dB(rms(after.out), rms(before.out)))).toBeLessThan(0.2)
+    expect(Math.abs(dB(bandAmp(after.out, 110), bandAmp(before.out, 110)))).toBeLessThan(0.2)
+  })
+
+  it('ends at exactly 0 V when the input stops, live and frozen on silence', async () => {
+    const { engine, run, freeze } = await freezer({ source: saw(110, 4), mode: AVERAGED })
+    expect(span(run(0.2).out)).toBeGreaterThan(5)
+    engine.setSource(CV, 'off')
+    // The input DC blocker's tail takes about 0.65 s to fall under the level
+    // where the core's output becomes exactly 0.
+    run(0.8)
+    expect(run(1).out.every((v) => v === 0)).toBe(true)
+    // The running average of Averaged has decayed to 0 by now.
+    run(1)
+    freeze()
+    run(0.1)
+    expect(run(1).out.every((v) => v === 0)).toBe(true)
+  })
+
+  // The freeze fades in over the attack: the step toward frozen is one hop
+  // over the attack time, once per hop, so the live sound falls to about 37%
+  // after one attack time. The hop is 256 samples at every rate; before the
+  // fix the step was fixed per hop, so the attack ran 2.7 times too fast at
+  // 96 kHz. The frame and the 20 ms window add about 15 ms, which the
+  // bound for 0.1 s allows.
+  for (const sampleRate of [SR, 96000]) {
+    for (const [step, seconds, bound] of [
+      [5, 0.1, 0.3],
+      [9, 1.0986, 0.15],
+    ]) {
+      it(`fades the freeze in over ${seconds} s with the attack setting at step ${step}, at ${sampleRate} Hz`, async () => {
+        const { engine, run, freeze } = await freezer({ attack: step, source: sine(440), sampleRate })
+        engine.setSource(CV, ...sine(1000))
+        freeze()
+        const r = run(seconds * 3 + 0.2)
+        const level = amplitudeAt(r.input, 1000, sampleRate)
+        expect(level).toBeGreaterThan(1.99)
+        const t = crossTime(r.out, 1000, level, 0.368, sampleRate) - N / sampleRate
+        expect(Math.abs(t / seconds - 1)).toBeLessThan(bound)
+      })
+    }
+  }
+
+  it('lets the live sound back within one frame on release, whatever the attack', async () => {
+    const { engine, run, freeze } = await freezer({ attack: 10, source: sine(440) })
+    freeze()
+    run(0.3)
+    engine.setSource(CV, ...sine(1000))
+    run(8)
+    expect(amplitudeAt(run(1).out, 1000)).toBeLessThan(0.05)
+    freeze(false)
+    const r = run(0.5)
+    expect(crossTime(r.out, 1000, 2, 0.9, SR, true)).toBeLessThan(0.06)
+  })
+
+  it('passes a gate above 1 V on IN2 as frozen, and not 1 V', async () => {
+    const { engine, run } = await freezer({ source: sine(440) })
+    engine.setSource(IN2, 'voltage', { volts: 1.1 })
+    run(0.2)
+    engine.setSource(CV, ...sine(1000))
+    run(0.2)
+    let r = run(1)
+    expect(amplitudeAt(r.input, 1000)).toBeGreaterThan(1.99)
+    expect(bandAmp(r.out, 440)).toBeGreaterThan(0.95 * 2 * FROZEN_SHARE)
+    expect(bandAmp(r.out, 1000)).toBeLessThan(0.05)
+    expect(Math.min(...r.lights)).toBeGreaterThanOrEqual(0.6)
+    engine.setSource(IN2, 'voltage', { volts: 1 })
+    run(0.2)
+    r = run(1)
+    expect(amplitudeAt(r.out, 1000)).toBeGreaterThan(1.95)
+    expect(amplitudeAt(r.out, 440)).toBeLessThan(0.05)
+  })
+
+  it('grabs a new spectrum on a trigger at IN1 while frozen', async () => {
+    const { engine, run, freeze, capture } = await freezer({ source: sine(440) })
+    freeze()
+    run(0.2)
+    engine.setSource(CV, ...sine(1000))
+    run(0.2)
+    capture()
+    run(0.2)
+    engine.setSource(CV, 'off')
+    run(0.2)
+    const r = run(1)
+    expect(Math.abs(bandAmp(r.out, 1000) / (2 * FROZEN_SHARE) - 1)).toBeLessThan(0.05)
+    expect(bandAmp(r.out, 440)).toBeLessThan(0.05)
+  })
+
+  // DRIFTING walks each bin around the spectrum it holds. Before the fix a
+  // capture moved the held spectrum but not the walk's centre, so in a few
+  // seconds the walk pulled the old spectrum back.
+  it('drifts around the grabbed spectrum, not back to the old one', async () => {
+    const { engine, run, freeze, capture } = await freezer({ mode: DRIFTING, source: sine(440) })
+    freeze()
+    run(0.2)
+    engine.setSource(CV, ...sine(1000))
+    run(0.2)
+    capture()
+    run(0.2)
+    engine.setSource(CV, 'off')
+    run(10)
+    const r = run(1)
+    expect(bandAmp(r.out, 1000)).toBeGreaterThan(1)
+    expect(bandAmp(r.out, 440)).toBeLessThan(0.1)
+  })
+
+  // SINGLE freezes the last frame. AVERAGED freezes a running average with a
+  // time constant of about four 7 ms hops, so 30 ms after a tone starts from
+  // silence the average has not reached the tone's level. (The average
+  // holds magnitudes only, so it cannot keep an old tone's pitch.)
+  it('freezes the last frame in Single and an average of recent frames in Averaged', async () => {
+    const held = []
+    for (const mode of [SINGLE, AVERAGED]) {
+      const { engine, run, freeze } = await freezer({ mode, source: ['off'] })
+      engine.setSource(CV, ...sine(1000))
+      run(0.03)
+      freeze()
+      run(0.2)
+      engine.setSource(CV, 'off')
+      run(0.2)
+      held.push(bandAmp(run(1).out, 1000) / (2 * FROZEN_SHARE))
+    }
+    expect(held[0]).toBeGreaterThan(0.95)
+    expect(held[1]).toBeGreaterThan(0.2)
+    expect(held[1]).toBeLessThan(0.8)
+  })
+
+  // DRIFTING moves each bin's level at random, inside 0 to 1.6 times the
+  // held level; SINGLE holds it still.
+  it('moves the frozen level in Drifting and holds it in Single', async () => {
+    const changes = []
+    for (const mode of [SINGLE, DRIFTING]) {
+      const { engine, run, freeze } = await freezer({ mode, source: saw(110) })
+      const live = rms(run(1).input)
+      freeze()
+      run(0.2)
+      engine.setSource(CV, 'off')
+      const parts = [0, 1, 2, 3, 4, 5].map(() => rms(run(1).out))
+      for (const p of parts) expect(p, `mode ${mode}`).toBeLessThan(1.6 * live)
+      changes.push(Math.max(...parts) / Math.min(...parts))
+    }
+    expect(changes[0]).toBeLessThan(1.005)
+    expect(changes[1]).toBeGreaterThan(1.02)
+  })
+
+  // With no shimmer the frozen sound starts as an exact 1024-sample loop (see
+  // above). The shimmer adds a random walk to each bin's phase, so the loop
+  // no longer repeats, while the level stays.
+  it('breaks the frozen loop with the shimmer, and keeps the level', async () => {
+    const repeat = []
+    for (const shimmer of [0, 0.5, 1]) {
+      const { engine, run, freeze } = await freezer({ shimmer, source: saw(110) })
+      freeze()
+      run(0.2)
+      engine.setSource(CV, 'off')
+      run(0.2)
+      const r = run(1)
+      let worst = 0
+      for (let i = 0; i + N < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i + N] - r.out[i]))
+      repeat.push(worst)
+      expect(rms(r.out), `shimmer ${shimmer}`).toBeGreaterThan(0.5)
+    }
+    expect(repeat[0]).toBeLessThan(1e-4)
+    expect(repeat[1]).toBeGreaterThan(0.2)
+    expect(repeat[2]).toBeGreaterThan(0.2)
+  })
+
+  for (const sampleRate of [SR, 96000]) {
+    for (const knob of [0, 1]) {
+      it(`tilts the spectrum by the law with the tilt knob at ${knob}, pivot in Hz, at ${sampleRate} Hz`, async () => {
+        for (const f of [100, 1000, 4000, 16000]) {
+          const { run } = await freezer({ tilt: knob, source: sine(f, 1), sampleRate })
+          const r = run(1)
+          const level = amplitudeAt(r.input, f, sampleRate)
+          expect(level, `${f} Hz`).toBeGreaterThan(0.99)
+          expect(Math.abs(dB(amplitudeAt(r.out, f, sampleRate), level) - tiltDb(knob, f)), `${f} Hz`).toBeLessThan(0.3)
+        }
+      })
+    }
+  }
+
+  it('passes the dry input with no delay at mix 0, and half of each at mix 0.5', async () => {
+    let { run } = await freezer({ mix: 0, tilt: 0, source: saw(110, 4) })
+    let r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(7.9)
+    // The dry signal is the input after the input DC blocker.
+    expect(worstDiff(r.out, clamp5(r.dry))).toBeLessThan(1e-5)
+    const half = await freezer({ mix: 0.5, source: sine(440) })
+    half.freeze()
+    half.run(0.2)
+    half.engine.setSource(CV, ...sine(1000))
+    half.run(0.2)
+    r = half.run(1)
+    expect(Math.abs(bandAmp(r.out, 440) / FROZEN_SHARE - 1)).toBeLessThan(0.05)
+    expect(Math.abs(amplitudeAt(r.out, 1000) - 1)).toBeLessThan(0.05)
+  })
+
+  it('steps the mode with the button, and the button and the setting share it', async () => {
+    const { engine, run } = await freezer({ mode: AVERAGED })
+    expect(engine.settings()).toEqual([AVERAGED, 3])
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()[MODE_SETTING]).toBe(DRIFTING)
+    engine.setControl(MODE, 1)
+    run(BLOCK / SR)
+    engine.setControl(MODE, 0)
+    run(BLOCK / SR)
+    expect(engine.settings()[MODE_SETTING]).toBe(SINGLE)
+  })
+
+  it('ignores a Mode or Attack setting outside its list, and goes back to Single and 30 ms on reset', async () => {
+    const { engine } = await freezer({ mode: DRIFTING, attack: 7 })
+    for (const v of [-1, 3]) engine.setSetting(MODE_SETTING, v)
+    for (const v of [-1, 11]) engine.setSetting(ATTACK, v)
+    expect(engine.settings()).toEqual([DRIFTING, 7])
+    engine.wm.wm_reset()
+    expect(engine.settings()).toEqual([SINGLE, 3])
+  })
+
+  it('lights the LED bright while frozen and dim while live in silence', async () => {
+    const { engine, run, freeze } = await freezer({ source: ['off'] })
+    run(0.2)
+    expect(engine.lights()[0]).toBeCloseTo(0.05, 3)
+    freeze()
+    const r = run(1)
+    expect(Math.min(...r.lights)).toBeGreaterThanOrEqual(0.6)
+    expect(Math.max(...r.lights)).toBeLessThanOrEqual(1)
+  })
+
+  // On a fresh page the clock (120 BPM, 50% width) drives both IN1 and IN2:
+  // each beat starts a freeze and grabs the new pluck, which holds steady for
+  // half a beat while the live pluck would decay, then the live tail plays.
+  it('holds each pluck for half a beat from its default sources at 120 BPM', async () => {
+    const { engine } = await load(desc)
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    const { outs, ins } = renderJacks(engine, 3)
+    const at = (xs, t0, t1) => rms(xs.subarray(Math.round(t0 * SR), Math.round(t1 * SR)))
+    for (const beat of [1, 2, 3, 4, 5]) {
+      const t = beat * 0.5
+      const input = ins[CV]
+      expect(at(input, t, t + 0.05), `beat ${beat}`).toBeGreaterThan(2)
+      // The input decays to under half its first level by the end of the
+      // frozen half beat; the output holds the pluck.
+      expect(at(outs[0], t + 0.15, t + 0.22), `beat ${beat}`).toBeGreaterThan(1.2 * at(input, t + 0.15, t + 0.22))
+      expect(at(outs[0], t + 0.15, t + 0.22) / at(outs[0], t + 0.05, t + 0.1), `beat ${beat}`).toBeGreaterThan(0.85)
+    }
+  })
+
+  // The last block in this file runs every effect at its defaults, with IN1
+  // and IN2 off. This one puts a NaN on the input in each mode, live and
+  // frozen. Before the fix, Averaged held the NaN in its running average for
+  // good, and the output stayed silent even after the input came back.
+  it('plays on after a NaN on the input in each mode, live and frozen', async () => {
+    for (const mode of [SINGLE, AVERAGED, DRIFTING]) {
+      for (const frozen of [false, true]) {
+        const label = `mode ${mode}, ${frozen ? 'frozen' : 'live'}`
+        const { engine, run, freeze } = await freezer({ mode, source: saw(110, 4) })
+        if (frozen) freeze()
+        run(0.2)
+        engine.setSource(CV, 'voltage', { volts: NaN })
+        const bad = run(0.1)
+        expect(bad.out.every(Number.isFinite), label).toBe(true)
+        engine.setSource(CV, ...sine(440))
+        freeze(false)
+        run(0.5)
+        freeze()
+        run(0.2)
+        engine.setSource(CV, 'off')
+        run(0.2)
+        const r = run(1)
+        // The sine is 1.41 V RMS; Drifting moves each bin's level at random.
+        expect(rms(r.out), label).toBeGreaterThan(0.7)
+        expect(shareAbove(r.out, 7.4), label).toBeLessThan(0.01)
+      }
+    }
+  })
+
+  it('puts a control back to its default on a NaN', async () => {
+    // Tilt fully dark and mix 0 (dry, no delay). The defaults are flat and
+    // full mix: the output is then the input N samples late. A NaN clamped
+    // to 0 would leave the mix dry, and one clamped to 1 the tilt bright.
+    const { engine, run } = await freezer({ tilt: 0, mix: 0, source: saw(110, 4) })
+    engine.wm.wm_set_control(TILT, NaN)
+    engine.wm.wm_set_control(MIX, NaN)
+    run(0.1)
+    const r = run(0.5)
+    expect(span(r.input)).toBeGreaterThan(7.9)
+    let worst = 0
+    // The input as the core gets it, after the input DC blocker.
+    for (let i = N; i < r.out.length; i++) worst = Math.max(worst, Math.abs(r.out[i] - r.dry[i - N]))
+    expect(worst).toBeLessThan(1e-3)
+  })
+
+  // The core also snaps its running average, the freeze mix and the LED
+  // envelope to 0 in silence, so that none of them sits in the subnormal
+  // range. That changes no output sample, so no test here can see it; the
+  // host measurement found 1027 subnormal states after 60 s of silence in
+  // Averaged before the fix, and none after.
+})
+
+describe.runIf(modules.some((m) => m.slug === 'mod2-fx'))('mod2-fx behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-fx')
+  const [MAIN, CHAR, MIX, ALGO] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [ALGO_SETTING, SUBMODE_SETTING] = [0, 1]
+  const NAMES = desc.settings[ALGO_SETTING].choices
+  const A = Object.fromEntries(NAMES.map((n, i) => [n, i]))
+
+  // The laws, from the mappers in the cores and FxPlatformCore::mapParams().
+  // The arena holds 2.5 s plus 64 samples, and the longest time a delay may
+  // use is 92 % of it. Delay: 10 ms * (maxSec / 10 ms) ** main. Tape echo:
+  // 30 ms * (maxSec / 30 ms) ** main. Glitch delay: 20 ms * (maxSec / 20 ms)
+  // ** main. The resonator and the karplus pick a semitone from A1 (55 Hz),
+  // round(48 * main) semitones up. The comb picks a semitone from 20 Hz,
+  // 20 Hz * 100 ** main rounded to a semitone. The ring mod carrier is
+  // 0.5 Hz * 10000 ** main. The pitch shifter's first sub-mode is an octave
+  // up. The bitcrusher holds each sample for fs / rate samples, rate =
+  // fs * (200 / fs) ** main.
+  const maxSec = (sampleRate) => 0.92 * ((Math.floor(2.5 * sampleRate) + 64) / sampleRate)
+  const delaySec = (main, sampleRate) => 0.01 * (maxSec(sampleRate) / 0.01) ** main
+  const tapeSec = (main, sampleRate) => 0.03 * (maxSec(sampleRate) / 0.03) ** main
+  const glitchSec = (main, sampleRate) => 0.02 * (maxSec(sampleRate) / 0.02) ** main
+  const semitoneHz = (main) => 55 * 2 ** (Math.round(main * 48) / 12)
+  const combHz = (main) => 20 * 2 ** (Math.round(Math.log2(100 ** main) * 12) / 12)
+
+  // A fresh module in `algo`, past the switch (10 ms fade-out, up to 102 ms
+  // of priming, 10 ms fade-in).
+  async function fx(algo, { main = 0.5, char = 0.5, mix = 1, sub = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(MAIN, main)
+    engine.setControl(CHAR, char)
+    engine.setControl(MIX, mix)
+    engine.setSetting(ALGO_SETTING, algo)
+    play(engine, zeros(0.15, sampleRate))
+    engine.setSetting(SUBMODE_SETTING, sub)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources.
+  function play(engine, cv, { in1 = null, in2 = null } = {}) {
+    const out = new Float32Array(cv.length)
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const [jack, xs] of [
+        [CV, cv],
+        [IN1, in1],
+        [IN2, in2],
+      ]) {
+        engine.inputs[jack].buf.fill(0)
+        if (xs) engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+
+  const zeros = (seconds, sampleRate = SR) => new Float32Array(Math.round(seconds * sampleRate))
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+  // Seeded white noise, +/-volts (the bench noise uses Math.random).
+  function noise(seconds, sampleRate = SR, volts = 2.5, seed = 12345) {
+    let s = seed
+    return Float32Array.from({ length: Math.round(seconds * sampleRate) }, () => {
+      s = (Math.imul(s, 1664525) + 1013904223) >>> 0
+      return volts * (s / 2 ** 31 - 1)
+    })
+  }
+  // One click of `volts` at sample 0 on the audio input, then silence.
+  function click(seconds, sampleRate = SR, volts = 2.5) {
+    const xs = zeros(seconds, sampleRate)
+    xs[0] = volts
+    return xs
+  }
+  // A 10 V pulse, 1 ms long, at each of the `at` times (seconds).
+  function pulses(seconds, at, sampleRate = SR) {
+    const xs = zeros(seconds, sampleRate)
+    for (const t of at) xs.fill(10, Math.round(t * sampleRate), Math.round((t + 0.001) * sampleRate))
+    return xs
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const peakIndex = (xs, from = 0, to = xs.length) => {
+    let best = from
+    for (let i = from; i < to; i++) if (Math.abs(xs[i]) > Math.abs(xs[best])) best = i
+    return best
+  }
+  const maxStep = (xs) => {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+  // RMS over windows of `win` seconds: the ratio of the loudest to the
+  // quietest. A sweep (chorus, flanger, phaser) moves it; a static effect
+  // keeps it near 1.
+  function levelSwing(xs, win, sampleRate = SR) {
+    const n = Math.round(win * sampleRate)
+    const levels = []
+    for (let i = 0; i + n <= xs.length; i += n) levels.push(rms(xs.subarray(i, i + n)))
+    return Math.max(...levels) / Math.min(...levels)
+  }
+  // Each output check also asserts that the output moves and stays off the
+  // clamp: a NaN would sit at +5 V.
+  function alive(out) {
+    expect(out.every(Number.isFinite)).toBe(true)
+    expect(span(out)).toBeGreaterThan(0.2)
+    expect(shareAbove(out, 4.99)).toBeLessThan(0.01)
+  }
+
+  // ---- one typical check for each algorithm ----
+
+  it('Delay: echoes a click at the main knob time', async () => {
+    const engine = await fx(A['Delay'], { main: 0.5, char: 0.3 })
+    const T = delaySec(0.5, SR)
+    const out = play(engine, click(0.6))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - T)).toBeLessThan(0.001)
+  })
+
+  it('Distortion: adds odd harmonics to a sine', async () => {
+    const input = sineWave(220, 0.5)
+    expect(powerAt(input, 660, SR) / powerAt(input, 220, SR)).toBeLessThan(1e-6)
+    const engine = await fx(A['Distortion'], { main: 0.7 })
+    const out = play(engine, input).subarray(SR * 0.1)
+    alive(out)
+    expect(powerAt(out, 660, SR) / powerAt(out, 220, SR)).toBeGreaterThan(0.01)
+  })
+
+  it('Bitcrusher: holds each sample for fs / rate samples', async () => {
+    const engine = await fx(A['Bitcrusher'], { main: 0.5, char: 0 })
+    const out = play(engine, noise(0.5)).subarray(SR * 0.1)
+    alive(out)
+    // rate = sqrt(48000 * 200) = 3098 Hz: a new value every 15.5 samples.
+    // The mix, in + (held - in) * 1, rounds to within a float step of the held
+    // value, so a change counts only above 1 mV.
+    let changes = 0
+    for (let i = 1; i < out.length; i++) if (Math.abs(out[i] - out[i - 1]) > 0.001) changes++
+    const hold = out.length / changes
+    expect(hold).toBeGreaterThan(15.5 * 0.7)
+    expect(hold).toBeLessThan(15.5 * 1.3)
+  })
+
+  it('Chorus: the moving taps make a steady sine swell and fall', async () => {
+    const input = sineWave(440, 2.5)
+    expect(levelSwing(input.subarray(SR * 0.5), 0.02)).toBeLessThan(1.05)
+    const engine = await fx(A['Chorus'], { main: 0.7, char: 1, mix: 0.5 })
+    const out = play(engine, input).subarray(SR * 0.5)
+    alive(out)
+    expect(levelSwing(out, 0.02)).toBeGreaterThan(1.3)
+  })
+
+  it('Resonator: a strike rings at the main knob pitch', async () => {
+    const engine = await fx(A['Resonator'], { main: 0.5 })
+    const out = play(engine, zeros(0.5), { in1: pulses(0.5, [0.001]) }).subarray(SR * 0.05)
+    alive(out)
+    const f = semitoneHz(0.5) // 220 Hz
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (1 / 12), SR))
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (-1 / 12), SR))
+  })
+
+  it('Tape Echo: echoes a click near the main knob time', async () => {
+    const engine = await fx(A['Tape Echo'], { main: 0.4, char: 0.2 })
+    const T = tapeSec(0.4, SR)
+    const out = play(engine, click(T + 0.2))
+    alive(out)
+    // Wow and flutter move the tape by a few percent.
+    expect(Math.abs(peakIndex(out) / SR - T) / T).toBeLessThan(0.05)
+  })
+
+  it('Flanger: the sweep makes a steady sine swell and fall', async () => {
+    const input = sineWave(1000, 2.5)
+    const engine = await fx(A['Flanger'], { main: 0.8, char: 0.5, mix: 0.5 })
+    const out = play(engine, input).subarray(SR * 0.5)
+    alive(out)
+    expect(levelSwing(out, 0.02)).toBeGreaterThan(2)
+  })
+
+  it('Phaser: the sweep makes a steady sine swell and fall', async () => {
+    const input = sineWave(1000, 2.5)
+    const engine = await fx(A['Phaser'], { main: 0.8, char: 0.5, mix: 0.5 })
+    const out = play(engine, input).subarray(SR * 0.5)
+    alive(out)
+    expect(levelSwing(out, 0.02)).toBeGreaterThan(2)
+  })
+
+  it('Ring Mod: puts sidebands at the input plus and minus the carrier', async () => {
+    const engine = await fx(A['Ring Mod'], { main: 0.5, char: 0 })
+    const fc = 0.5 * 10000 ** 0.5 // 50 Hz
+    const out = play(engine, sineWave(440, 1)).subarray(SR * 0.2)
+    alive(out)
+    const side = Math.min(powerAt(out, 440 - fc, SR), powerAt(out, 440 + fc, SR))
+    expect(side).toBeGreaterThan(0.1 * powerAt(out, 440, SR))
+    expect(side).toBeGreaterThan(10 * powerAt(out, 440 + 2 * fc + 25, SR))
+  })
+
+  it('Wavefolder: folds a sine into odd harmonics', async () => {
+    const engine = await fx(A['Wavefolder'], { main: 0.5, char: 0.5 })
+    const out = play(engine, sineWave(220, 0.5)).subarray(SR * 0.1)
+    alive(out)
+    expect(powerAt(out, 660, SR) / powerAt(out, 220, SR)).toBeGreaterThan(0.05)
+  })
+
+  it('Reverb: a click leaves a tail that decays', async () => {
+    const engine = await fx(A['Reverb'], { main: 0.5, char: 0.5 })
+    const out = play(engine, click(2.5))
+    alive(out)
+    const early = rms(out.subarray(SR * 0.2, SR * 0.7))
+    const late = rms(out.subarray(SR * 2, SR * 2.5))
+    expect(early).toBeGreaterThan(0.005)
+    expect(late).toBeLessThan(early / 2)
+  })
+
+  it('Freeze: the gate holds the audio after the input stops', async () => {
+    // Character 0 puts the loop on the newest audio; the rest of the 2.5 s
+    // buffer is still silent.
+    const engine = await fx(A['Freeze'], { main: 0.3, char: 0 })
+    play(engine, sineWave(330, 0.5))
+    const gate = zeros(1).fill(10)
+    const held = play(engine, zeros(1), { in2: gate }).subarray(SR * 0.2)
+    alive(held)
+    expect(span(held)).toBeGreaterThan(2)
+    // Without the gate the frozen loop lets go and the silence comes through.
+    const live = play(engine, zeros(1)).subarray(SR * 0.5)
+    expect(span(live)).toBeLessThan(0.05)
+  })
+
+  it('Glitch Delay: with no chaos, echoes a click at the main knob time', async () => {
+    const engine = await fx(A['Glitch Delay'], { main: 0.5, char: 0 })
+    const T = glitchSec(0.5, SR)
+    const out = play(engine, click(T + 0.2))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - T)).toBeLessThan(0.002)
+  })
+
+  it('Karplus: a pluck rings at the main knob pitch', async () => {
+    const engine = await fx(A['Karplus'], { main: 0.5, char: 0.2 })
+    const out = play(engine, zeros(0.5), { in1: pulses(0.5, [0.001]) }).subarray(SR * 0.05)
+    alive(out)
+    const f = semitoneHz(0.5) // 220 Hz
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (1 / 12), SR))
+    expect(powerAt(out, f, SR)).toBeGreaterThan(10 * powerAt(out, f * 2 ** (-1 / 12), SR))
+  })
+
+  it('Comb: a click rings at the main knob pitch', async () => {
+    const engine = await fx(A['Comb'], { main: 0.5, char: 0.95 })
+    const out = play(engine, click(0.5)).subarray(SR * 0.02)
+    alive(out)
+    // The ring repeats once a period: the autocorrelation peaks at fs / f.
+    const period = SR / combHz(0.5) // 238.1 samples at 201.6 Hz
+    let best = 0
+    let bestLag = 0
+    for (let lag = Math.round(period * 0.8); lag <= Math.round(period * 1.2); lag++) {
+      let a = 0
+      for (let i = 0; i + lag < out.length; i++) a += out[i] * out[i + lag]
+      if (a > best) [best, bestLag] = [a, lag]
+    }
+    expect(Math.abs(bestLag - period)).toBeLessThan(1.5)
+  })
+
+  it('Pitch Shift: the first sub-mode plays a sine an octave up', async () => {
+    const engine = await fx(A['Pitch Shift'], { main: 0.5, char: 0.5 })
+    const out = play(engine, sineWave(440, 1)).subarray(SR * 0.3)
+    alive(out)
+    expect(powerAt(out, 880, SR)).toBeGreaterThan(10 * powerAt(out, 440, SR))
+  })
+
+  // ---- every algorithm ----
+
+  // The comb at the center of its character knob has no feedback and passes
+  // the input; the freeze passes it until its gate (IN2) goes high.
+  const CHAR_FOR = { Comb: 0.9, Freeze: 0 }
+  for (const name of NAMES) {
+    it(`${name}: a sine and noise both come out changed, and a NaN does not stop it`, async () => {
+      for (const make of [() => sineWave(220, 1), () => noise(1)]) {
+        const input = make()
+        expect(span(input)).toBeGreaterThan(4)
+        const engine = await fx(A[name], { main: 0.5, char: CHAR_FOR[name] ?? 0.5, mix: 0.75 })
+        // Strike, pluck or retrigger where IN1 does that; the gate on IN2
+        // from 0.5 s.
+        const in2 = name === 'Freeze' ? zeros(1).fill(10, SR * 0.5) : null
+        const out = play(engine, input, { in1: pulses(1, [0.1]), in2 }).subarray(SR * 0.3)
+        alive(out)
+        // A wet path that is the dry input would show no difference.
+        expect(
+          worstDiff(
+            out,
+            input.subarray(SR * 0.3).map((v) => v * 1),
+          ),
+        ).toBeGreaterThan(0.2)
+
+        const bad = zeros(0.05)
+        bad[0] = NaN
+        const after = play(engine, bad)
+        expect(after.every(Number.isFinite)).toBe(true)
+        expect(shareAbove(after.subarray(after.length / 2), 4.9)).toBeLessThan(0.01)
+        const again = play(engine, make()).subarray(SR * 0.5)
+        alive(again)
+      }
+    })
+  }
+
+  // The largest one-sample step at a switch, against the signal's own. The
+  // measured window runs from the switch to 20 ms after the fade-in ends;
+  // the signal's own step comes from the outgoing algorithm before the switch
+  // and the incoming one 0.6 s after it, when a delay's first echo has
+  // arrived. (Just after the fade-in, a switch to Delay, Tape Echo or Glitch
+  // Delay brings the onset of the first echo, a step of 0.10 to 0.22 of full
+  // scale, as on the firmware; that is the echo, not the switch.) Host
+  // measurement over all 240 switches at 48 kHz: no switch stepped more than
+  // the signal's own; the worst at any rate was 0.014 of full scale (0.07 V)
+  // above it, at 192 kHz, where the karplus string's first period arrives
+  // during the fade-in. Before the priming, a switch to the flanger stepped
+  // by 0.99 V and one to the pitch shifter by 1.1 V.
+  it('switches between every pair of algorithms with no click', async () => {
+    // The fade and the prime, in seconds: 10 ms out, the prime, 10 ms in.
+    const prime = { Chorus: 0.02, Flanger: 0.02, 'Pitch Shift': 0.055 + 0.002 }
+    const { engine } = await load(desc)
+    engine.setControl(MIX, 0.5)
+    let worst = { excess: -Infinity }
+    for (let a = 0; a < NAMES.length; a++) {
+      for (let b = 0; b < NAMES.length; b++) {
+        if (a === b) continue
+        engine.setSetting(ALGO_SETTING, a)
+        play(engine, sineWave(220, 0.6))
+        const before = play(engine, sineWave(220, 0.1))
+        engine.setSetting(ALGO_SETTING, b)
+        const during = play(engine, sineWave(220, 0.02 + (prime[NAMES[b]] ?? 0) + 0.02))
+        play(engine, sineWave(220, 0.6))
+        const after = play(engine, sineWave(220, 0.1))
+        expect(engine.wm.wm_get_setting(ALGO_SETTING)).toBe(b)
+        const own = Math.max(maxStep(before), maxStep(after))
+        const step = maxStep(Float32Array.of(before[before.length - 1], ...during))
+        if (step - own > worst.excess) worst = { excess: step - own, from: NAMES[a], to: NAMES[b] }
+      }
+    }
+    expect(worst.excess, `${worst.from} -> ${worst.to}`).toBeLessThan(0.1)
+  })
+
+  it('a switch gives the new algorithm a fresh arena', async () => {
+    // Delay with a long tail: the echo of a click must not come back after a
+    // trip through the reverb, because the swap clears the arena.
+    const engine = await fx(A['Delay'], { main: 0.6, char: 0.9 })
+    const T = delaySec(0.6, SR)
+    play(engine, click(0.05))
+    engine.setSetting(ALGO_SETTING, A['Reverb'])
+    play(engine, zeros(0.05))
+    engine.setSetting(ALGO_SETTING, A['Delay'])
+    play(engine, zeros(0.05))
+    const out = play(engine, zeros(T + 0.1))
+    expect(span(out)).toBeLessThan(0.001)
+  })
+
+  // The dry signal mutes with the wet one. The gap ends when a 1 kHz sine at
+  // mix 0 is back above 90 % of its level (1 ms windows): 10 ms of fade-out,
+  // the prime, and 7.95 ms of the raised-cosine fade-in. That is 18 ms with
+  // no prime, 38 ms for Chorus and Flanger (20 ms prime), and 120 ms for Pitch
+  // Shift at character 1 (a 100 ms grain plus 2 ms).
+  for (const [to, char, lo, hi] of [
+    ['Bitcrusher', 0.5, 0.012, 0.026],
+    ['Chorus', 0.5, 0.032, 0.046],
+    ['Flanger', 0.5, 0.032, 0.046],
+    ['Pitch Shift', 1, 0.11, 0.132],
+  ]) {
+    it(`a switch to ${to} leaves a gap of ${Math.round(lo * 1000)} to ${Math.round(hi * 1000)} ms`, async () => {
+      const engine = await fx(A['Distortion'], { main: 0, char, mix: 0 })
+      const full = rms(play(engine, sineWave(1000, 0.1)))
+      expect(full).toBeGreaterThan(1.7)
+      engine.setSetting(ALGO_SETTING, A[to])
+      const out = play(engine, sineWave(1000, 0.2))
+      const win = SR / 1000
+      let end = 0
+      for (let i = 0; i + win <= out.length; i += win)
+        if (rms(out.subarray(i, i + win)) < 0.9 * full) end = (i + win) / SR
+      expect(rms(out.subarray(0.0095 * SR, 0.0105 * SR))).toBeLessThan(0.05 * full) // muted at the swap
+      expect(end).toBeGreaterThan(lo)
+      expect(end).toBeLessThan(hi)
+    })
+  }
+
+  it('the button and the Algorithm setting share one state', async () => {
+    const { engine, wm } = await load(desc)
+    expect(wm.wm_get_setting(ALGO_SETTING)).toBe(0)
+    // wm::BooleanTrigger starts uninitialized: one block with the button up.
+    play(engine, zeros(0.01))
+    for (let k = 1; k <= NAMES.length; k++) {
+      // Straight to the wasm: the engine holds a release until its own
+      // process() has seen the press.
+      wm.wm_set_control(ALGO, 1)
+      play(engine, zeros(0.01))
+      wm.wm_set_control(ALGO, 0)
+      play(engine, zeros(0.2))
+      expect(wm.wm_get_setting(ALGO_SETTING)).toBe(k % NAMES.length)
+    }
+    engine.setSetting(ALGO_SETTING, A['Comb'])
+    play(engine, zeros(0.2))
+    wm.wm_set_control(ALGO, 1)
+    play(engine, zeros(0.2))
+    expect(wm.wm_get_setting(ALGO_SETTING)).toBe(A['Pitch Shift'])
+    // Out-of-range values are ignored.
+    engine.setSetting(ALGO_SETTING, 16)
+    engine.setSetting(ALGO_SETTING, -1)
+    expect(wm.wm_get_setting(ALGO_SETTING)).toBe(A['Pitch Shift'])
+  })
+
+  it('the Sub-mode setting wraps to the algorithm and each algorithm keeps its own', async () => {
+    const engine = await fx(A['Delay'])
+    const { wm } = engine
+    wm.wm_set_setting(SUBMODE_SETTING, 1) // Dirty
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(1)
+    wm.wm_set_setting(SUBMODE_SETTING, 2) // two sub-modes: wraps to Clean
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(0)
+    wm.wm_set_setting(SUBMODE_SETTING, 1)
+    engine.setSetting(ALGO_SETTING, A['Distortion'])
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(0)
+    wm.wm_set_setting(SUBMODE_SETTING, 4) // five distortion flavors
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(4)
+    play(engine, zeros(0.1))
+    engine.setSetting(ALGO_SETTING, A['Delay'])
+    play(engine, zeros(0.1))
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(1)
+    engine.setSetting(ALGO_SETTING, A['Tape Echo']) // one sub-mode only
+    wm.wm_set_setting(SUBMODE_SETTING, 3)
+    expect(wm.wm_get_setting(SUBMODE_SETTING)).toBe(0)
+  })
+
+  it('a NaN knob goes back to its default, not to 0', async () => {
+    // Delay time at the default main knob (0.5): an echo at delaySec(0.5).
+    const engine = await fx(A['Delay'], { main: 0.9, char: 0.3 })
+    engine.setControl(MAIN, NaN)
+    play(engine, zeros(0.1))
+    const out = play(engine, click(0.6))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - delaySec(0.5, SR))).toBeLessThan(0.002)
+  })
+
+  // ---- Tape Echo: the character knob sets the loop gain ----
+
+  // The law: the character knob sets the tape age and the small-signal loop
+  // gain together, gain = 0.30 + 0.90 * character^2 (the tape core divides
+  // out its saturator's gain). The repeats decay up to about 90 % of the
+  // knob and sustain above it.
+  const tapeLoopGain = (char) => 0.3 + 0.9 * char * char
+
+  // Echo 2 over echo 1, by RMS, for a 0.2 s, 100 Hz burst of 0.25 V. The main
+  // knob puts the echo at 0.4 s. The loop's low-pass and DC blocker take
+  // less than 1 % at 100 Hz, and no dropouts come below age 0.5.
+  async function tapeEchoRatio(char, sampleRate = SR) {
+    const main = Math.log(0.4 / 0.03) / Math.log(maxSec(sampleRate) / 0.03)
+    const engine = await fx(A['Tape Echo'], { main, char, sampleRate })
+    const d = Math.round(0.4 * sampleRate)
+    const cv = sineWave(100, 3 * 0.4, sampleRate, 0.25).map((v, i) => (i < 0.2 * sampleRate ? v : 0))
+    const out = play(engine, cv)
+    const w0 = Math.round(0.05 * sampleRate)
+    const w1 = Math.round(0.15 * sampleRate)
+    const e1 = rms(out.subarray(d + w0, d + w1))
+    const e2 = rms(out.subarray(2 * d + w0, 2 * d + w1))
+    expect(e1).toBeGreaterThan(0.05)
+    return e2 / e1
+  }
+
+  // This pins the map: 0.30, 0.36 and 0.53 at character 0, 0.25 and 0.5. A
+  // map linear in the character (0.30 + 0.75 * char, whose top of 1.05
+  // sustained at some rates only) gives 0.49 and 0.68 at 0.25 and 0.5; the
+  // old map, (0.30 + 0.60 * char) times the saturator's gain, gave 0.50,
+  // 1.28 and 2.21.
+  for (const sampleRate of [SR, 44100]) {
+    it(`Tape Echo: each small repeat comes back at 0.30 + 0.90 * character^2 at ${sampleRate} Hz`, async () => {
+      for (const char of [0, 0.25, 0.5]) {
+        const got = await tapeEchoRatio(char, sampleRate)
+        const want = tapeLoopGain(char)
+        expect(got / want, `character ${char}: ${got.toFixed(3)}`).toBeGreaterThan(0.95)
+        expect(got / want, `character ${char}: ${got.toFixed(3)}`).toBeLessThan(1.05)
+      }
+    })
+  }
+
+  // A -20 dBFS burst at 50 % and 80 % of the knob: loop gain 0.53 and 0.88.
+  // Host measurement at 36,621 Hz, main 0.3 (an echo every 0.11 s): the
+  // last repeat above -60 dBFS comes 1.0 s and 3.5 s after the burst.
+  for (const sampleRate of [SR, 44100]) {
+    it(`Tape Echo: the repeats die away at 50 % and 80 % of the character knob at ${sampleRate} Hz`, async () => {
+      for (const char of [0.5, 0.8]) {
+        const engine = await fx(A['Tape Echo'], { main: 0.3, char, sampleRate })
+        const burst = sineWave(220, 12, sampleRate, 0.5).map((v, i) => (i < sampleRate * 0.1 ? v : 0))
+        const out = play(engine, burst)
+        alive(out.subarray(0, sampleRate))
+        expect(span(out.subarray(sampleRate * 0.15, sampleRate * 0.4)), `character ${char}`).toBeGreaterThan(0.1)
+        // Below -60 dBFS (5 mV) by the end.
+        expect(span(out.subarray(sampleRate * 10)), `character ${char}`).toBeLessThan(0.01)
+      }
+    })
+  }
+
+  // At the top (loop gain 1.2, age 1) a quiet burst grows until the
+  // saturator holds it, at every rate. Host measurement, -40 dBFS burst,
+  // 60 s: a peak of 0.099 to 0.107 of full scale (about 0.5 V) at 8 kHz to
+  // 192 kHz. A top of 1.05 decayed to silence at 48 kHz.
+  for (const sampleRate of [SR, 44100, 96000, 192000]) {
+    it(`Tape Echo: at the top of the character knob a quiet burst sustains, bounded, for 30 s at ${sampleRate} Hz`, async () => {
+      const engine = await fx(A['Tape Echo'], { main: 0.3, char: 1, sampleRate })
+      const burst = sineWave(220, 30, sampleRate, 0.05).map((v, i) => (i < sampleRate * 0.1 ? v : 0))
+      const out = play(engine, burst)
+      expect(out.every(Number.isFinite)).toBe(true)
+      expect(shareAbove(out, 4.99)).toBe(0)
+      const peak = out.subarray(sampleRate * 29).reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+      expect(peak).toBeGreaterThan(0.25)
+      expect(peak).toBeLessThan(1.5)
+    })
+  }
+
+  // ---- fixes in FxPlatformCore ----
+
+  // Manual mode: the old map took the sweep position from the main knob,
+  // which manual mode pins below 3 %, so the character knob only moved the
+  // feedback and the sweep stayed put. Each output comes from the same seeded
+  // noise.
+  it('Flanger: with the main knob down, the character knob sets the delay by hand', async () => {
+    // The flanger adds a copy of the input delayed by d, so the output's
+    // autocorrelation peaks at lag d (searched over 20 ms).
+    const lags = []
+    for (const char of [0.2, 0.8]) {
+      const engine = await fx(A['Flanger'], { main: 0, char, mix: 0.5 })
+      const out = play(engine, noise(0.8)).subarray(SR * 0.3)
+      alive(out)
+      let best = 0
+      let bestLag = 0
+      for (let lag = 2; lag < SR * 0.02; lag++) {
+        let a = 0
+        for (let i = 0; i + lag < out.length; i++) a += out[i] * out[i + lag]
+        if (a > best) [best, bestLag] = [a, lag]
+      }
+      lags.push(bestLag)
+      // A hand-set sweep stands still.
+      expect(levelSwing(play(engine, sineWave(1000, 1)).subarray(SR * 0.2), 0.05)).toBeLessThan(1.1)
+    }
+    expect(Math.abs(lags[1] - lags[0]), lags.join(', ')).toBeGreaterThan(10)
+  })
+
+  it('Phaser: with the main knob down, the character knob moves the notch by hand', async () => {
+    // The notch: the quietest of 43 frequencies a sixth of an octave apart,
+    // 100 Hz to 12.7 kHz.
+    const grid = Array.from({ length: 43 }, (_, k) => 100 * 2 ** (k / 6))
+    const notch = []
+    for (const char of [0.1, 0.9]) {
+      const engine = await fx(A['Phaser'], { main: 0, char, mix: 0.5 })
+      const out = play(engine, noise(1.3)).subarray(SR * 0.3)
+      alive(out)
+      // Average each power over a third of an octave: one noise run is
+      // ragged.
+      const p = grid.map((f) => [-1, 0, 1].reduce((a, k) => a + powerAt(out, f * 2 ** (k / 18), SR), 0))
+      notch.push(grid[p.indexOf(Math.min(...p))])
+      expect(levelSwing(play(engine, sineWave(1000, 1)).subarray(SR * 0.2), 0.05)).toBeLessThan(1.1)
+    }
+    expect(Math.max(...notch) / Math.min(...notch), notch.join(' Hz, ')).toBeGreaterThan(1.4)
+  })
+
+  it('IN2 bypass passes a huge input sample as silence, not as full scale', async () => {
+    // The bypass algorithms pass the dry input through audioIn(); the old
+    // bypass passed a 1e30 sample to the clamp, a 5 V spike. The input DC
+    // blocker comes first, as on the firmware, and takes the bad sample as
+    // 0: at that sample its output is 0.13 V, not the sine.
+    for (const name of ['Distortion', 'Bitcrusher', 'Chorus', 'Flanger', 'Phaser', 'Wavefolder', 'Pitch Shift']) {
+      const engine = await fx(A[name])
+      const input = sineWave(220, 0.1)
+      input[2400] = 1e30
+      const gate = zeros(0.1).fill(10)
+      const out = play(engine, input, { in2: gate })
+      const want = inputDcBlock(
+        input.map((v, i) => (i === 2400 ? 0 : v)),
+        SR,
+      )
+      expect(Math.abs(out[2400]), name).toBeLessThan(0.2)
+      expect(worstDiff(out.subarray(2400), want.subarray(2400)), name).toBeLessThan(0.001)
+    }
+  })
+
+  it('a clock that ran in another algorithm sets the delay time at once', async () => {
+    // The platform measures IN1's period in every algorithm. A clock with a
+    // 0.8 s period runs in the reverb; after a switch to the delay, the main
+    // knob at 0 picks a quarter of the period: an echo at 0.2 s, before the
+    // next clock edge. The old code measured only in a delay, so the delay
+    // ran free (10 ms at this knob) until two edges had passed.
+    const engine = await fx(A['Reverb'], { main: 0, char: 0.3 })
+    const clock = pulses(3, [0.01, 0.81, 1.61, 2.41])
+    const at = (t0, s) => clock.subarray(Math.round(t0 * SR), Math.round((t0 + s) * SR))
+    play(engine, zeros(2), { in1: at(0, 2) })
+    engine.setSetting(ALGO_SETTING, A['Delay'])
+    play(engine, zeros(0.05), { in1: at(2, 0.05) })
+    const out = play(engine, click(0.35), { in1: at(2.05, 0.35) })
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - 0.2)).toBeLessThan(0.002)
+  })
+
+  it('a clock at the bench default of 120 BPM syncs the delay', async () => {
+    const { engine } = await load(desc)
+    engine.setControl(MAIN, 0.7) // ratio 1
+    engine.setControl(CHAR, 0.3)
+    engine.setControl(MIX, 1)
+    engine.setSource(IN1, 'clock', {})
+    render(engine, 2.2)
+    engine.setSource(IN1, 'off', {})
+    // 120 BPM: the bench clock is 2 Hz, a 0.5 s period.
+    const out = play(engine, click(0.8))
+    alive(out)
+    expect(Math.abs(peakIndex(out) / SR - 0.5)).toBeLessThan(0.002)
+  })
+
+  // ---- the clock rule ----
+
+  // The clock follows the rule of the single delay modules (sc::ClockFollower):
+  // it sets the time while its last edge is less than four periods old, and
+  // then the knob takes over; a clock that comes back after a pause takes
+  // over at its second edge; edges 2.5 s or more apart are no clock. Main at
+  // 0 picks a quarter of the clock period, or 10 ms with no clock. A click
+  // after the edges shows which one leads: with no feedback, its one echo
+  // comes at a quarter of the period or at 10 ms.
+  async function echoAfter(edges, probe, sampleRate) {
+    const engine = await fx(A['Delay'], { main: 0, char: 0, sampleRate })
+    play(engine, zeros(probe, sampleRate), { in1: pulses(probe, edges, sampleRate) })
+    const out = play(engine, click(0.8, sampleRate))
+    alive(out)
+    return peakIndex(out) / sampleRate
+  }
+  for (const sampleRate of [36621, SR]) {
+    // One sample less and one more than the longest period, 2.5 s.
+    const nearLimit = (k) => 0.1 + 2.5 + k / sampleRate
+    for (const [what, edges, probe, want] of [
+      ['the clock leads', [0.1, 0.5, 0.9], 1.0, 0.1],
+      ['the clock still leads three periods after the last edge', [0.1, 0.5, 0.9], 0.9 + 1.2, 0.1],
+      ['the knob leads five periods after the last edge', [0.1, 0.5, 0.9], 0.9 + 2.0, 0.01],
+      // A pause of 2 s, under the 2.5 s limit: the old rule took it as the
+      // period (an echo at 0.5 s).
+      ['one edge after a pause, the knob still leads', [0.1, 0.5, 0.9, 2.9], 2.95, 0.01],
+      ['from the second edge after a pause, the clock leads', [0.1, 0.5, 0.9, 2.9, 3.2], 3.25, 0.075],
+      [
+        'a period just under the limit is a clock',
+        [0.1, nearLimit(-2)],
+        nearLimit(-2) + 0.05,
+        (2.5 - 2 / sampleRate) / 4,
+      ],
+      ['a period at the limit starts a new count', [0.1, nearLimit(2)], nearLimit(2) + 0.05, 0.01],
+    ]) {
+      it(`Delay clock at ${sampleRate} Hz: ${what}`, async () => {
+        const got = await echoAfter(edges, probe, sampleRate)
+        expect(Math.abs(got - want), `echo at ${got.toFixed(4)} s`).toBeLessThan(0.002)
+      })
+    }
+  }
+
+  // ---- even levels: the wet trim ----
+
+  // The law: a fixed trim per algorithm (per sub-mode where the sub-modes
+  // differ by more than 3 dB) scales the wet signal, so that with both knobs
+  // at the center and mix 1 the level against the input, in dB averaged over
+  // a 220 Hz sine, a 220 Hz saw (both at half scale, 2.5 V) and noise at the
+  // sine's RMS, is within 3 dB of 0 dB. The delays are measured after their
+  // repeats settle, Freeze while frozen. Without the trims, Chorus sat at
+  // -4.5 to -7.2 dB, Ring Mod at -4.9 to -5.5 dB and Distortion's fourth
+  // flavor at -3.9 dB. Inside the band, the trim that clips less wins: the
+  // hardware clamps at full scale. A trim above 1 stops where a half-scale
+  // signal would peak over full scale. Three sub-modes miss the band; the
+  // table holds their host levels at 36,621 Hz in dB.
+  const sawWave = (hz, seconds, sampleRate = SR, volts = 2.5) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * (2 * (((hz * i) / sampleRate) % 1) - 1),
+    )
+  // The sub-modes of each algorithm (fxModeCount()).
+  const SUBMODES = Object.fromEntries(NAMES.map((n, i) => [n, [2, 5, 3, 3, 3, 1, 3, 3, 3, 3, 2, 3, 4, 3, 3, 4][i]]))
+  const OFF_LEVEL = {
+    // Known miss; the target is 3 dB. A louder trim would put a half-scale
+    // saw, which the input DC blocker sharpens, over full scale.
+    'Chorus 1': -3.4,
+    // Known miss; the target is 3 dB. The level depends on the pitch, not on
+    // a gain: the 220 Hz tone sits on a mode (sine +6.1 dB, saw +5.8 dB,
+    // noise -28.4 dB), and a sine off the modes reads -25 to -57 dB.
+    'Resonator 0': -5.5,
+    // Known miss; the target is 3 dB. Noise in the comb peaks at 0.92 of
+    // full scale after its 1.5 dB trim.
+    'Resonator 1': -4.1,
+  }
+  // Phaser's half-scale noise still reaches full scale here. Its trim cuts
+  // 3 dB, as far as the band allows: on the host its saw and noise peaked at
+  // 1.2 to 1.6 before, 0.9 to 1.15 after. Reverb's 0.8 dB cut keeps it under
+  // full scale here, after 2 s of tail; on the host, after 4 s, a saw peaks
+  // at 1.05 (1.15 before).
+  const LOUD_PEAKS = ['Phaser']
+  const SETTLE = { Delay: 3, 'Tape Echo': 3, 'Glitch Delay': 3, Reverb: 2, Freeze: 3 }
+  async function levelDb(name, sub, sampleRate) {
+    const settle = SETTLE[name] ?? 1
+    const from = Math.round(settle * sampleRate)
+    const dbs = []
+    let peak = 0
+    for (const input of [
+      sineWave(220, settle + 1, sampleRate),
+      sawWave(220, settle + 1, sampleRate),
+      noise(settle + 1, sampleRate, 2.5 * Math.sqrt(1.5)),
+    ]) {
+      const x = input.subarray(from)
+      expect(rms(x)).toBeGreaterThan(1.4)
+      const engine = await fx(A[name], { sub, sampleRate })
+      // Freeze: the gate freezes the loop from 2 s, when the buffer is full
+      // of the signal.
+      const in2 = name === 'Freeze' ? zeros(settle + 1, sampleRate).fill(10, 2 * sampleRate) : null
+      const out = play(engine, input, { in2 }).subarray(from)
+      dbs.push(20 * Math.log10(rms(out) / rms(x)))
+      peak = out.reduce((m, v) => Math.max(m, Math.abs(v)), peak)
+    }
+    return { db: (dbs[0] + dbs[1] + dbs[2]) / 3, peak }
+  }
+  for (const sampleRate of [36621, SR]) {
+    for (const name of NAMES) {
+      it(`${name}: at the center knobs the wet level is within 3 dB of the input at ${sampleRate} Hz`, async () => {
+        for (let sub = 0; sub < SUBMODES[name]; sub++) {
+          const { db, peak } = await levelDb(name, sub, sampleRate)
+          const want = OFF_LEVEL[`${name} ${sub}`]
+          if (want === undefined) expect(Math.abs(db), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(3)
+          else expect(Math.abs(db - want), `sub-mode ${sub}: ${db.toFixed(2)} dB`).toBeLessThan(1)
+          // Headroom: a half-scale signal peaks under full scale (5 V), the
+          // bound of this check.
+          if (!LOUD_PEAKS.includes(name)) expect(peak, `sub-mode ${sub}`).toBeLessThan(5)
+        }
+      })
+    }
+  }
+
+  // A strike, 4 a second with no input. Its peak stands about 23 dB above
+  // its RMS, so a strike is compared with the half-scale sine by its peak,
+  // not its RMS: the struck peaks already match or pass the sine's peak
+  // (2.5 V) and stay under full scale, but for Karplus Bow, which plays the
+  // input (2.45 V at 36,621 Hz). No trim is set for a strike; the
+  // trims of Resonator Comb (+1.5 dB) and Karplus (+2, -2.5, +2 dB) come from
+  // the audio input and move the struck peaks with them. The table holds
+  // the struck peaks in volts that this test measured with the trims.
+  const STRUCK_PEAK = {
+    36621: { Resonator: [4.26, 3.89, 2.6], Karplus: [4.12, 2.45, 4.12] },
+    [SR]: { Resonator: [4.62, 4.11, 2.85], Karplus: [4.62, 2.75, 4.66] },
+  }
+  for (const sampleRate of [36621, SR]) {
+    for (const name of ['Resonator', 'Karplus']) {
+      it(`${name}: a strike peaks at its level, under full scale, at ${sampleRate} Hz`, async () => {
+        for (let sub = 0; sub < 3; sub++) {
+          const engine = await fx(A[name], { sub, sampleRate })
+          const at = Array.from({ length: 12 }, (_, k) => 0.01 + k / 4)
+          const out = play(engine, zeros(3, sampleRate), { in1: pulses(3, at, sampleRate) }).subarray(sampleRate)
+          alive(out)
+          const peak = out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+          // Karplus Bow plays the input; its strike is the one under 2.5 V.
+          if (!(name === 'Karplus' && sub === 1)) expect(peak, `sub-mode ${sub}`).toBeGreaterThan(2.5)
+          expect(peak, `sub-mode ${sub}`).toBeLessThan(5)
+          const want = STRUCK_PEAK[sampleRate][name][sub]
+          expect(Math.abs(20 * Math.log10(peak / want)), `sub-mode ${sub}: ${peak.toFixed(3)} V`).toBeLessThan(1)
+        }
+      })
+    }
+  }
+
+  // The trim scales only the wet signal: at mix 0 every algorithm passes the
+  // input as it was, after the input DC blocker. Karplus's dry signal is its
+  // excitation, 0.15 times the input in Pluck.
+  it('at mix 0 every algorithm passes the input unchanged', async () => {
+    const input = sineWave(220, 0.5)
+    const want = inputDcBlock(input, SR)
+    for (const name of NAMES) {
+      const engine = await fx(A[name], { mix: 0 })
+      const out = play(engine, input).subarray(SR * 0.3)
+      const gain = name === 'Karplus' ? 0.15 : 1
+      expect(span(out), name).toBeGreaterThan(gain * 4)
+      expect(
+        worstDiff(
+          out,
+          want.subarray(SR * 0.3).map((v) => v * gain),
+        ),
+        name,
+      ).toBeLessThan(1e-4)
+    }
+  })
+
+  // The trim scales the wet signal only. Each core returns dry + (wet -
+  // dry) * w, with w the mix as the core uses it, and its wet signal does
+  // not depend on the mix. So with the outputs o0 at mix 0 (the dry signal)
+  // and o1 at mix 1 (the trimmed wet signal), the output at any mix lies on
+  // the line o0 + w * (o1 - o0). A core that mixes with the knob as it is
+  // gives w = the knob on every sample. A core that smooths its mix gives a
+  // w that glides to the knob: its settled output must sit on the line at
+  // the knob, and while it glides, the output must stay on the line with a
+  // w that moves smoothly (a fit over 16-sample windows). If the platform
+  // took the wrong w for a core, dry signal would leak into the trimmed part
+  // and leave the line. Each algorithm runs in a sub-mode whose trim is not
+  // 1; the mix ramps from 0 to 1 over 0.3 s, block by block, holds, and
+  // jumps to 0.25 at 0.4 s. (Karplus finds its string again in the line to
+  // trim it; that the read is the core's own, sample for sample, was checked
+  // on the host.)
+  // On the line, the fit leaves at most 0.6 mV (Pitch Shift).
+  const OFFLINE_BOUND = 0.005
+  const TRIMMED = [
+    ['Delay', 0, false],
+    ['Distortion', 3, false],
+    ['Chorus', 0, false],
+    ['Resonator', 1, false],
+    ['Tape Echo', 0, true],
+    ['Flanger', 0, false],
+    ['Phaser', 0, false],
+    ['Ring Mod', 0, false],
+    ['Wavefolder', 0, true],
+    ['Reverb', 0, true],
+    ['Karplus', 0, true],
+    ['Comb', 0, true],
+    ['Pitch Shift', 2, true],
+  ]
+  // The worst RMS distance from the line, over 16-sample windows, with w
+  // fitted in each window as a + b * j.
+  function offLine(out, o0, o1, from, to) {
+    let worst = 0
+    for (let s = from; s + 16 <= to; s += 16) {
+      let [svv, svj, sjj, sxv, sxj] = [0, 0, 0, 0, 0]
+      for (let j = 0; j < 16; j++) {
+        const v = o1[s + j] - o0[s + j]
+        const x = out[s + j] - o0[s + j]
+        const jj = j - 7.5
+        svv += v * v
+        svj += jj * v * v
+        sjj += jj * jj * v * v
+        sxv += x * v
+        sxj += x * jj * v
+      }
+      const det = svv * sjj - svj * svj
+      if (!(det > 1e-6)) continue
+      const a = (sxv * sjj - sxj * svj) / det
+      const b = (svv * sxj - svj * sxv) / det
+      let e = 0
+      for (let j = 0; j < 16; j++) {
+        const r = out[s + j] - o0[s + j] - (a + b * (j - 7.5)) * (o1[s + j] - o0[s + j])
+        e += r * r
+      }
+      worst = Math.max(worst, Math.sqrt(e / 16))
+    }
+    return worst
+  }
+  it('the trim scales the wet signal only, through a mix sweep and a mix jump', async () => {
+    const len = 0.8
+    const hiss = noise(len)
+    const input = sineWave(220, len).map((v, i) => v + hiss[i] * 0.2)
+    const in1 = pulses(len, [0.05])
+    const blocks = Math.ceil(input.length / BLOCK)
+    const sweep = (k) => {
+      const t = (k * BLOCK) / SR
+      return t < 0.3 ? t / 0.3 : t < 0.4 ? 1 : 0.25
+    }
+    for (const [name, sub, smooths] of TRIMMED) {
+      const run = async (mixOf) => {
+        const engine = await fx(A[name], { sub, mix: mixOf(0) })
+        const out = new Float32Array(input.length)
+        for (let k = 0; k < blocks; k++) {
+          engine.setControl(MIX, mixOf(k))
+          const at = [k * BLOCK, (k + 1) * BLOCK]
+          out.set(play(engine, input.subarray(...at), { in1: in1.subarray(...at) }), k * BLOCK)
+        }
+        return out
+      }
+      const o0 = await run(() => 0)
+      const o1 = await run(() => 1)
+      const out = await run(sweep)
+      expect(worstDiff(o0, o1), name).toBeGreaterThan(0.1)
+      const line = out.map((_, i) => {
+        const w = sweep(Math.floor(i / BLOCK))
+        return o0[i] + w * (o1[i] - o0[i])
+      })
+      if (!smooths) {
+        expect(worstDiff(out, line), name).toBeLessThan(1e-3)
+      } else {
+        const settled = Math.round(0.65 * SR)
+        expect(worstDiff(out.subarray(settled), line.subarray(settled)), name).toBeLessThan(1e-3)
+        expect(offLine(out, o0, o1, 0, Math.round(0.55 * SR)), name).toBeLessThan(OFFLINE_BOUND)
+      }
+    }
+  })
+
+  // ---- the arena at 192 kHz ----
+
+  it('at 192 kHz the delay and the glitch delay reach 2.3 s, and the freeze holds a long loop', async () => {
+    const R = 192000
+    for (const [name, law] of [
+      ['Delay', delaySec],
+      ['Glitch Delay', glitchSec],
+    ]) {
+      const engine = await fx(A[name], { main: 1, char: 0, sampleRate: R })
+      const T = law(1, R)
+      expect(T).toBeGreaterThan(2.29)
+      const out = play(engine, click(T + 0.1, R))
+      alive(out)
+      expect(Math.abs(peakIndex(out) / R - T), name).toBeLessThan(0.002)
+    }
+    const engine = await fx(A['Freeze'], { main: 1, char: 0, sampleRate: R })
+    play(engine, sineWave(330, 2.5, R))
+    const held = play(engine, zeros(3, R), { in2: zeros(3, R).fill(10) }).subarray(R * 0.2)
+    alive(held)
+    expect(levelSwing(held, 0.1, R)).toBeLessThan(1.5)
+  })
+
+  // Fixes in FxPlatformCore that no output here can show: a NaN knob keeps
+  // its last value in the core (the glue already puts a NaN control back to
+  // its default); the knob mapping runs every 16 samples, not every sample
+  // (the comb cost 41 ns a sample on the host at 36,621 Hz, now 20); the
+  // clock counts whole samples;
+  // a clocked glitch chunk has a 20 ms floor, as mod2-glitch-delay's does.
+})
+
+// The feedback effects put the audio input through the firmware's DC blocker:
+// y = x - x1 + a * y1, with a = 0.998 at the MOD2 rate of 36,621.09 Hz, a
+// corner of 11.67 Hz. The web modules keep that corner at every rate, a =
+// 0.998 ** (36621.09 / rate), and the hardware's gain of 2 / (1 + 0.998)
+// above it. Before, a DC offset on the input reached the output and built up
+// in the loops (0.1 V in gave 3 V out of the delay at full feedback).
+describe('feedback effects block DC on the audio input as the firmware does', () => {
+  // Each module, and the gain of its dry path at Mix 0: the karplus's dry
+  // signal is its excitation, 0.15 times the input in Pluck mode.
+  const cases = [
+    ['mod2-comb', 1],
+    ['mod2-karplus', 0.15],
+    ['mod2-delay', 1],
+    ['mod2-tape-echo', 1],
+    ['mod2-reverb', 1],
+    ['mod2-resonator', 1],
+    ['mod2-fx', 1],
+  ]
+  const MIX = 2 // the Wet/dry mix knob on all seven
+
+  // Play `xs` (volts) into the audio jack, every other jack at 0 V.
+  function play(engine, jack, xs) {
+    const out = new Float32Array(xs.length)
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      for (const input of engine.inputs) input.buf.fill(0)
+      engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+
+  // The corner itself: a 20 Hz sine loses 1.26 dB at every rate, as on the
+  // hardware (alpha 0.998 at 36,621 Hz, a corner of 11.67 Hz).
+  const delayDesc = modules.find((m) => m.slug === 'mod2-delay')
+  for (const sampleRate of [SR, 96000]) {
+    it.runIf(delayDesc)(`mod2-delay: a 20 Hz sine at Mix 0 loses 1.26 dB at ${sampleRate} Hz`, async () => {
+      const { engine } = await load(delayDesc, sampleRate)
+      engine.setControl(MIX, 0)
+      const xs = Float32Array.from(
+        { length: 4 * sampleRate },
+        (_, i) => 2.5 * Math.sin((2 * Math.PI * 20 * i) / sampleRate),
+      )
+      const out = play(engine, 2, xs)
+      const got = 20 * Math.log10(rms(out.subarray(2 * sampleRate)) / rms(xs.subarray(2 * sampleRate)))
+      expect(Math.abs(got + 1.26), `${got.toFixed(4)} dB`).toBeLessThan(0.05)
+    })
+  }
+
+  for (const [slug, dryGain] of cases) {
+    const desc = modules.find((m) => m.slug === slug)
+    const jack = desc?.inputs.find((j) => j.kind === 'audio').index
+
+    // At the default knobs, +2 V of DC: the step comes through, then the
+    // blocker settles in 0.1 s and the loops ring out. Measured: the output
+    // is within 3 mV of 0 V after 0.09 s (comb) to 2.3 s (reverb), and
+    // within 1 mV after 2.8 s at most.
+    for (const sampleRate of [SR, 96000]) {
+      it.runIf(desc)(`${slug}: +2 V of DC on the input dies away to 0 V at ${sampleRate} Hz`, async () => {
+        const { engine } = await load(desc, sampleRate)
+        const out = play(engine, jack, new Float32Array(5 * sampleRate).fill(2))
+        expect(span(out.subarray(0, sampleRate))).toBeGreaterThan(0.3)
+        const tail = out.subarray(4 * sampleRate)
+        expect(tail.every(Number.isFinite)).toBe(true)
+        expect(tail.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.003)
+      })
+    }
+
+    // A 100 Hz sine at Mix 0 passes as before, less the blocker's 0.05 dB:
+    // |H| = g |1 - e^-jw| / |1 - a e^-jw|.
+    for (const sampleRate of [44100, SR, 96000]) {
+      it.runIf(desc)(`${slug}: a 100 Hz sine passes within 0.1 dB of before at ${sampleRate} Hz`, async () => {
+        const { engine } = await load(desc, sampleRate)
+        engine.setControl(MIX, 0)
+        const xs = Float32Array.from(
+          { length: 2 * sampleRate },
+          (_, i) => 2.5 * Math.sin((2 * Math.PI * 100 * i) / sampleRate),
+        )
+        const out = play(engine, jack, xs)
+        const got = 20 * Math.log10(rms(out.subarray(sampleRate)) / rms(xs.subarray(sampleRate)) / dryGain)
+        const a = 0.998 ** (36621.09 / sampleRate)
+        const w = (2 * Math.PI * 100) / sampleRate
+        const law =
+          20 *
+          Math.log10(
+            ((1 + a) / 1.998) *
+              (Math.hypot(1 - Math.cos(w), Math.sin(w)) / Math.hypot(1 - a * Math.cos(w), a * Math.sin(w))),
+          )
+        expect(Math.abs(got)).toBeLessThan(0.1)
+        expect(Math.abs(got - law), `${got.toFixed(4)} dB, law ${law.toFixed(4)} dB`).toBeLessThan(0.005)
+      })
+    }
+
+    // A reset clears the blocker: after 5 ms of +2 V its output is about
+    // 1.4 V (a time constant of 13.6 ms), and would decay from there.
+    it.runIf(desc)(`${slug}: a reset clears the input DC blocker`, async () => {
+      const { engine } = await load(desc)
+      engine.setControl(MIX, 0)
+      const step = play(engine, jack, new Float32Array(Math.round(0.005 * SR)).fill(2))
+      expect(step[step.length - 1] / dryGain).toBeGreaterThan(1)
+      engine.wm.wm_reset()
+      engine.setControl(MIX, 0)
+      const out = play(engine, jack, new Float32Array(BLOCK))
+      expect(out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.001)
+    })
+
+    // The blocker turns a bad sample into 0 before its state, so the dry
+    // signal at Mix 0 comes back whole. A NaN in the state would stay there.
+    it.runIf(desc)(`${slug}: a NaN or a huge sample does not stay in the input DC blocker`, async () => {
+      for (const bad of [NaN, Infinity, 1e30]) {
+        const { engine } = await load(desc)
+        engine.setControl(MIX, 0)
+        const xs = Float32Array.from({ length: 2 * SR }, (_, i) => 2.5 * Math.sin((2 * Math.PI * 100 * i) / SR))
+        xs[SR / 2] = bad
+        const out = play(engine, jack, xs)
+        expect(out.every(Number.isFinite), `${bad}`).toBe(true)
+        const got = rms(out.subarray(SR)) / rms(xs.subarray(SR)) / dryGain
+        expect(Math.abs(20 * Math.log10(got)), `${bad}`).toBeLessThan(0.1)
+      }
+    })
+  }
+})
+
+// The other effects put their audio input through the same DC blocker as
+// the feedback effects above, as their firmware does, at the same place:
+// before the core, so that the dry path, the bypass, the envelope follower,
+// the pitch tracker and the sidechain all get the blocked signal. Each
+// module here gives its dry signal through the IN2 bypass where it has one,
+// and at Mix 0 where it does not.
+describe('the other effects block DC on the audio input as the firmware does', () => {
+  const MIX = 2 // the mix knob on all eighteen
+  // [slug, the bypass jack, or null for Mix 0]
+  const cases = [
+    ['mod2-bitcrusher', 1],
+    ['mod2-chorus', 0],
+    ['mod2-distortion', 0],
+    ['mod2-dynamics', 1],
+    ['mod2-filter', 0],
+    ['mod2-flanger', 1],
+    ['mod2-freeze', null],
+    ['mod2-freq-shifter', 1],
+    ['mod2-glitch-delay', null],
+    ['mod2-granular', null],
+    ['mod2-phaser', 1],
+    ['mod2-pitch-shifter', null],
+    ['mod2-reverse-delay', null],
+    ['mod2-ringmod', null],
+    ['mod2-spectral-freeze', null],
+    ['mod2-stutter', null],
+    ['mod2-tremolo', null],
+    ['mod2-wavefolder', 0],
+  ]
+
+  // Play `xs` (volts) into the audio jack, the bypass jack at 5 V when
+  // `bypass` gives one, every other jack at 0 V.
+  function play(engine, jack, xs, bypass = null) {
+    const out = new Float32Array(xs.length)
+    for (let i = 0; i < xs.length; i += BLOCK) {
+      const n = Math.min(BLOCK, xs.length - i)
+      for (const input of engine.inputs) input.buf.fill(0)
+      if (bypass !== null) engine.inputs[bypass].buf.fill(5)
+      engine.inputs[jack].buf.set(xs.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+    }
+    return out
+  }
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const sine100 = (sampleRate, seconds, volts = 2.5) =>
+    Float32Array.from(
+      { length: seconds * sampleRate },
+      (_, i) => volts * Math.sin((2 * Math.PI * 100 * i) / sampleRate),
+    )
+
+  for (const [slug, bypass] of cases) {
+    const desc = modules.find((m) => m.slug === slug)
+    const jack = desc?.inputs.find((j) => j.kind === 'audio').index
+    async function dryEngine(sampleRate = SR) {
+      const { engine } = await load(desc, sampleRate)
+      if (bypass === null) engine.setControl(MIX, 0)
+      return engine
+    }
+
+    // At the default knobs, +2 V of DC: the step comes through, then the
+    // blocker settles in 0.1 s and the effect rings out.
+    for (const sampleRate of [SR, 96000]) {
+      it.runIf(desc)(`${slug}: +2 V of DC on the input dies away to 0 V at ${sampleRate} Hz`, async () => {
+        const { engine } = await load(desc, sampleRate)
+        const out = play(engine, jack, new Float32Array(5 * sampleRate).fill(2))
+        expect(span(out.subarray(0, sampleRate))).toBeGreaterThan(0.3)
+        const tail = out.subarray(4 * sampleRate)
+        expect(tail.every(Number.isFinite)).toBe(true)
+        expect(tail.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.003)
+      })
+    }
+
+    // A 100 Hz sine on the dry path passes as before, less the blocker's
+    // 0.05 dB (inputDcGain).
+    for (const sampleRate of [44100, SR, 96000]) {
+      it.runIf(desc)(`${slug}: a 100 Hz sine passes within 0.1 dB of before at ${sampleRate} Hz`, async () => {
+        const engine = await dryEngine(sampleRate)
+        const xs = sine100(sampleRate, 2)
+        const out = play(engine, jack, xs, bypass)
+        const got = 20 * Math.log10(rms(out.subarray(sampleRate)) / rms(xs.subarray(sampleRate)))
+        const law = 20 * Math.log10(inputDcGain(100, sampleRate))
+        expect(Math.abs(got)).toBeLessThan(0.1)
+        expect(Math.abs(got - law), `${got.toFixed(4)} dB, law ${law.toFixed(4)} dB`).toBeLessThan(0.005)
+      })
+    }
+
+    // A reset clears the blocker: after 5 ms of +2 V its output is about
+    // 1.4 V (a time constant of 13.6 ms), and would decay from there.
+    it.runIf(desc)(`${slug}: a reset clears the input DC blocker`, async () => {
+      const engine = await dryEngine()
+      play(engine, jack, new Float32Array(SR / 2), bypass)
+      const step = play(engine, jack, new Float32Array(Math.round(0.005 * SR)).fill(2), bypass)
+      expect(step[step.length - 1]).toBeGreaterThan(1)
+      engine.wm.wm_reset()
+      if (bypass === null) engine.setControl(MIX, 0)
+      const out = play(engine, jack, new Float32Array(BLOCK), bypass)
+      expect(out.reduce((m, v) => Math.max(m, Math.abs(v)), 0)).toBeLessThan(0.001)
+    })
+
+    // The blocker turns a bad sample into 0 before its state, so the dry
+    // signal comes back whole. A NaN in the state would stay there.
+    it.runIf(desc)(`${slug}: a NaN or a huge sample does not stay in the input DC blocker`, async () => {
+      for (const bad of [NaN, Infinity, 1e30]) {
+        const engine = await dryEngine()
+        const xs = sine100(SR, 2)
+        xs[SR / 2] = bad
+        const out = play(engine, jack, xs, bypass)
+        expect(out.every(Number.isFinite), `${bad}`).toBe(true)
+        const got = rms(out.subarray(SR)) / rms(xs.subarray(SR))
+        expect(Math.abs(20 * Math.log10(got)), `${bad}`).toBeLessThan(0.1)
+      }
+    })
+  }
+
+  // The point of the change for a waveshaper: an offset on the input used to
+  // move the sine along the curve and change its sound. Now, once the
+  // blocker settles, a sine with +1 V of DC sounds as the sine alone does.
+  for (const slug of ['mod2-wavefolder', 'mod2-distortion']) {
+    const desc = modules.find((m) => m.slug === slug)
+    it.runIf(desc)(`${slug}: a sine with +1 V of DC gives the same output as the sine alone`, async () => {
+      const jack = desc.inputs.find((j) => j.kind === 'audio').index
+      const tone = Float32Array.from({ length: 2 * SR }, (_, i) => 3 * Math.sin((2 * Math.PI * 220 * i) / SR))
+      const plain = play((await load(desc)).engine, jack, tone)
+      const offset = play(
+        (await load(desc)).engine,
+        jack,
+        tone.map((v) => v + 1),
+      )
+      const late = (xs) => xs.subarray(1.5 * SR)
+      expect(span(late(plain))).toBeGreaterThan(1)
+      expect(worstDiff(late(offset), late(plain))).toBeLessThan(1e-3)
+    })
+  }
+})
+
+// The clocked delays follow one clock rule (sc::ClockFollower): a clock on
+// IN1 sets the time from its second edge on. When its last edge is four
+// periods old, the time knob takes over again, and a clock that comes back
+// takes over again at its second edge. The clock here has a period P of
+// 0.25 s (0.3 s for the reverse delay) and eight edges; it stops for six
+// periods (ten for the tape echo, whose tape glides back to the knob's
+// time) and comes back. Each pause is shorter than the longest period the
+// module takes. The firmwares now count with the same follower; before
+// (delay, glitch and reverse 1.0, tape echo 1.1), they took the pause as a
+// period at the first edge of a clock that came back.
+describe('clocked delays follow one clock rule', () => {
+  // The hardware's rate and the bench's.
+  const RATES = [150e6 / 4096, SR]
+  const P = 0.25
+  const t0 = 0.1
+  const last = t0 + 7 * P // the last edge before the pause
+
+  // A 10 V pulse of 1 ms at each edge: eight edges, a pause of `pause`
+  // periods, then edges to the end.
+  function clockPulses(length, sampleRate, period, pause) {
+    const xs = new Float32Array(length)
+    const end = t0 + 7 * period
+    const edges = []
+    for (let k = 0; k < 8; k++) edges.push(t0 + k * period)
+    for (let t = end + pause * period; t * sampleRate < length; t += period) edges.push(t)
+    for (const t of edges) xs.fill(10, Math.round(t * sampleRate), Math.round((t + 0.001) * sampleRate))
+    return xs
+  }
+
+  // Play the clock on IN1 and `cv` on the audio jack, every other jack at
+  // 0 V. Returns the output and the LED after each block.
+  function play(engine, clockJack, audioJack, clock, cv) {
+    const out = new Float32Array(cv.length)
+    const lights = []
+    for (let i = 0; i < cv.length; i += BLOCK) {
+      const n = Math.min(BLOCK, cv.length - i)
+      for (const input of engine.inputs) input.buf.fill(0)
+      engine.inputs[clockJack].buf.set(clock.subarray(i, i + n))
+      engine.inputs[audioJack].buf.set(cv.subarray(i, i + n))
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // The delays: a click at each probe time, and the time to its echo. The
+  // output is wet only, with no feedback, so it is 0 V but for the echoes.
+  // knobSec: the time that the knob sets; clockSec: the time that the
+  // clock sets. tol: how close an echo must be.
+  const delays = [
+    {
+      slug: 'mod2-delay',
+      // Time knob 0.05: 10 ms * 500 ** 0.05 = 13.6 ms, or 1/4 of the period.
+      setup: (e) => {
+        e.setControl(0, 0.05)
+        e.setControl(1, 0)
+        e.setControl(2, 1)
+      },
+      knobSec: 0.01 * 500 ** 0.05,
+      clockSec: P / 4,
+      tol: 0.002,
+    },
+    {
+      slug: 'mod2-glitch-delay',
+      // No chaos and no feedback: a plain delay. Time knob 0.05: 20 ms *
+      // 200 ** 0.05 = 26 ms, or 1/4 of the period. The core takes a new
+      // time at the end of a chunk, and a chunk lasts the new time, so the
+      // probe one edge back cannot see a wrong time set at that edge; the
+      // other three modules check that part of the rule.
+      setup: (e) => {
+        e.setControl(0, 0.05)
+        e.setControl(1, 0)
+        e.setControl(2, 1)
+        e.setSetting(1, 0)
+      },
+      knobSec: 0.02 * 200 ** 0.05,
+      clockSec: P / 4,
+      tol: 0.002,
+    },
+    {
+      slug: 'mod2-tape-echo',
+      // Time knob 0: 30 ms; the clock sets the time to its period. A change
+      // glides with the tape servo (220 ms), so the probes after a change
+      // wait for it, and the probe at five periods only asks that the time
+      // has left the clock's.
+      setup: (e) => {
+        e.setControl(0, 0)
+        e.setControl(1, 0)
+        e.setControl(2, 1)
+        e.setControl(3, 0)
+      },
+      knobSec: 0.03,
+      clockSec: P,
+      tol: 0.002,
+    },
+  ]
+
+  for (const sr of RATES)
+    for (const d of delays) {
+      const desc = modules.find((m) => m.slug === d.slug)
+      it.runIf(desc)(
+        `${d.slug}: follows the clock, lets go after four periods, and takes it back at the second edge, at ${Math.round(sr)} Hz`,
+        async () => {
+          const { engine } = await load(desc, sr)
+          d.setup(engine)
+          const clockJack = desc.inputs.find((j) => j.kind !== 'audio' && j.index === 0).index
+          const audioJack = desc.inputs.find((j) => j.kind === 'audio').index
+          const tape = d.slug === 'mod2-tape-echo'
+          const pause = tape ? 10 : 6
+          const back = last + pause * P // the first edge after the pause
+          const length = Math.round((back + 8 * P) * sr)
+          // [probe time, the time it must find]
+          const probes = [
+            [last - 0.15, d.clockSec], // the clock leads
+            [last + 3 * P - (tape ? 0.05 : 0), d.clockSec], // not before three periods
+            [last + 5 * P, d.knobSec], // the knob leads by five periods
+            [back + 0.05, d.knobSec], // one edge back: still the knob
+            [back + P + (tape ? 1 : 0.05), d.clockSec], // two edges back: the clock
+          ]
+          const cv = new Float32Array(length)
+          for (const [t] of probes) cv[Math.round(t * sr)] = 2.5
+          const out = play(engine, clockJack, audioJack, clockPulses(length, sr, P, pause), cv)
+          for (const [t, want] of probes) {
+            const at = Math.round(t * sr)
+            let i = at + 1
+            while (i < out.length && Math.abs(out[i]) < 0.5) i++
+            const got = (i - at) / sr
+            if (tape && t === last + 5 * P) {
+              // The tape glides from the clock's 0.25 s toward 30 ms.
+              expect(got, `probe at ${t.toFixed(2)} s`).toBeLessThan(0.18)
+            } else {
+              expect(
+                Math.abs(got - want),
+                `probe at ${t.toFixed(2)} s: ${got.toFixed(4)} s, want ${want.toFixed(4)} s`,
+              ).toBeLessThan(d.tol)
+            }
+          }
+        },
+      )
+    }
+
+  // An edge that comes the longest period (5 s for the delay) or more after
+  // the last one is no period, and the old period must not lead on. A clock
+  // of 80,000 samples slows to exactly the limit: the time knob takes over.
+  // Before the fix the old period went on leading. Time knob 0.05: 13.6 ms,
+  // or 1/4 of the clock period, 20,000 samples.
+  const delayDesc = modules.find((m) => m.slug === 'mod2-delay')
+  for (const sr of RATES) {
+    it.runIf(delayDesc)(
+      `mod2-delay: an edge a whole limit after the last one starts a new count, at ${Math.round(sr)} Hz`,
+      async () => {
+        const { engine } = await load(delayDesc, sr)
+        engine.setControl(0, 0.05)
+        engine.setControl(1, 0)
+        engine.setControl(2, 1)
+        // The glue's limit: (uint32_t)(5.f * rate), in float.
+        const limit = Math.floor(f(5 * f(sr)))
+        const edges = [1000, 81000, 161000, 241000, 241000 + limit]
+        const length = edges.at(-1) + Math.round(0.5 * sr)
+        const clock = new Float32Array(length)
+        for (const e of edges) clock.fill(10, e, e + 48)
+        const probes = [
+          [edges[3] + Math.round(0.05 * sr), 20000], // the clock leads
+          [edges[4] + Math.round(0.05 * sr), Math.round(0.01 * 500 ** 0.05 * sr)], // the knob leads
+        ]
+        const cv = new Float32Array(length)
+        for (const [at] of probes) cv[at] = 2.5
+        const out = play(engine, 0, 2, clock, cv)
+        for (const [at, want] of probes) {
+          let i = at + 1
+          while (i < out.length && Math.abs(out[i]) < 0.5) i++
+          expect(Math.abs(i - at - want), `probe at ${at}: ${i - at} samples, want ${want}`).toBeLessThanOrEqual(2)
+        }
+      },
+    )
+  }
+
+  // The glitch delay counts a period as the Rack module does: the samples
+  // from one edge to the next. Its web module counted one sample fewer.
+  // Time knob 0.7 is the ratio 1, so the time is the period, and with no
+  // chaos the echo of a click comes exactly one period later.
+  const glitchDesc = modules.find((m) => m.slug === 'mod2-glitch-delay')
+  it.runIf(glitchDesc)('mod2-glitch-delay: measures the clock period in whole samples, edge to edge', async () => {
+    for (const [sr, N] of RATES.flatMap((r) => [
+      [r, 12000],
+      [r, 24001],
+    ])) {
+      const { engine } = await load(glitchDesc, sr)
+      engine.setControl(0, 0.7)
+      engine.setControl(1, 0)
+      engine.setControl(2, 1)
+      engine.setSetting(1, 0)
+      const length = 6 * N
+      const clock = new Float32Array(length)
+      for (let at = 1000; at < length; at += N) clock.fill(10, at, at + 48)
+      const cv = new Float32Array(length)
+      const c = 1000 + 3 * N + 500
+      cv[c] = 2.5
+      const out = play(engine, 0, 2, clock, cv)
+      let i = c + 1
+      while (i < out.length && Math.abs(out[i]) < 0.5) i++
+      expect(i - c, `${N} samples at ${Math.round(sr)} Hz`).toBe(N)
+    }
+  })
+
+  // The reverse delay: the LED ramps from 0 to 0.5 across each half chunk,
+  // so the time between its drops is half the chunk. Time knob 0.3: a
+  // chunk of 0.1 s * 20 ** 0.3 = 245 ms, or 1/2 of a 0.3 s period, 150 ms.
+  // A new chunk length starts at the next grain, so each window below
+  // leaves one grain of margin.
+  const revDesc = modules.find((m) => m.slug === 'mod2-reverse-delay')
+  for (const sr of RATES)
+    it.runIf(revDesc)(
+      `mod2-reverse-delay: follows the clock, lets go after four periods, and takes it back at the second edge, at ${Math.round(sr)} Hz`,
+      async () => {
+        const Q = 0.3
+        const lastQ = t0 + 7 * Q
+        const backQ = lastQ + 6 * Q
+        const { engine } = await load(revDesc, sr)
+        engine.setControl(0, 0.3)
+        engine.setControl(1, 0)
+        engine.setControl(2, 1)
+        const length = Math.round((backQ + 8 * Q) * sr)
+        const cv = Float32Array.from({ length }, (_, i) => Math.sin(i * 0.05))
+        const out = play(engine, 0, 2, clockPulses(length, sr, Q, 6), cv)
+        const drops = []
+        for (let b = 1; b < out.lights.length; b++)
+          if (out.lights[b] < out.lights[b - 1] - 0.2) drops.push((b * BLOCK) / sr)
+        const knobHop = (0.1 * 20 ** 0.3) / 2
+        const clockHop = (0.5 * Q) / 2
+        // Each hop that starts and ends inside [from, to] must have length
+        // `hop`. The LED is read once a block (2.7 ms at 48 kHz, 3.5 ms at
+        // 36,621 Hz); the two hops differ by 47.5 ms.
+        const check = (from, to, hop, what) => {
+          let n = 0
+          for (let k = 0; k + 1 < drops.length; k++) {
+            if (drops[k] < from || drops[k + 1] > to) continue
+            n++
+            expect(Math.abs(drops[k + 1] - drops[k] - hop), `${what}: hop at ${drops[k].toFixed(3)} s`).toBeLessThan(
+              0.008,
+            )
+          }
+          expect(n, what).toBeGreaterThan(0)
+        }
+        check(t0 + Q + knobHop, lastQ, clockHop, 'the clock leads')
+        check(lastQ, lastQ + 3 * Q, clockHop, 'not before three periods')
+        check(lastQ + 5 * Q, backQ, knobHop, 'the knob leads by five periods')
+        check(backQ, backQ + Q, knobHop, 'one edge back: still the knob')
+        check(backQ + Q + knobHop, length / sr, clockHop, 'two edges back: the clock')
+      },
+    )
+})
+
+// Every effect: one bad sample on the audio jack must not stop it for good. A
+// filter state that holds a NaN stays NaN, and the output clamp then turns it
+// into a steady +5 V.
+describe('effects recover from a NaN on the audio input', () => {
+  const effects = modules.filter((m) => m.inputs.some((j) => j.kind === 'audio' && j.defaultSource === 'audio'))
+
+  for (const desc of effects) {
+    it(`${desc.slug} plays on after a NaN and after a huge voltage`, async () => {
+      const jack = desc.inputs.find((j) => j.kind === 'audio').index
+      for (const volts of [NaN, Infinity, 1e30]) {
+        const { engine } = await load(desc)
+        engine.setSource(jack, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+        render(engine, 0.2)
+        engine.setSource(jack, 'voltage', { volts })
+        const bad = render(engine, 0.1)
+        expect(bad.every(Number.isFinite), `${volts} V`).toBe(true)
+        // A bad sample counts as silence. The output clamp turns a NaN into
+        // +5 V, so an effect that passed the NaN on would sit at the clamp.
+        expect(shareAbove(bad.subarray(bad.length / 2), 4.9), `${volts} V`).toBeLessThan(0.01)
+        engine.setSource(jack, 'audio', { wave: 2, pitch: 440, level: 5, mode: 0 })
+        render(engine, 0.5)
+        const out = render(engine, 0.5)
+        expect(out.every(Number.isFinite), `${volts} V`).toBe(true)
+        expect(span(out), `${volts} V`).toBeGreaterThan(1)
+        expect(Math.abs(mean(out)), `${volts} V`).toBeLessThan(0.5)
+        expect(engine.lights().every(Number.isFinite), `${volts} V`).toBe(true)
+      }
+    })
+  }
 })

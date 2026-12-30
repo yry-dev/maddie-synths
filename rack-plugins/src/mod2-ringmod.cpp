@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <RingModCore.h>  // Shared ring mod DSP (also used by mod2-ringmod firmware)
 
 /*
 	Ring Mod — carrier-oscillator ring modulator.
 
-	Port of firmwares/mod2-ringmod/mod2-ringmod.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-ringmod/mod2-ringmod.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Ring Mod firmware:
@@ -27,10 +24,18 @@
 	second shift layer (hold BUTTON + turn POT2 = AM <-> ring-mod blend) has
 	no spare knob at all, so the AM blend lives in the context menu. The mode
 	persists in the patch (firmware: flash).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press, and it makes POT1 and
+	POT2 pick up their old values after a shift turn. The LED only follows
+	the carrier; the firmware also blinks the new mode's number on it. IN1
+	and IN2 use Rack's voltage thresholds (IN1: rises at 1 V, falls at
+	0.1 V; IN2: high above 1 V); the firmware reads them as digital pins.
+	As on the firmware, the audio input goes through a DC blocker with an
+	11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-ringmod/mod2-ringmod.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-ringmod/mod2-ringmod.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -61,6 +66,7 @@ struct RingMod : Mod2Module {
 
 	// Ring mod state lives in the shared core (same DSP as the firmware).
 	sc::RingModCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::SchmittTrigger syncTrigger;
 	dsp::BooleanTrigger modeButton;
@@ -82,6 +88,7 @@ struct RingMod : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::RINGMOD_FIXED;
 	}
@@ -124,7 +131,9 @@ struct RingMod : Mod2Module {
 		core.octaveDrop = inputs[OCTAVE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

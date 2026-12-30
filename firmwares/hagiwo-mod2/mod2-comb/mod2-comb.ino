@@ -7,14 +7,21 @@ firmwares/mod2-fx/README.md). POT1 tunes the comb frequency (20 Hz - 2 kHz,
 semitone-quantized by default), POT2 sets a bipolar feedback: CCW is a negative
 comb (odd harmonics, hollow / square-ish), centre is none, CW is a positive
 comb (full harmonic series). Push the feedback to the extremes and the comb
-rings, then self-oscillates into a soft-limited sine-ish drone. Short button
+rings for seconds; it does not self-oscillate (the loop gain stops at 0.998).
+Short button
 presses cycle the mode: Feedback (resonant) / Feedforward (non-resonant notches)
 / Both (nested all-pass shimmer). A long press toggles semitone-quantize vs
 free-tune. Hold BUTTON + turn POT1 for wet/dry mix, hold BUTTON + turn POT2 for
 damping (a low-pass in the feedback path that rounds the ring) — both persisted
 to flash with the mode and the quantize flag. IN2 kills the feedback while high
-(chokes the ring). The LED follows the comb's resonant energy. DSP lives in the
-shared sc::CombCore (also used by the VCV Rack port).
+(chokes the ring). The LED shows the ring, the part of the signal that
+recirculates, not the input. It is dark with the feedback knob at the center
+(in Both, a center knob still passes a delayed copy of the input, which does
+not recirculate), gets brighter toward either end, fades as the ring dies,
+and goes dark at once while IN2 is high. In Feedforward it shows how deep the
+notches are. A short press blinks the new mode's number (mode + 1 flashes,
+120 ms on and off, then 120 ms dark); a long press blinks twice. DSP lives in
+the shared sc::CombCore (also used by the VCV Rack port).
 
 Key Variables:
   A0 -> Tune (20 Hz - 2 kHz, semitone-quantized; BTN held: wet/dry mix)
@@ -35,7 +42,7 @@ Key Variables:
       ║   (A2)    ║   POT3 (A2) - unavailable (pin shared with audio in)
       ║    ---    ║
       ║           ║
-      ║    [·]    ║   LED (GPIO5) - resonant energy (blinks mode ID)
+      ║    [·]    ║   LED (GPIO5) - the ring (blinks mode ID)
       ║   (BTN)   ║   BTN (GPIO6) - short: mode; long: quantize; hold+POT: shift
       ║           ║
       ╠═══════════╣
@@ -49,6 +56,11 @@ Key Variables:
 
 Version History:
   - 1.0 Initial comb firmware (maddie synths original, shared CombCore)
+  - 1.1 The LED shows the ring alone. It used to follow the whole wet
+        signal, so any steady input held it at full brightness at every
+        feedback setting. The blink code now runs on sc::BlinkCode, which
+        the Rack and web modules share. It adds 120 ms of dark after the
+        last flash, so over a lit ring the count reads as n dark gaps.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -91,6 +103,9 @@ uint sliceLed;    // PWM slice for LED brightness
 // One period at the lowest tuned frequency (~3.7 KB int16 arena in SRAM).
 static int16_t combArena[(uint32_t)(mod2::AUDIO_FS / sc::kCombMinFreq) + 16];
 sc::CombCore core;
+// The core keeps the hardware's sound at every rate by its own copy of the
+// audio rate (it cannot include Mod2Common). The two must agree.
+static_assert(sc::kCombHwFs == mod2::AUDIO_FS, "sc::kCombHwFs must equal mod2::AUDIO_FS");
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-chorus). */
@@ -100,7 +115,7 @@ volatile float   g_damping  = 0.3f;
 volatile uint8_t g_mode     = sc::COMB_FEEDBACK;
 volatile float   g_wet      = 0.5f;
 volatile bool    g_quantize = true;  // semitone-quantize tune (loop-owned, flash-seeded)
-volatile int16_t g_ledForce = -1;  // >=0: loop-driven blink level, -1: energy
+volatile int16_t g_ledForce = -1;  // >=0: loop-driven blink level, -1: the ring
 
 /* =======================================================================
  *  PWM interrupt service routine (~36.6 kHz)
@@ -124,7 +139,7 @@ void __isr onPwmWrap()
   pwm_set_chan_level(sliceAudio, PWM_CHAN_B,
                      (uint16_t)((out + 1.0f) * mod2::PWM_MID + 0.5f));
 
-  /* --- LED: resonant energy, unless loop() is blinking a mode ID ------ */
+  /* --- LED: the ring, unless loop() is blinking a mode ID ------------- */
   const int16_t force = g_ledForce;
   pwm_set_chan_level(sliceLed, PWM_CHAN_B,
                      force >= 0 ? (uint16_t)force
@@ -212,9 +227,13 @@ void loop()
   const bool pressed = digitalRead(mod2::BUTTON_PIN) == LOW;
   const uint32_t now = millis();
 
-  /* blink state (mode-ID feedback: mode+1 flashes) */
-  static uint8_t blinkPhasesLeft = 0;
-  static uint32_t blinkNextMs = 0;
+  /* blink code (mode + 1 flashes, or two for quantize), timed by the
+     milliseconds since the last pass: the shared sc::BlinkCode that the
+     Rack module and the web module run too.                              */
+  static sc::BlinkCode blink;
+  static uint32_t lastLoopMs = 0;
+  blink.process((now - lastLoopMs) * 1e-3f);
+  lastLoopMs = now;
 
   if (pressed && !lastPressed) {  // press edge
     pressStartMs = now;
@@ -247,8 +266,7 @@ void loop()
     g_freqHz = sc::combFreqHz(pot1, g_quantize);  // re-tune immediately
     dirty = true;
     lastChangeMs = now;
-    blinkPhasesLeft = 4;  // two on/off flashes
-    blinkNextMs = now;
+    blink.start(2);  // two flashes
   }
   if (!pressed && lastPressed) {  // release edge
     if (adjustingWet) {
@@ -268,8 +286,7 @@ void loop()
       g_mode = (g_mode + 1) % sc::COMB_MODE_COUNT;
       dirty = true;
       lastChangeMs = now;
-      blinkPhasesLeft = (uint8_t)((g_mode + 1) * 2);  // on/off phases
-      blinkNextMs = now;
+      blink.start(g_mode + 1);
     }
   }
   lastPressed = pressed;
@@ -284,16 +301,9 @@ void loop()
     fbPickup.lastPotValue = pot2;
   }
 
-  /* --- LED blink code for the newly selected mode / quantize toggle --- */
-  if (blinkPhasesLeft > 0) {
-    if (now >= blinkNextMs) {
-      blinkPhasesLeft--;
-      g_ledForce = (blinkPhasesLeft & 1) ? (int16_t)mod2::PWM_FS : 0;
-      blinkNextMs = now + 120;
-      if (blinkPhasesLeft == 0)
-        g_ledForce = -1;  // back to following the resonant energy
-    }
-  }
+  /* --- LED blink code for the newly selected mode / quantize toggle;
+         after it, the ISR shows the ring again ------------------------ */
+  g_ledForce = blink.active() ? (int16_t)(blink.level(0.0f) * mod2::PWM_FS) : -1;
 
   /* --- debounced flash save (commit stalls the audio ISR for a few ms,
          so only save once the panel has settled) ----------------------- */

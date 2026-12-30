@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  AUDIO_WAVES,
   BLOCK,
   GATE_VOLTS,
   createSource,
@@ -34,6 +35,12 @@ describe('sourceKindsFor', () => {
     expect(sourceKindsFor('voct')).toContain('sequence')
     expect(sourceKindsFor('trigger')).not.toContain('sequence')
     expect(sourceKindsFor('trigger')).toContain('clock')
+    expect(sourceKindsFor('audio')).not.toContain('sequence')
+  })
+
+  it('offers the audio source only on an audio jack', () => {
+    expect(sourceKindsFor('audio')).toContain('audio')
+    for (const kind of ['cv', 'gate', 'trigger', 'voct']) expect(sourceKindsFor(kind)).not.toContain('audio')
   })
 })
 
@@ -119,6 +126,45 @@ describe('LFO', () => {
   })
 })
 
+describe('audio', () => {
+  const peak = (xs) => Math.max(...xs.map(Math.abs))
+
+  it('starts an audio jack on its defaultSource', () => {
+    expect(initialSourceKind({ kind: 'audio', defaultSource: 'audio' })).toBe('audio')
+    expect(initialSourceKind({ kind: 'cv', defaultSource: 'audio' })).toBe('off')
+  })
+
+  it('keeps every wave within plus and minus its level, with no NaN', () => {
+    for (let wave = 0; wave < AUDIO_WAVES.length; wave++) {
+      const out = run(createSource('audio', { wave, level: 3, mode: 0 }), 50)
+      expect(out.every(Number.isFinite)).toBe(true)
+      expect(peak(out)).toBeLessThanOrEqual(3)
+      expect(peak(out)).toBeGreaterThan(2)
+    }
+  })
+
+  it('holds its amplitude when Steady', () => {
+    const out = run(createSource('audio', { wave: 2, mode: 0 }), 400)
+    expect(peak(out.slice(0, 4800))).toBeCloseTo(peak(out.slice(-4800)), 1)
+  })
+
+  it('runs at its pitch', () => {
+    const out = run(createSource('audio', { wave: 2, pitch: 100, mode: 0 }), 375)
+    // 375 blocks last 1 s. The first rise starts at exactly 0 V, so allow one fewer.
+    expect(Math.abs(risingEdges(out, 0) - 100)).toBeLessThanOrEqual(1)
+  })
+
+  it('decays within a beat and plucks again on the next beat when Plucked', () => {
+    const beat = SR / 2
+    const out = run(createSource('audio', { wave: 2, pitch: 110, mode: 1 }), (2 * beat) / BLOCK)
+    const early = peak(out.slice(0, 480))
+    const late = peak(out.slice(beat - 480, beat))
+    const again = peak(out.slice(beat, beat + 480))
+    expect(late).toBeLessThan(early / 4)
+    expect(again).toBeGreaterThan(early * 0.9)
+  })
+})
+
 describe('update', () => {
   it('changes an LFO rate without a jump in its wave', () => {
     const t = createTransport(SR, 120)
@@ -128,6 +174,16 @@ describe('update', () => {
     const b = run(lfo, 1, t)
     // At 1 to 2 Hz one sample moves the wave by far less than 0.01 V.
     expect(Math.abs(b[0] - a.at(-1))).toBeLessThan(0.01)
+  })
+
+  it('keeps the phase of an audio source', () => {
+    const t = createTransport(SR, 120)
+    const tone = createSource('audio', { wave: 0, pitch: 100, mode: 0 })
+    const a = run(tone, 3, t)
+    tone.update({ pitch: 101 })
+    const b = run(tone, 1, t)
+    // A saw at 100 Hz moves 2 * 100 / 48000 per sample; a restart would jump to -1.
+    expect(Math.abs(b[0] - a.at(-1))).toBeLessThan(0.05)
   })
 
   it('reads a new note list for a sequence', () => {

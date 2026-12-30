@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <DistortionCore.h>  // Shared drive DSP (also used by mod2-distortion firmware)
 
 /*
 	Distortion — multi-algorithm drive.
 
-	Port of firmwares/mod2-distortion/mod2-distortion.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-distortion/mod2-distortion.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Distortion firmware:
@@ -24,11 +21,18 @@
 	Deviations from hardware: the firmware's wet/dry lives on a shift layer
 	(hold BUTTON + turn POT1) because POT3's pin is the audio input; here the
 	physically-present-but-dead third knob becomes a proper Mix control. The
-	algorithm persists in the patch (firmware: flash).
+	algorithm persists in the patch (firmware: flash). With no shift layer, the
+	button changes the algorithm when it goes down; the firmware waits for the
+	release of a short press. The LED only follows the output; the firmware
+	also blinks the new algorithm's number on it. As on the firmware, the
+	audio input goes through a DC blocker with an 11.67 Hz corner
+	(sc::InputDcBlocker keeps that corner at every rate). IN2 is a digital pin
+	on the hardware; here the bypass acts above 1 V. The LED smoothing is
+	Rack's own, not the firmware's one-pole.
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-distortion/mod2-distortion.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-distortion/mod2-distortion.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -57,6 +61,7 @@ struct Distortion : Mod2Module {
 
 	// Drive state lives in the shared core (same DSP as the firmware).
 	sc::DistortionCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::BooleanTrigger modeButton;
 
@@ -75,6 +80,7 @@ struct Distortion : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::DISTORTION_SOFT;
 	}
@@ -105,7 +111,9 @@ struct Distortion : Mod2Module {
 		core.wet = params[MIX_PARAM].getValue();
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

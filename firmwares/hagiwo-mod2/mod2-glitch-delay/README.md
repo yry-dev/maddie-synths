@@ -17,8 +17,8 @@ this is the one that sounds like nothing else in a small system.
 | BUTTON + POT1 | Wet/dry mix |
 | BUTTON + POT2 | Feedback |
 | CV (A2) | Audio input |
-| IN1 | Clock — quantizes glitch events to musical time (recommended!) |
-| IN2 | Force-glitch gate (guaranteed event while high) |
+| IN1 | Clock — sets the chunk length to a musical ratio of the clock period (the chunks do not start on clock edges) |
+| IN2 | Force-glitch gate (each chunk boundary while high is a glitch) |
 | BUTTON short | Glitch palette: Skips / Reverse / Stutter / All |
 | BUTTON long | Tap tempo |
 | LED | Flashes on each glitch event |

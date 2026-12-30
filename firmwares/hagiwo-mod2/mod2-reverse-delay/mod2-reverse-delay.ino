@@ -50,6 +50,12 @@ Key Variables:
 Version History:
   - 1.0 Initial reverse-delay firmware (maddie synths original, shared
         ReverseDelayCore)
+  - 1.1 The IN1 clock uses sc::ClockFollower, as the Rack and web modules do.
+        A period now counts from edge to edge (it was one sample short). A
+        clock that comes back after a pause takes over at its second edge.
+        Before, its first edge took the pause as the period, or, after a
+        pause of 2 s or more, gave the old period back. The clock still
+        lets go four periods after its last edge, or 2 s after it.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -73,7 +79,9 @@ constexpr float POT_MOVE_THRESHOLD = 0.04f;   // pot travel that counts as "move
 constexpr uint32_t SHORT_PRESS_MS  = 600;     // below = mode toggle, above = tap
 constexpr uint32_t SAVE_DELAY_MS   = 1500;    // settle time before a flash save
 constexpr uint32_t TAP_MAX_MS      = 4000;    // longest usable tap interval (chunk <= 2 s => interval <= ~4 s)
-// A clock is "present" while the last IN1 tick is under 4 chunk-lengths old.
+// Two IN1 ticks count as a clock period when they are less than 2 s apart.
+// The clock stays "present" while the last tick is younger than 4 periods
+// and younger than 2 s; then POT1 sets the time again.
 constexpr uint32_t CLOCK_MAX_PERIOD =
     (uint32_t)(sc::kReverseMaxChunkSec * mod2::AUDIO_FS);
 
@@ -105,15 +113,19 @@ volatile float   g_wet = 0.5f;
 volatile float   g_swell = 0.35f;
 volatile uint8_t g_mode = sc::REVDLY_REVERSE;
 
-/* ISR -> loop: IN1 clock measurement. */
-volatile uint32_t g_clockPeriod = 0;          // samples between the last two ticks
-volatile uint32_t g_samplesSinceTick = CLOCK_MAX_PERIOD;
+/* ISR -> loop: the IN1 clock period in samples, 0 while there is no clock.
+   The ISR runs on the same core as loop() and preempts it. The value is one
+   aligned 32-bit word, which the ISR writes and loop() reads in one access,
+   so loop() never sees half of an update and needs no lock. (The two words
+   that this replaced needed noInterrupts() to stay a pair.) */
+volatile uint32_t g_clockPeriod = 0;
 
 /* loop -> ISR: newest LED sweep level (>=0 forces a mode-ID blink). */
 volatile int16_t g_ledForce = -1;
 
 /* ISR-only state. */
 static bool isrLastIn1 = false;
+static sc::ClockFollower isrClock;  // IN1, by the rule of the Rack and web modules
 
 /* =======================================================================
  *  PWM interrupt service routine (~36.6 kHz)
@@ -126,14 +138,9 @@ void __isr onPwmWrap()
 
   /* --- IN1: clock period measurement (sample-accurate edges) --------- */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
-  if (in1 && !isrLastIn1) {
-    if (g_samplesSinceTick < CLOCK_MAX_PERIOD)
-      g_clockPeriod = g_samplesSinceTick;
-    g_samplesSinceTick = 0;
-  } else if (g_samplesSinceTick < 0xFFFFFFF0u) {
-    g_samplesSinceTick++;
-  }
+  const bool clocked = isrClock.process(in1 && !isrLastIn1, CLOCK_MAX_PERIOD);
   isrLastIn1 = in1;
+  g_clockPeriod = clocked ? isrClock.period : 0;
 
   /* --- reverse delay -------------------------------------------------- */
   core.chunkSec = g_chunkSec;
@@ -298,12 +305,8 @@ void loop()
   }
 
   /* --- chunk time: clock > tap > POT1 --------------------------------- */
-  noInterrupts();
-  const uint32_t clockPeriod = g_clockPeriod;
-  const uint32_t sinceTick = g_samplesSinceTick;
-  interrupts();
-  const bool clocked = clockPeriod > 0 && sinceTick < clockPeriod * 4 &&
-                       sinceTick < CLOCK_MAX_PERIOD;
+  const uint32_t clockPeriod = g_clockPeriod;  // one word: see its declaration
+  const bool clocked = clockPeriod > 0;
 
   if (!pressed) {
     if (mod2::checkPickup(timePickup, pot1))

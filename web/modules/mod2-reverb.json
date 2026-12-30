@@ -1,0 +1,92 @@
+{
+  "slug": "mod2-reverb",
+  "name": "Reverb",
+  "description": "Reverb: a hall and plate algorithmic reverb for the audio on the CV jack. The first knob sets the size (the tank delays and the Hall pre-delay), the second the decay (under a second to tens of seconds), the third the mix. The button or the Mode setting picks Hall (longer, darker) or Plate (shorter, brighter), and the Damping setting darkens the tail. A gate on IN2 freezes the tail.",
+  "panel": { "svg": "mod2-reverb.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Size (tank delays + pre-delay)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.6,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 1,
+      "name": "Decay",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.6,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 2,
+      "name": "Wet/dry mix",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0.4,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Mode (Hall / Plate)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [
+    { "index": 0, "name": "Mode", "default": 0, "choices": ["Hall", "Plate"] },
+    {
+      "index": 1,
+      "name": "Damping",
+      "default": 5,
+      "choices": ["0%", "10%", "20%", "30%", "40%", "50%", "60%", "70%", "80%", "90%", "100%"]
+    }
+  ],
+  "lights": [{ "index": 0, "name": "Tail level", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Freeze gate (>1 V holds the tail)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 1,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Reverb by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

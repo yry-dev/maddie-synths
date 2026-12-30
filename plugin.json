@@ -383,102 +383,6 @@
         "Drum",
         "Physical modeling"
       ]
-    }
-  ],
-  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
-  "wipModules": [
-    {
-      "slug": "mod2-bitcrusher",
-      "name": "Bitcrusher",
-      "description": "Bit-depth & sample-rate reduction: unfiltered sample-and-hold downsampling (full rate to ~200 Hz, external-clockable) with continuous 12-to-1-bit quantization in truncate, TPDF-dither or AND-mask styles and a post-crush clipping drive. Port of the mod2-bitcrusher firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Distortion",
-        "Digital"
-      ]
-    },
-    {
-      "slug": "mod2-delay",
-      "name": "Delay",
-      "description": "Clean/dirty mono digital delay: 10 ms to 5 s with crossfading read heads, feedback to ~110% soft-limited into self-oscillation, clock-syncable to musical divisions, and an infinite-repeat hold gate. Port of the mod2-delay firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Delay"
-      ]
-    },
-    {
-      "slug": "mod2-tape-echo",
-      "name": "Tape Echo",
-      "description": "Worn-tape delay: time changes glide with tape-speed pitch bends, a single tape-age macro drives wow/flutter, saturation, HF loss and dropouts, and a splice gate performs tape-stop lurches. Port of the mod2-tape-echo firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Delay",
-        "Tape"
-      ]
-    },
-    {
-      "slug": "mod2-distortion",
-      "name": "Distortion",
-      "description": "Multi-algorithm drive: Soft / Hard / Tube / Foldback / Fuzz waveshapers with 2x-oversampled shaping, auto level compensation, tilt tone and wet/dry parallel drive. Port of the mod2-distortion firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Distortion"
-      ]
-    },
-    {
-      "slug": "mod2-chorus",
-      "name": "Chorus",
-      "description": "Juno-style chorus + string-machine ensemble: anti-phase modulated dual taps (Chorus I/II) or triple taps on slow+fast phase-offset LFOs (Ensemble), mono-in mono-out. Port of the mod2-chorus firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Chorus"
-      ]
-    },
-    {
-      "slug": "mod2-resonator",
-      "name": "Resonator",
-      "description": "Rings-like tuned resonator bank: modal band-pass partials, chord-tuned comb clusters or sympathetic Karplus strings, excited by external audio or a strike-triggered noise burst, with a damp gate. Port of the mod2-resonator firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Physical modeling",
-        "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-flanger",
-      "name": "Flanger",
-      "description": "Swept-comb flanger: a fractional tap sweeps 0.2-12 ms with bipolar screaming feedback, triangle/sine/envelope-follow sweep sources and a manual hand-sweep mode. Port of the mod2-flanger firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Flanger"
-      ]
-    },
-    {
-      "slug": "mod2-phaser",
-      "name": "Phaser",
-      "description": "4/6/8-stage allpass phaser: exponential 100 Hz - 4 kHz sweep with per-stage corner detune, DC-blocked resonance and a manual hand-sweep mode. Port of the mod2-phaser firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Phaser"
-      ]
-    },
-    {
-      "slug": "mod2-ringmod",
-      "name": "Ring Mod",
-      "description": "Carrier-oscillator ring modulator: sine-to-square morphing phase-continuous carrier, AM blend, and Fixed / pitch-Track / S&H carrier modes with hard sync and an octave-drop gate. Port of the mod2-ringmod firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Ring modulator"
-      ]
     },
     {
       "slug": "mod2-tremolo",
@@ -502,6 +406,37 @@
       ]
     },
     {
+      "slug": "mod2-distortion",
+      "name": "Distortion",
+      "description": "Multi-algorithm drive: Soft / Hard / Tube / Foldback / Fuzz waveshapers with 2x-oversampled shaping, auto level compensation, tilt tone and wet/dry parallel drive. Port of the mod2-distortion firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Distortion"
+      ]
+    },
+    {
+      "slug": "mod2-bitcrusher",
+      "name": "Bitcrusher",
+      "description": "Bit-depth & sample-rate reduction: unfiltered sample-and-hold downsampling (full rate to ~200 Hz, external-clockable) with continuous 12-to-1-bit quantization in truncate, TPDF-dither or AND-mask styles and a wet/dry mix. Port of the mod2-bitcrusher firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Distortion",
+        "Digital"
+      ]
+    },
+    {
+      "slug": "mod2-ringmod",
+      "name": "Ring Mod",
+      "description": "Carrier-oscillator ring modulator: sine-to-square morphing phase-continuous carrier, AM blend, and Fixed / pitch-Track / S&H carrier modes with hard sync and an octave-drop gate. Port of the mod2-ringmod firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Ring modulator"
+      ]
+    },
+    {
       "slug": "mod2-filter",
       "name": "Filter",
       "description": "Tilt EQ and resonant low-pass / high-pass / band-pass cleanup filter. Port of the mod2-filter firmware.",
@@ -515,7 +450,7 @@
     {
       "slug": "mod2-dynamics",
       "name": "Dynamics",
-      "description": "One-knob compressor, brickwall limiter, and trigger ducker. Port of the mod2-dynamics firmware.",
+      "description": "One-knob compressor, lookahead limiter, and trigger ducker. Port of the mod2-dynamics firmware.",
       "manualUrl": "",
       "tags": [
         "Compressor",
@@ -526,9 +461,39 @@
       ]
     },
     {
+      "slug": "mod2-chorus",
+      "name": "Chorus",
+      "description": "Juno-style chorus + string-machine ensemble: anti-phase modulated dual taps (Chorus I/II) or triple taps on slow+fast phase-offset LFOs (Ensemble), mono-in mono-out. Port of the mod2-chorus firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Chorus"
+      ]
+    },
+    {
+      "slug": "mod2-flanger",
+      "name": "Flanger",
+      "description": "Swept-comb flanger: a fractional tap sweeps 0.2-12 ms with bipolar screaming feedback, triangle/sine/envelope-follow sweep sources and a manual hand-sweep mode. Port of the mod2-flanger firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Flanger"
+      ]
+    },
+    {
+      "slug": "mod2-phaser",
+      "name": "Phaser",
+      "description": "4/6/8-stage allpass phaser: exponential 100 Hz - 4 kHz sweep with per-stage corner detune, DC-blocked resonance and a manual hand-sweep mode. Port of the mod2-phaser firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Phaser"
+      ]
+    },
+    {
       "slug": "mod2-comb",
       "name": "Comb",
-      "description": "Tuned comb filter: a single precise, playable feedforward/feedback comb with bipolar feedback (positive = full harmonic series, negative = hollow odd-only) that rings and self-oscillates into a soft-limited drone, plus a nested all-pass mode and feedback-path damping. Port of the mod2-comb firmware.",
+      "description": "Tuned comb filter: a single precise, playable feedforward/feedback comb with bipolar feedback (positive = full harmonic series, negative = hollow odd-only) that rings for seconds at the extremes, soft-limited, plus a nested all-pass mode and feedback-path damping. Port of the mod2-comb firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",
@@ -537,9 +502,19 @@
       ]
     },
     {
+      "slug": "mod2-freq-shifter",
+      "name": "Freq Shifter",
+      "description": "Bode-style single-sideband frequency shifter \u2014 moves every partial by a fixed number of Hz (\u00b120 Hz, \u00b1200 Hz or \u00b11 kHz), from slow barberpole phasing to inharmonic clangor. Feedback adds more copies, each moved by the shift again. Port of the mod2-freq-shifter firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Ring modulator"
+      ]
+    },
+    {
       "slug": "mod2-karplus",
       "name": "Karplus",
-      "description": "Dedicated Karplus-Strong plucked string: a tuned feedback delay line excited by an internal colourable noise burst or by external audio, with pluck / bow (continuous-drive) / drone modes, in-loop damping and a palm-mute gate. Port of the mod2-karplus firmware.",
+      "description": "Dedicated Karplus-Strong plucked string: a tuned feedback delay line (A1 to A5, in semitones) excited by an internal noise burst of adjustable color or by external audio. Three modes: pluck, bow (the input drives the string all the time) and drone (near-unity feedback for a longer ring). In-loop damping and a palm-mute gate. Port of the mod2-karplus firmware.",
       "manualUrl": "",
       "tags": [
         "Physical modeling",
@@ -548,36 +523,23 @@
       ]
     },
     {
-      "slug": "mod2-freeze",
-      "name": "Freeze",
-      "description": "Buffer capture & seamless loop: freeze a slice of incoming audio into an always-recording ~5.5 s buffer and loop it click-free for instant drones and held chords, with loop length, window scan, Forward/Ping-pong/Half-speed playback, and re-capture. Port of the mod2-freeze firmware.",
+      "slug": "mod2-reverb",
+      "name": "Reverb",
+      "description": "Hall and plate algorithmic reverb: a figure-8 tank of diffusing all-passes and two cross-fed delay branches. Size scales the tank and the Hall pre-delay, Decay sets the tail from under a second to tens of seconds, and the button picks Hall (longer, darker) or Plate (shorter, brighter). A gate on IN2 freezes the tail. Port of the mod2-reverb firmware.",
       "manualUrl": "",
       "tags": [
-        "Effect",
-        "Granular",
-        "Sampler"
+        "Reverb",
+        "Effect"
       ]
     },
     {
-      "slug": "mod2-stutter",
-      "name": "Stutter",
-      "description": "Clock-aware beat repeat / glitch stutter. Port of the mod2-stutter firmware.",
+      "slug": "mod2-delay",
+      "name": "Delay",
+      "description": "Clean/dirty mono digital delay: 10 ms to 5 s with crossfading read heads, feedback to ~110% soft-limited into self-oscillation, clock-syncable to musical divisions, and an infinite-repeat hold gate. Port of the mod2-delay firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",
-        "Delay",
-        "Clock modulator"
-      ]
-    },
-    {
-      "slug": "mod2-reverse-delay",
-      "name": "Reverse Delay",
-      "description": "Classic ambient reverse echo \u2014 chunked reverse playback with swelling pre-echo trails, re-reversing feedback, and Reverse/Alternating/Octave-up modes. Port of the mod2-reverse-delay firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Delay",
-        "Effect",
-        "Granular"
+        "Delay"
       ]
     },
     {
@@ -592,34 +554,58 @@
       ]
     },
     {
-      "slug": "mod2-freq-shifter",
-      "name": "Freq Shifter",
-      "description": "Bode-style single-sideband frequency shifter \u2014 shifts every partial by a fixed Hz amount, from slow barberpole to inharmonic clangor, with feedback spirals. Port of the mod2-freq-shifter firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Ring modulator"
-      ]
-    },
-    {
-      "slug": "mod2-reverb",
-      "name": "Reverb",
-      "description": "Hall & plate algorithmic reverb. Port of the mod2-reverb firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Reverb",
-        "Effect"
-      ]
-    },
-    {
       "slug": "mod2-granular",
       "name": "Granular",
-      "description": "Live-buffer granular delay / cloud textures. Port of the mod2-granular firmware.",
+      "description": "Live-buffer granular processor: up to eight grains of 10 to 250 ms, read from the last 1.8 s of a 4.8 s recording, with a texture knob that raises the grain rate, the position spray and the pitch jitter together. Smooth, percussive and reverse grains, grain pitch in octaves and fifths, a trigger input that adds a grain on each clock and a freeze gate that holds the recording. Port of the mod2-granular firmware.",
       "manualUrl": "",
       "tags": [
         "Granular",
         "Effect",
         "Delay"
+      ]
+    },
+    {
+      "slug": "mod2-stutter",
+      "name": "Stutter",
+      "description": "Clock-aware beat repeat: while the IN2 gate is high, the last slice of audio repeats in divisions of the IN1 clock (or 20 ms to 1 s with no clock), straight, quieter each time, or pitched up or down each time. Port of the mod2-stutter firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Delay",
+        "Clock modulator"
+      ]
+    },
+    {
+      "slug": "mod2-tape-echo",
+      "name": "Tape Echo",
+      "description": "Worn-tape delay: time changes glide with tape-speed pitch bends. One tape-age macro adds wow and flutter, saturation, high-frequency loss and, past half way, dropouts. A splice gate stops the tape, and it lurches back on release. The feedback knob sets the loop gain: the repeats decay below about 100 % and sustain above it. Port of the mod2-tape-echo firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Delay",
+        "Tape"
+      ]
+    },
+    {
+      "slug": "mod2-freeze",
+      "name": "Freeze",
+      "description": "Buffer capture & seamless loop: a 5.5 s buffer records while the freeze gate is low and holds while it is high, looping a slice with a crossfaded seam, for drones and held chords, with loop length, window scan, Forward/Ping-pong/Half-speed playback, and re-capture (the whole loop only at window position 0). Port of the mod2-freeze firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Granular",
+        "Sampler"
+      ]
+    },
+    {
+      "slug": "mod2-reverse-delay",
+      "name": "Reverse Delay",
+      "description": "Classic ambient reverse echo \u2014 chunked reverse playback with swelling pre-echo trails, re-reversing feedback, and Reverse/Alternating/Octave-up modes. Port of the mod2-reverse-delay firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Delay",
+        "Effect",
+        "Granular"
       ]
     },
     {
@@ -630,6 +616,17 @@
       "tags": [
         "Effect",
         "Granular"
+      ]
+    },
+    {
+      "slug": "mod2-resonator",
+      "name": "Resonator",
+      "description": "Rings-like tuned resonator bank: modal band-pass partials, a cluster of four tuned combs that the structure knob spreads from near unison to wide intervals, or sympathetic Karplus strings, excited by external audio or a strike-triggered noise burst, with a damp gate. Port of the mod2-resonator firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Physical modeling",
+        "Filter"
       ]
     },
     {
@@ -645,7 +642,7 @@
     {
       "slug": "mod2-fx",
       "name": "FX",
-      "description": "Multi-algorithm effects platform: sixteen effects (delay, tape echo, reverb, chorus, flanger, phaser, bitcrusher, distortion, wavefolder, resonator, karplus, comb, ring mod, pitch shifter, freeze, glitch delay) behind one identical control surface, switched click-free. Port of the mod2-fx firmware.",
+      "description": "Multi-algorithm effects platform: sixteen effects (delay, distortion, bitcrusher, chorus, resonator, tape echo, flanger, phaser, ring mod, wavefolder, reverb, freeze, glitch delay, karplus, comb, pitch shifter) behind one control surface. The button steps through the algorithms, and the main and character knobs change meaning with each one. A switch fades the output out and back in, a gap of 20 to 122 ms, so it does not click. Port of the mod2-fx firmware.",
       "manualUrl": "",
       "tags": [
         "Effect",
@@ -654,7 +651,10 @@
         "Distortion",
         "Utility"
       ]
-    },
+    }
+  ],
+  "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
+  "wipModules": [
     {
       "slug": "mod2-breakbeats",
       "name": "Breakbeats",

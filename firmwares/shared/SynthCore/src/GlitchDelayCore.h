@@ -21,16 +21,22 @@
 //
 // Two read heads (current + incoming) with a short raised-cosine crossfade make
 // EVERY transition — including the wild jumps — click-free with one mechanism
-// (identical idea to DelayFxCore's retune fade, ~3 ms here). The feedback path
-// is low-passed and soft-saturated so runaway repeats limit warmly instead of
-// wrapping the int16 buffer.
+// (identical idea to DelayFxCore's retune fade, ~3 ms here). Each sample goes
+// into the buffer through softSat(), so runaway repeats limit at full scale
+// instead of wrapping the int16 buffer. softSat() also shapes the input: a
+// full-scale input echoes at 0.78 of its level (-2.2 dB).
 //
 // Deterministic-feel: the per-chunk RNG is (optionally) reseeded from the chunk
-// index modulo `loopChunks`, so over a repeating musical loop the same chunks
-// glitch the same way every time (great for live sets). Turn `deterministic`
-// off for a free-running, never-repeating stream. Randomness is sc::xorshift32
-// throughout, so firmware and the VCV Rack port produce bit-identical glitches
-// from the same seed.
+// index modulo `loopChunks`, so the glitch pattern repeats every 16 chunks
+// (great for live sets). The chunks do not follow clock edges, so the pattern
+// lines up with a musical loop only while the chunk length divides the loop.
+// The 16 chunks of the default seed hold one fixed set of rolls, so the share
+// of glitched chunks follows the chaos knob in steps of 1/16 and not along the
+// 0.9 * chaos law: 1/16 from chaos 0.04 to 0.39, 3/16 at 0.5, 16/16 at 1
+// (measured).
+// Turn `deterministic` off for a free-running xorshift32 stream (period
+// 2^32 - 1); its share follows 0.9 * chaos. reset() reseeds both, so firmware
+// and the VCV Rack port produce bit-identical glitches from the same seed.
 //
 // Pure C++: depends only on sc_math.h / sc_dsp.h (<math.h>/<stdint.h>). No
 // Arduino.h, rack.hpp or Pico SDK; float only, no heap, no STL — compiles on
@@ -111,7 +117,9 @@ struct GlitchDelayCore {
   float feedback = 0.4f;                // 0 .. ~0.98
   float wet = 0.5f;                     // 0 dry .. 1 fully wet
   uint8_t palette = GLITCH_ALL;         // GlitchPalette
-  bool force = false;                   // IN2 gate: guarantee a glitch/boundary
+  bool force = false;                   // IN2 gate: each chunk boundary while
+                                        // high is a glitch (the gate does not
+                                        // start a boundary)
 
   // Deterministic-feel controls.
   bool deterministic = true;            // repeat glitches over a loop
@@ -119,6 +127,9 @@ struct GlitchDelayCore {
   uint32_t seed = 0x2468ACE1u;          // base RNG seed (reset value)
 
   static constexpr float kXfadeSec = 0.003f;   // event crossfade length (3 ms)
+  // The MOD2 hardware's audio rate (mod2::AUDIO_FS; a core cannot include
+  // Mod2Common). The feedback low-pass keeps its response at this rate.
+  static constexpr float kHwRateHz = 36621.0f;
   static constexpr float kMinChunkSec = 0.02f; // shortest chunk (avoids div blowups)
 
   // A single read voice: `delay` = samples behind the write head, advancing by
@@ -134,7 +145,11 @@ struct GlitchDelayCore {
   Head headB;              // incoming read head while crossfading
   float xfade = 1.0f;      // 0 -> 1 crossfade position (1 = settled on A)
   float baseDelay = 4410.0f;  // smoothed delay target (samples)
-  float chunkPhase = 0.0f;    // seconds into the current chunk
+  // Samples into the current chunk. Counted in samples: a phase in seconds,
+  // summed from dt in float, drifted by up to 0.5 % (19 ms on a 4 s chunk at
+  // 192 kHz, 7.7 ms at 36,621 Hz).
+  float chunkPhase = 0.0f;
+  uint32_t chunkElapsed = 0;  // whole samples since the last chunk boundary
 
   // Smoothed user params (one-pole, no zipper).
   float fbS = 0.4f;
@@ -143,6 +158,8 @@ struct GlitchDelayCore {
 
   // Feedback / housekeeping.
   float fbLp = 0.0f;       // feedback-path one-pole low-pass state
+  float fbLpCoef = 0.99f;  // its coefficient, cached for fbLpCoefDt
+  float fbLpCoefDt = 0.0f;
   float led = 0.0f;        // 0..1 flash, pulsed on each glitch event
 
   // Event bookkeeping.
@@ -165,6 +182,7 @@ struct GlitchDelayCore {
     headB = Head();
     xfade = 1.0f;
     chunkPhase = 0.0f;
+    chunkElapsed = 0;
     fbLp = 0.0f;
     led = 0.0f;
     rng = seed ? seed : 1u;
@@ -208,7 +226,9 @@ struct GlitchDelayCore {
   }
 
   // Roll the dice at a chunk boundary and configure the next read head.
-  void scheduleEvent(float dt, float maxDelay, float chunkSec) {
+  // `chunkLenSamp` is the chunk length; `elapsed` is the whole number of
+  // samples since the last boundary, the distance the buffer has moved.
+  void scheduleEvent(float maxDelay, float chunkLenSamp, float elapsed) {
     chunkIndex++;
 
     // Pick the RNG source: a per-chunk reseed (repeats over a loop) or the
@@ -247,7 +267,6 @@ struct GlitchDelayCore {
       led = 1.0f;
       const uint8_t type = pickEventType(*rp);
       const float intensity = clampf(chaosS, 0.0f, 1.0f);
-      const float chunkLenSamp = chunkSec / dt;
 
       if (type == GEV_SKIP) {
         inStutter = false;
@@ -258,14 +277,16 @@ struct GlitchDelayCore {
         nh.delay = headA.delay;  // start from here and run backwards
         nh.v = -1.0f;
       } else if (type == GEV_STUTTER) {
-        // Re-read one captured chunk in place. As the buffer keeps filling the
-        // chunk recedes by one chunk-length each boundary, so advancing the
-        // anchor by chunkLenSamp keeps pointing at the *same* audio.
+        // Re-read one captured chunk in place. The first stutter chunk plays
+        // on as a plain repeat and captures the chunk; each consecutive
+        // stutter chunk repeats it. As the buffer keeps filling the chunk
+        // recedes by the samples elapsed since the last boundary, so adding
+        // them to the anchor keeps pointing at the *same* audio.
         if (!inStutter) {
           stutterAnchor = headA.delay;
           inStutter = true;
         } else {
-          stutterAnchor += chunkLenSamp;
+          stutterAnchor += elapsed;
         }
         nh.delay = clampf(stutterAnchor, 1.0f, maxDelay);
         stutterAnchor = nh.delay;
@@ -294,35 +315,53 @@ struct GlitchDelayCore {
 
   // Advance one sample of `dt` seconds and return the wet/dry output.
   float process(float in, float dt) {
+    // A NaN or an infinity has no int16 value for the line, and with feedback
+    // it would circulate for good.
+    in = audioIn(in);
+    // A NaN control would stay in its smoother for good, and a NaN delay
+    // would reach the read index. clampNanHi sends a NaN to the top of the
+    // range. The platforms never pass one; this is a guard.
+    const float timeIn = clampNanHi(timeSec, 0.0f, 3.0e4f);
     const float maxDelay = (float)(line.len - 2);
-    const float baseTarget = clampf(timeSec / dt, 1.0f, maxDelay);
+    const float baseTarget = clampNanHi(timeIn / dt, 1.0f, maxDelay);
+    const float fbIn = clampNanHi(feedback, 0.0f, 0.999f);
+    const float wetIn = clampNanHi(wet, 0.0f, 1.0f);
+    const float chaosIn = clampNanHi(chaos, 0.0f, 1.0f);
 
     if (!primed) {
       baseDelay = baseTarget;
       headA.delay = headB.delay = baseTarget;
       headA.v = headB.v = 1.0f;
-      fbS = feedback;
-      wetS = wet;
-      chaosS = chaos;
+      fbS = fbIn;
+      wetS = wetIn;
+      chaosS = chaosIn;
       chunkPhase = 0.0f;
+      chunkElapsed = 0;
       primed = true;
     }
 
-    // One-pole smoothing of every user param (no zipper).
+    // One-pole smoothing of every user param (no zipper). Near its target
+    // each smoother snaps to it: a smoother whose target is 0 decayed into
+    // the subnormal range (2e-43) and stayed there. The error is below 1e-6.
     const float pcoef = onePoleCoef(20.0f, dt);
-    fbS += (clampf(feedback, 0.0f, 0.999f) - fbS) * pcoef;
-    wetS += (clampf(wet, 0.0f, 1.0f) - wetS) * pcoef;
-    chaosS += (clampf(chaos, 0.0f, 1.0f) - chaosS) * pcoef;
+    fbS += (fbIn - fbS) * pcoef;
+    if (fabsf(fbIn - fbS) < 1e-6f) fbS = fbIn;
+    wetS += (wetIn - wetS) * pcoef;
+    if (fabsf(wetIn - wetS) < 1e-6f) wetS = wetIn;
+    chaosS += (chaosIn - chaosS) * pcoef;
+    if (fabsf(chaosIn - chaosS) < 1e-6f) chaosS = chaosIn;
     baseDelay += (baseTarget - baseDelay) * pcoef;
 
     // Chunk boundary: roll for the next event.
-    chunkPhase += dt;
-    float chunkSec = timeSec;
-    if (chunkSec < kMinChunkSec) chunkSec = kMinChunkSec;
-    if (chunkPhase >= chunkSec) {
-      chunkPhase -= chunkSec;
-      if (chunkPhase >= chunkSec) chunkPhase = 0.0f;  // guard huge dt / tiny chunk
-      scheduleEvent(dt, maxDelay, chunkSec);
+    chunkPhase += 1.0f;
+    chunkElapsed++;
+    const float chunkSec = timeIn < kMinChunkSec ? kMinChunkSec : timeIn;
+    const float chunkLenSamp = chunkSec / dt;
+    if (chunkPhase >= chunkLenSamp) {
+      chunkPhase -= chunkLenSamp;
+      if (chunkPhase >= chunkLenSamp) chunkPhase = 0.0f;  // guard huge dt / tiny chunk
+      scheduleEvent(maxDelay, chunkLenSamp, (float)chunkElapsed);
+      chunkElapsed = 0;
     }
 
     // Read (two heads with a raised-cosine crossfade at event boundaries).
@@ -342,9 +381,21 @@ struct GlitchDelayCore {
       echo = outA;
     }
 
-    // Feedback path: low-pass then soft-saturate so >0 feedback of the wild
-    // (skipped/reversed) material limits warmly instead of blowing up.
-    fbLp += (echo - fbLp) * onePoleCoef(6000.0f, dt);
+    // Feedback path: a one-pole low-pass, then softSat() on the write. The
+    // low-pass asked for 6 kHz, but onePoleCoef(6000 Hz) sits at its 0.99
+    // clamp at 36,621 Hz: a pole near 26.8 kHz, flat to 0.1 dB at 10 kHz on
+    // the hardware. At 44.1 kHz the same call gave a real 6 kHz low-pass
+    // (-1.3 dB at 10 kHz on each repeat) and at 96 kHz a darker one (-4.2 dB).
+    // The coefficient now keeps the hardware's pole at every rate (-0.2 dB
+    // at 44.1 kHz, -0.4 dB at 96 kHz). expf() and logf() run only when dt
+    // changes.
+    if (dt != fbLpCoefDt) {
+      const float aHw = fminf(0.99f, kTwoPi * 6000.0f / kHwRateHz);
+      const float fcEff = -logf(1.0f - aHw) * kHwRateHz / kTwoPi;
+      fbLpCoef = 1.0f - expf(-kTwoPi * fcEff * dt);
+      fbLpCoefDt = dt;
+    }
+    fbLp += (echo - fbLp) * fbLpCoef;
     if (fabsf(fbLp) < 1e-15f) fbLp = 0.0f;  // denormal flush
     line.write(softSat(in + fbLp * fbS));
 

@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <FilterCore.h>  // Shared filter DSP (also used by mod2-filter firmware)
 
 /*
 	Filter — tilt EQ + resonant cleanup filters.
 
-	Port of firmwares/mod2-filter/mod2-filter.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-filter/mod2-filter.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Filter firmware:
@@ -27,10 +24,18 @@
 	firmware's second shift layer (BUTTON + POT2 = output trim) has no free knob
 	in Rack, so trim is fixed at unity here (use a downstream VCA). The mode
 	persists in the patch (firmware: flash).
+	With no shift layer, the button changes the mode when it goes down; the
+	firmware waits for the release of a short press, and it makes POT1 and
+	POT2 pick up their old values after a shift turn. The LED only follows
+	the output level; the firmware also blinks the new mode's number on it.
+	IN2 uses a voltage threshold (high above 1 V); the firmware reads it as
+	a digital pin. As on the firmware, the audio input goes through a DC
+	blocker with an 11.67 Hz corner (sc::InputDcBlocker keeps that corner at
+	every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-filter/mod2-filter.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-filter/mod2-filter.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -59,6 +64,7 @@ struct Filter : Mod2Module {
 
 	// Filter state lives in the shared core (same DSP as the firmware).
 	sc::FilterCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 
 	dsp::BooleanTrigger modeButton;
 
@@ -78,6 +84,7 @@ struct Filter : Mod2Module {
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
 		core.mode = sc::FILTER_TILT;
 	}
@@ -109,7 +116,9 @@ struct Filter : Mod2Module {
 		core.trim = 1.f;  // firmware's POT2 shift-layer trim has no knob here
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		float out = core.process(in, args.sampleTime);
 
 		// IN2 bypass gate: >1 V passes the dry input (firmware behaviour).

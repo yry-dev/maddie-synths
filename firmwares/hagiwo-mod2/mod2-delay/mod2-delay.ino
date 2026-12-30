@@ -10,8 +10,8 @@ Short button presses toggle Clean (flat repeats) / Dirty (saturated + darkened
 repeats, bucket-brigade flavour). A clock on IN1 locks the delay to musical
 divisions of the incoming period ({1/4, 1/3, 1/2, 2/3, 3/4, 1, 1.5, 2}x picked
 by POT1); long presses (>=0.6 s) are taps — the interval between the last two
-long-press starts sets the time. IN2 is a hold gate: input mutes and repeats
-loop at unity for momentary infinite-repeat, spilling over on release.
+long-press starts sets the time. IN2 is a hold gate: the input stays out of
+the repeats and the delay line repeats unchanged, spilling over on release.
 Hold BUTTON + turn POT1 for wet/dry mix (persisted to flash with the mode).
 DSP lives in the shared sc::DelayFxCore (also used by the VCV Rack port).
 
@@ -39,7 +39,7 @@ Key Variables:
       ║           ║
       ╠═══════════╣
       ║ I1     I2 ║   IN1 (GPIO7) - clock in (delay locks to divisions of it)
-      ║ (o)   (o) ║   IN2 (GPIO0) - hold gate (HIGH = infinite repeat, input muted)
+      ║ (o)   (o) ║   IN2 (GPIO0) - hold gate (HIGH = infinite repeat, no new input)
       ║           ║
       ║ OUT    CV ║   CV  (A2)    - AUDIO INPUT (~36.6 kHz ADC sampling)
       ║ (o)   (o) ║   OUT (GPIO1) - PWM audio (~36.6 kHz)
@@ -48,6 +48,12 @@ Key Variables:
 
 Version History:
   - 1.0 Initial delay firmware (maddie synths original, shared DelayFxCore)
+  - 1.1 The IN1 clock uses sc::ClockFollower, as the Rack and web modules do.
+        A period now counts from edge to edge (it was one sample short). A
+        clock that comes back after a pause takes over at its second edge.
+        Before, its first edge took the pause as the period, or, after a
+        pause of 5 s or more, gave the old period back. The clock still
+        lets go four periods after its last edge, or 5 s after it.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -72,7 +78,9 @@ constexpr uint32_t SHORT_PRESS_MS  = 600;     // below = mode toggle, above = ta
 constexpr uint32_t SAVE_DELAY_MS   = 1500;    // settle time before a flash save
 constexpr float MAX_DELAY_SEC      = 5.0f;    // arena-limited maximum time
 constexpr uint32_t TAP_MAX_MS      = 5500;    // longest usable tap interval
-// A clock is "present" while the last IN1 tick is under 4 periods old.
+// The limit of the IN1 clock follower (sc::ClockFollower): two edges this
+// many samples apart or more are no period. The clock leads while its last
+// edge is younger than four periods and younger than this.
 constexpr uint32_t CLOCK_MAX_PERIOD = (uint32_t)(MAX_DELAY_SEC * mod2::AUDIO_FS);
 
 /* ------------------------- persisted settings ------------------------- */
@@ -100,12 +108,16 @@ volatile float   g_feedback = 0.4f;
 volatile float   g_wet = 0.5f;
 volatile uint8_t g_mode = sc::DELAYFX_CLEAN;
 
-/* ISR -> loop: IN1 clock measurement. */
-volatile uint32_t g_clockPeriod = 0;          // samples between the last two ticks
-volatile uint32_t g_samplesSinceTick = CLOCK_MAX_PERIOD;
+/* ISR -> loop: the IN1 clock period in samples, 0 while there is no clock.
+   The ISR runs on the same core as loop() and preempts it. The value is one
+   aligned 32-bit word, which the ISR writes and loop() reads in one access,
+   so loop() never sees half of an update and needs no lock. (The two words
+   that this replaced needed noInterrupts() to stay a pair.) */
+volatile uint32_t g_clockPeriod = 0;
 
 /* ISR-only state. */
 static bool isrLastIn1 = false;
+static sc::ClockFollower isrClock;  // IN1, by the rule of the Rack and web modules
 
 /* =======================================================================
  *  PWM interrupt service routine (~36.6 kHz)
@@ -118,14 +130,9 @@ void __isr onPwmWrap()
 
   /* --- IN1: clock period measurement (sample-accurate edges) --------- */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
-  if (in1 && !isrLastIn1) {
-    if (g_samplesSinceTick < CLOCK_MAX_PERIOD)
-      g_clockPeriod = g_samplesSinceTick;
-    g_samplesSinceTick = 0;
-  } else if (g_samplesSinceTick < 0xFFFFFFF0u) {
-    g_samplesSinceTick++;
-  }
+  const bool clocked = isrClock.process(in1 && !isrLastIn1, CLOCK_MAX_PERIOD);
   isrLastIn1 = in1;
+  g_clockPeriod = clocked ? isrClock.period : 0;
 
   /* --- delay ---------------------------------------------------------- */
   core.timeSec  = g_timeSec;
@@ -271,12 +278,8 @@ void loop()
   lastPressed = pressed;
 
   /* --- delay time: clock > tap > POT1 --------------------------------- */
-  noInterrupts();
-  const uint32_t clockPeriod = g_clockPeriod;
-  const uint32_t sinceTick = g_samplesSinceTick;
-  interrupts();
-  const bool clocked = clockPeriod > 0 && sinceTick < clockPeriod * 4 &&
-                       sinceTick < CLOCK_MAX_PERIOD;
+  const uint32_t clockPeriod = g_clockPeriod;  // one word: see its declaration
+  const bool clocked = clockPeriod > 0;
 
   if (!pressed) {
     if (mod2::checkPickup(timePickup, pot1))

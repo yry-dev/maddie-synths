@@ -1,13 +1,10 @@
-// WIP: Claude-generated maddie synths original (no upstream Hagiwo/Rob
-// Scape firmware). Excluded from the VCV Rack build -- see WIP_SOURCES in
-// the Makefile and the WIP block in plugin.cpp for how to re-enable it.
 #include "plugin.hpp"
 #include <GlitchDelayCore.h>  // Shared glitch DSP (also used by mod2-glitch-delay firmware)
 
 /*
 	Glitch Delay — random skips, reverse chunks, stutters and tape-cuts.
 
-	Port of firmwares/mod2-glitch-delay/mod2-glitch-delay.ino (HAGIWO Mod2, RP2350).
+	Port of firmwares/hagiwo-mod2/mod2-glitch-delay/mod2-glitch-delay.ino (HAGIWO Mod2, RP2350).
 
 	Mirrors the Mod2 hardware: 3 pots, 1 push button, 1 PWM LED, and the Mod2
 	jack set (IN1, IN2, CV, OUT). For the Glitch Delay firmware:
@@ -16,8 +13,9 @@
 		POT3 (A2) -> unavailable on hardware (pin doubles as the audio input)
 		BUTTON    -> glitch palette: Skips / Reverse / Stutter / All
 		LED       -> flashes on each glitch event
-		IN1       -> clock in (chunk boundaries lock to musical divisions)
-		IN2       -> force-glitch gate (>1 V = guaranteed event)
+		IN1       -> clock in (the chunk length becomes a ratio of the clock
+		             period; the chunks do not start on clock edges)
+		IN2       -> force-glitch gate (>1 V: each chunk boundary is a glitch)
 		CV        -> AUDIO INPUT (sampled at the audio rate on hardware)
 		OUT       -> audio output
 
@@ -27,13 +25,30 @@
 	proper Mix control; feedback — with no third knob to spare — lives in the
 	right-click menu (saved with the patch). The firmware's long-press tap-tempo
 	is dropped (patch a clock into IN1 instead). The delay buffer is sized for
-	Rack's engine rate, so 4 s is available at any sample rate. The palette,
-	feedback and the deterministic-loop toggle persist in the patch (firmware:
-	flash).
+	Rack's engine rate, so 4 s is available at any sample rate; the firmware
+	runs at 36,621 Hz. The core sets every time in seconds, so the delay, the
+	chunk length, the crossfade and the glitch pattern are the same at any
+	rate. The palette, feedback and the deterministic-loop toggle persist in
+	the patch (firmware: flash, and it also stores the mix there). The
+	deterministic-loop toggle is new: the firmware always repeats its glitch
+	pattern every 16 chunks.
+	With no shift layer, the button changes the palette when it goes down;
+	the firmware waits for the release of a short press (under 600 ms), and
+	it makes POT1 and POT2 pick up their old values after a shift turn. The
+	LED only flashes on each glitch; the firmware also blinks the new
+	palette's number on it. IN1 uses a Schmitt trigger (high at 1 V, low at
+	0.1 V) and IN2 a voltage threshold (high above 1 V); the firmware reads
+	both as digital pins. The clock follows the firmware's rule, with the
+	same clock follower (sc::ClockFollower): it sets the chunk length until
+	its last edge is four periods old (or 4 s old), then POT1 takes over
+	again, and a clock that comes back takes over at its second edge. Here
+	it also lets go at once when the cable is pulled out (isConnected()).
+	As on the firmware, the audio input goes through a DC blocker with an
+	11.67 Hz corner (sc::InputDcBlocker keeps that corner at every rate).
 
 	License:
 	MIT License, Copyright (c) 2026 Madelyn Yeary — see rack-plugins/LICENSE.md.
-	Port of firmwares/mod2-glitch-delay/mod2-glitch-delay.ino, a maddie synths
+	Port of firmwares/hagiwo-mod2/mod2-glitch-delay/mod2-glitch-delay.ino, a maddie synths
 	original for the HAGIWO Mod2 platform released under CC0 1.0; CC0 places
 	no conditions on derivative works.
 */
@@ -48,8 +63,8 @@ struct GlitchDelay : Mod2Module {
 		PARAMS_LEN
 	};
 	enum InputId {
-		CLOCK_INPUT,  // IN1 — clock sync (quantises chunk boundaries)
-		FORCE_INPUT,  // IN2 — force-glitch gate (>1 V = guaranteed event)
+		CLOCK_INPUT,  // IN1 — clock sync (sets the chunk length)
+		FORCE_INPUT,  // IN2 — force-glitch gate (>1 V: every boundary glitches)
 		AUDIO_INPUT,  // CV jack — audio in
 		INPUTS_LEN
 	};
@@ -66,12 +81,14 @@ struct GlitchDelay : Mod2Module {
 
 	// Glitch state lives in the shared core (same DSP as the firmware).
 	sc::GlitchDelayCore core;
+	sc::InputDcBlocker inputDc;  // the firmware's input DC blocker
 	std::vector<int16_t> arena;
 
 	dsp::SchmittTrigger clockTrigger;
 	dsp::BooleanTrigger paletteButton;
-	float clockTimer = 0.f;   // seconds since the last IN1 edge
-	float clockPeriod = 0.f;  // measured IN1 period (0 = none yet)
+	// The firmware's clock rule, counted in whole samples (see
+	// sc::ClockFollower).
+	sc::ClockFollower clock;
 
 	GlitchDelay() {
 		config(PARAMS_LEN, INPUTS_LEN, OUTPUTS_LEN, LIGHTS_LEN);
@@ -81,8 +98,8 @@ struct GlitchDelay : Mod2Module {
 		configParam(FEEDBACK_PARAM, 0.f, 1.f, 0.4f, "Feedback", "%", 0.f, 100.f);
 		configButton(PALETTE_PARAM, "Glitch palette (Skips / Reverse / Stutter / All)");
 
-		configInput(CLOCK_INPUT, "IN1 clock (locks glitch chunks to musical divisions)");
-		configInput(FORCE_INPUT, "IN2 force-glitch gate (>1 V = guaranteed event)");
+		configInput(CLOCK_INPUT, "IN1 clock (chunk length = a ratio of the clock period)");
+		configInput(FORCE_INPUT, "IN2 force-glitch gate (>1 V: every chunk boundary glitches)");
 		configInput(AUDIO_INPUT, "Audio");
 		configOutput(AUDIO_OUTPUT, "Audio");
 
@@ -102,10 +119,13 @@ struct GlitchDelay : Mod2Module {
 
 	void onSampleRateChange(const SampleRateChangeEvent& e) override {
 		updateArena(e.sampleRate);
+		clock.reset();  // a period in samples at the old rate is wrong now
 	}
 
 	void onReset() override {
+		inputDc.reset();
 		core.reset();
+		clock.reset();
 		core.palette = sc::GLITCH_ALL;
 		core.deterministic = true;
 	}
@@ -136,24 +156,21 @@ struct GlitchDelay : Mod2Module {
 		if (paletteButton.process(params[PALETTE_PARAM].getValue() > 0.5f))
 			core.palette = (core.palette + 1) % sc::GLITCH_PALETTE_COUNT;
 
-		// IN1 patched = clock sync: the time knob picks a musical ratio of the
-		// measured period for the chunk length, exactly as on hardware.
+		// IN1 = clock sync: the time knob picks a musical ratio of the
+		// measured period for the chunk length, as on hardware. The first
+		// edge after a cable goes in only starts the measurement.
+		bool clocked = false;
 		if (inputs[CLOCK_INPUT].isConnected()) {
-			clockTimer += args.sampleTime;
-			if (clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f)) {
-				if (clockTimer < MAX_DELAY_SEC)
-					clockPeriod = clockTimer;
-				clockTimer = 0.f;
-			}
+			const bool edge = clockTrigger.process(inputs[CLOCK_INPUT].getVoltage(), 0.1f, 1.f);
+			clocked = clock.process(edge, (uint32_t)(MAX_DELAY_SEC * args.sampleRate));
 		}
 		else {
-			clockTimer = 0.f;
-			clockPeriod = 0.f;
+			clock.reset();
 		}
 
 		const float timeKnob = params[TIME_PARAM].getValue();
-		if (clockPeriod > 0.f)
-			core.timeSec = clamp(clockPeriod * sc::glitchDelayClockRatio(timeKnob),
+		if (clocked)
+			core.timeSec = clamp(clock.period * args.sampleTime * sc::glitchDelayClockRatio(timeKnob),
 			                     0.020f, MAX_DELAY_SEC);
 		else
 			core.timeSec = sc::glitchDelayTimeSec(timeKnob, MAX_DELAY_SEC);
@@ -164,7 +181,9 @@ struct GlitchDelay : Mod2Module {
 		core.force = inputs[FORCE_INPUT].getVoltage() > 1.f;
 
 		// +/-5 V -> -1..1 through the shared core and back.
-		const float in = inputs[AUDIO_INPUT].getVoltage() / 5.f;
+		// The firmware's input DC blocker, with its corner at every rate.
+		// It turns a NaN or a huge sample into 0 before its state.
+		const float in = inputDc.process(inputs[AUDIO_INPUT].getVoltage() / 5.f, args.sampleTime);
 		const float out = core.process(in, args.sampleTime);
 		outputs[AUDIO_OUTPUT].setVoltage(clamp(out, -1.f, 1.f) * 5.f);
 

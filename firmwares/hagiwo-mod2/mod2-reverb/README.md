@@ -14,12 +14,12 @@ and percussion.
 | Control | Function |
 |---|---|
 | POT1 (A0) | Size (pre-delay + delay-line scaling) |
-| POT2 (A1) | Decay (feedback gain; top of range ≈ infinite) |
+| POT2 (A1) | Decay (feedback gain; RT60 under 1 s to about 40 s) |
 | BUTTON + POT1 | Wet/dry mix |
 | BUTTON + POT2 | Damping / tone |
 | CV (A2) | Audio input |
 | IN1 | (spare — possible ducking trigger) |
-| IN2 | Freeze gate (decay → infinite while high) |
+| IN2 | Freeze gate (holds the tail while high; it fades about 10 dB a minute) |
 | BUTTON short | Mode: Hall / Plate |
 | LED | Slow pulse in Hall, fast in Plate; brightness follows tail level |
 

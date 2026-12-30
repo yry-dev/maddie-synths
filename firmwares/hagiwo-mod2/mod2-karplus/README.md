@@ -16,7 +16,7 @@ audio** through the CV jack instead of internal noise.
 | POT1 (A0) | Pitch (semitone-quantized) |
 | POT2 (A1) | Damping / brightness (loop filter cutoff + decay) |
 | BUTTON + POT1 | Wet/dry (dry = excitation signal) |
-| BUTTON + POT2 | Excitation colour (noise burst dark↔bright / pick position) |
+| BUTTON + POT2 | Excitation colour (noise burst dark↔bright) |
 | CV (A2) | Audio input — continuous excitation (bowed/scraped string!) |
 | IN1 | Pluck trigger (internal exciter) |
 | IN2 | Damp gate (palm mute while high) |

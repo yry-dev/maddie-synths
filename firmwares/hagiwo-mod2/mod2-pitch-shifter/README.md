@@ -11,14 +11,14 @@ or free granular shift for detune and micro-shimmer.
 
 | Control | Function |
 |---|---|
-| POT1 (A0) | Pitch (±12 st, semitone-detented; fine ±50 cents on shift layer) |
+| POT1 (A0) | Pitch (±12 st, semitone-detented; Free mode only) |
 | POT2 (A1) | Character: grain size (10 – 100 ms) / smear |
 | BUTTON + POT1 | Wet/dry mix |
 | BUTTON + POT2 | Shifted-signal feedback (micro-shimmer cascades) |
 | CV (A2) | Audio input |
 | IN1 | (spare — possible pitch S&H trigger) |
 | IN2 | Octave-down latch gate |
-| BUTTON short | Mode: Octave-up / Octave-down / Free (POT1 continuous) / Detune (±20 cents dual-voice) |
+| BUTTON short | Mode: Octave-up / Octave-down / Free (POT1 in semitone steps) / Detune (±18 cents dual-voice) |
 | LED | Colourless hardware — blink rate encodes shift direction/size |
 
 ## Implementation plan

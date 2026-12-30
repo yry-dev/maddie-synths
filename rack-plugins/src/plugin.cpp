@@ -50,37 +50,35 @@ void init(Plugin* p) {
 	// root README.md).
 	p->addModel(modelTinyTides);
 	p->addModel(modelTinyBraids);
-	// WIP: the modules below are Claude-generated maddie synths originals (no
-	// upstream Hagiwo/Rob Scape firmware) and are excluded from the build for
-	// now. To re-enable one: uncomment it here and in plugin.hpp, remove its
-	// .cpp from WIP_SOURCES in the Makefile, and move its entry from
-	// "wipModules" back to "modules" in the root plugin.json.
-	// p->addModel(modelBitcrusher);
-	// p->addModel(modelDelay);
-	// p->addModel(modelTapeEcho);
-	// p->addModel(modelDistortion);
-	// p->addModel(modelChorus);
-	// p->addModel(modelResonator);
-	// p->addModel(modelFlanger);
-	// p->addModel(modelPhaser);
-	// p->addModel(modelRingMod);
-	// mod2 FX batch (WIP: all Claude-generated originals, see note above)
-	// p->addModel(modelTremolo);
-	// p->addModel(modelWavefolder);
-	// p->addModel(modelFilter);
-	// p->addModel(modelDynamics);
-	// p->addModel(modelComb);
-	// p->addModel(modelKarplus);
-	// p->addModel(modelFreeze);
-	// p->addModel(modelStutter);
-	// p->addModel(modelReverseDelay);
-	// p->addModel(modelGlitchDelay);
-	// p->addModel(modelFreqShifter);
-	// p->addModel(modelReverb);
-	// p->addModel(modelGranular);
-	// p->addModel(modelPitchShifter);
-	// p->addModel(modelSpectralFreeze);
-	// p->addModel(modelFx);
+	// mod2 effects: maddie synths originals, reviewed and moved out of the WIP
+	// list. To exclude a module again: comment it out here and in plugin.hpp,
+	// add its .cpp to WIP_SOURCES in the Makefile, and move its entry from
+	// "modules" to "wipModules" in the root plugin.json.
+	p->addModel(modelTremolo);
+	p->addModel(modelWavefolder);
+	p->addModel(modelDistortion);
+	p->addModel(modelBitcrusher);
+	p->addModel(modelRingMod);
+	p->addModel(modelFilter);
+	p->addModel(modelDynamics);
+	p->addModel(modelChorus);
+	p->addModel(modelFlanger);
+	p->addModel(modelPhaser);
+	p->addModel(modelComb);
+	p->addModel(modelFreqShifter);
+	p->addModel(modelKarplus);
+	p->addModel(modelReverb);
+	p->addModel(modelDelay);
+	p->addModel(modelGlitchDelay);
+	p->addModel(modelGranular);
+	p->addModel(modelStutter);
+	p->addModel(modelTapeEcho);
+	p->addModel(modelFreeze);
+	p->addModel(modelReverseDelay);
+	p->addModel(modelPitchShifter);
+	p->addModel(modelResonator);
+	p->addModel(modelSpectralFreeze);
+	p->addModel(modelFx);
 	p->addModel(modelQuant);
 	p->addModel(modelArp);
 	p->addModel(modelGeiger);

@@ -1,0 +1,90 @@
+{
+  "slug": "mod2-dynamics",
+  "name": "Dynamics",
+  "description": "Dynamics: a one-knob compressor, a lookahead limiter and a trigger ducker for the audio on the CV jack. The button or the Mode setting picks the mode, the first knob sets the amount, the second sets the release, the third blends in the dry input, a trigger on IN1 ducks the audio in Ducker mode, and a gate on IN2 bypasses the module.",
+  "panel": { "svg": "mod2-dynamics.svg", "width": 19.8, "height": 128.5 },
+  "controls": [
+    {
+      "index": 0,
+      "name": "Amount (glue → smash)",
+      "type": "knob",
+      "x": 10.03,
+      "y": 21.7,
+      "min": 0,
+      "max": 1,
+      "default": 0.3,
+      "unit": "%",
+      "displayScale": 100
+    },
+    {
+      "index": 1,
+      "name": "Release (30 ms → 1 s)",
+      "type": "knob",
+      "x": 10.04,
+      "y": 40.06,
+      "min": 0,
+      "max": 1,
+      "default": 0.4
+    },
+    {
+      "index": 2,
+      "name": "Parallel dry blend",
+      "type": "knob",
+      "x": 10.04,
+      "y": 58.42,
+      "min": 0,
+      "max": 1,
+      "default": 0,
+      "unit": "%",
+      "displayScale": 100
+    },
+    { "index": 3, "name": "Mode (Compressor / Limiter / Ducker)", "type": "button", "x": 5.19, "y": 78.57 }
+  ],
+  "settings": [{ "index": 0, "name": "Mode", "default": 0, "choices": ["Compressor", "Limiter", "Ducker"] }],
+  "lights": [{ "index": 0, "name": "Gain reduction", "x": 5.34, "y": 87.92, "color": "#4cff4c" }],
+  "inputs": [
+    {
+      "index": 0,
+      "name": "Sidechain trigger (ducks in Ducker mode)",
+      "short": "IN1",
+      "kind": "trigger",
+      "x": 5.31,
+      "y": 99.32
+    },
+    {
+      "index": 1,
+      "name": "Bypass gate (>1 V = dry)",
+      "short": "IN2",
+      "kind": "gate",
+      "x": 14.71,
+      "y": 99.3
+    },
+    {
+      "index": 2,
+      "name": "Audio",
+      "short": "CV",
+      "kind": "audio",
+      "x": 14.71,
+      "y": 112.28,
+      "defaultSource": "audio"
+    }
+  ],
+  "outputs": [
+    {
+      "index": 0,
+      "name": "Audio",
+      "short": "OUT",
+      "kind": "audio",
+      "range": [-5, 5],
+      "x": 5.31,
+      "y": 112.28
+    }
+  ],
+  "credit": {
+    "text": "Dynamics by Madelyn Yeary, a maddie synths original",
+    "url": "https://github.com/yry-dev/maddie-synths",
+    "license": "CC0 1.0 Universal",
+    "licenseUrl": "https://creativecommons.org/publicdomain/zero/1.0/legalcode"
+  },
+  "glueLicense": "MIT"
+}

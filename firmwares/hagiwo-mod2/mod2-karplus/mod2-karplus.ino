@@ -8,8 +8,8 @@ per firmwares/mod2-fx/README.md) — a bowed / scraped string. POT1 sets the
 pitch (semitone-quantized, A1..A5), POT2 the damping (loop-filter cutoff +
 decay: bright/long .. dark/short). Short button presses cycle the mode:
 Pluck (triggered strings decay naturally) / Bow (external input drives the loop
-continuously so it sings) / Drone (near-unity loop that self-sustains, held
-stable by an energy limiter). A long press (>=0.6 s) plucks the string, as does
+continuously so it sings) / Drone (near-unity feedback at every damping
+setting: a longer ring, but the loop's filters still stop it). A long press (>=0.6 s) plucks the string, as does
 a trigger on IN1. IN2 palm-mutes (chokes) the loop while high. Hold BUTTON +
 turn POT1 for wet/dry mix (dry = the excitation signal), hold BUTTON + turn
 POT2 for excitation colour (dark .. bright noise burst) — both persisted to
@@ -52,6 +52,9 @@ Version History:
   - 1.1 Pluck noise burst now lasts one string period instead of a fixed 3 ms,
         so low strings get a full excitation and high ones stop self-cancelling
         (after GRAINS `pluck` by Sean Luke, Apache 2.0, github.com/eclab/grains)
+  - 1.2 In tune at every pitch and damping: the core corrects for the delay
+        of the loop's filters (A1 rang 55 cents sharp, and A3 at full damping
+        58 cents flat). The damping, the color and the decay sound as in 1.1.
 
 License:
 CC0 1.0 Universal (CC0 1.0) Public Domain Dedication
@@ -90,9 +93,13 @@ uint sliceIRQ;    // PWM slice that triggers the ISR
 uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
-// One delay segment: a full period at the lowest pitch (~1.3 KB in SRAM).
-static int16_t karplusArena[(uint32_t)(mod2::AUDIO_FS / sc::kKarplusBaseHz) + 8];
+// One delay segment: a full period at the lowest pitch, plus the margin the
+// tuning needs (~1.4 KB in SRAM).
+static int16_t karplusArena[sc::karplusArenaSamples(mod2::AUDIO_FS)];
 sc::KarplusCore core;
+// The core keeps the hardware's sound at every rate by its own copy of the
+// audio rate (it cannot include Mod2Common). The two must agree.
+static_assert(sc::kCombHwFs == mod2::AUDIO_FS, "sc::kCombHwFs must equal mod2::AUDIO_FS");
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
 
 /* Volatile shadows: loop() writes, ISR reads (same pattern as mod2-resonator). */
