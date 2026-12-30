@@ -510,6 +510,17 @@
         "Effect",
         "Ring modulator"
       ]
+    },
+    {
+      "slug": "mod2-karplus",
+      "name": "Karplus",
+      "description": "Dedicated Karplus-Strong plucked string: a tuned feedback delay line (A1 to A5, in semitones) excited by an internal noise burst of adjustable color or by external audio. Three modes: pluck, bow (the input drives the string all the time) and drone (near-unity feedback for a longer ring). In-loop damping and a palm-mute gate. Port of the mod2-karplus firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Physical modeling",
+        "Effect",
+        "Oscillator"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -544,17 +555,6 @@
         "Effect",
         "Physical modeling",
         "Filter"
-      ]
-    },
-    {
-      "slug": "mod2-karplus",
-      "name": "Karplus",
-      "description": "Dedicated Karplus-Strong plucked string: a tuned feedback delay line excited by an internal colourable noise burst or by external audio, with pluck / bow (continuous-drive) / drone modes, in-loop damping and a palm-mute gate. Port of the mod2-karplus firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Physical modeling",
-        "Effect",
-        "Oscillator"
       ]
     },
     {

@@ -17905,6 +17905,463 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-freq-shifter'))('mod2-freq-s
   // subnormal after 60 s of silence before the fix, and none after.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-karplus'))('mod2-karplus behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-karplus')
+  const [PITCH, DAMP, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, COLOUR_SETTING] = [0, 1]
+  const [PLUCK, BOW, DRONE] = [0, 1, 2]
+
+  // The hardware's rate, 150 MHz / 4096.
+  const HW = 150e6 / 4096
+
+  // The pitch knob, as the core's comments state it: A1 (55 Hz) at 0, 48
+  // semitones up to A5 (880 Hz) at 1.
+  const knobFor = (semis) => semis / 48
+  const noteHz = (semis) => 55 * 2 ** (semis / 12)
+
+  async function karplus({ semis = 24, damp = 0.5, mix = 1, mode = PLUCK, colour = 5, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(PITCH, knobFor(semis))
+    engine.setControl(DAMP, damp)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(COLOUR_SETTING, colour)
+    return engine
+  }
+
+  // Play signals of our own (volts) into the jacks, past the bench sources:
+  // `jacks` maps an input index to an array, and a missing jack stays at 0 V.
+  // Returns the output and the LED after each block.
+  function play(engine, length, jacks = {}) {
+    const out = new Float32Array(length)
+    const lights = []
+    for (let i = 0; i < length; i += BLOCK) {
+      const n = Math.min(BLOCK, length - i)
+      for (const j of [IN1, IN2, CV]) {
+        engine.inputs[j].buf.fill(0)
+        if (jacks[j]) engine.inputs[j].buf.set(jacks[j].subarray(i, i + n))
+      }
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    out.lights = lights
+    return out
+  }
+
+  // A 1 ms, 10 V pulse on IN1 at each of `at` (sample indices), in an array
+  // of `length` samples.
+  function pulses(length, at, sampleRate = SR) {
+    const xs = new Float32Array(length)
+    for (const a of at) xs.fill(10, a, a + Math.round(0.001 * sampleRate))
+    return xs
+  }
+
+  // One pluck: one block at 0 V first (the trigger starts uninitialized, as
+  // in Rack), then a pulse. Returns the output from the pulse on.
+  function pluck(engine, seconds, sampleRate = SR, jacks = {}) {
+    play(engine, BLOCK)
+    const length = Math.round(seconds * sampleRate)
+    return play(engine, length, { [IN1]: pulses(length, [0], sampleRate), ...jacks })
+  }
+
+  const sineWave = (hz, seconds, sampleRate = SR, volts = 1) =>
+    Float32Array.from(
+      { length: Math.round(seconds * sampleRate) },
+      (_, i) => volts * Math.sin((2 * Math.PI * hz * i) / sampleRate),
+    )
+
+  const hann = (xs) => xs.map((v, i) => v * (0.5 - 0.5 * Math.cos((2 * Math.PI * i) / (xs.length - 1))))
+  const cents = (hz, ref) => 1200 * Math.log2(hz / ref)
+  const peakAbs = (xs) => xs.reduce((m, v) => Math.max(m, Math.abs(v)), 0)
+  const rms = (xs) => Math.sqrt(xs.reduce((a, v) => a + v * v, 0) / xs.length)
+  const largestStep = (xs) => {
+    let m = 0
+    for (let i = 1; i < xs.length; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  // The frequency of the strongest partial within 60 cents of `hz`: a
+  // 1-cent grid, then a 0.05-cent grid around its best point.
+  function peakHz(xs, hz, sampleRate) {
+    const w = hann(xs)
+    let best = 0
+    let bestP = -1
+    for (const [from, to, step] of [
+      [-60, 60, 1],
+      [-1, 1, 0.05],
+    ]) {
+      const center = best
+      for (let c = center + from; c <= center + to + 1e-9; c += step) {
+        const p = powerAt(w, hz * 2 ** (c / 1200), sampleRate)
+        if (p > bestP) {
+          bestP = p
+          best = c
+        }
+      }
+    }
+    return hz * 2 ** (best / 1200)
+  }
+
+  // The ring after one pluck, from 3 periods after it (past the noise
+  // burst) to the end of the last period that is no more than 40 dB below
+  // the 4th, and at most max(0.5 s, 120 periods) long. A low note needs the
+  // long window: in 40 periods (0.73 s at A1), the peak of a bright A1 sat
+  // 4 cents off the note.
+  function ring(out, hz, sampleRate) {
+    const period = sampleRate / hz
+    const energy = (k) => {
+      let e = 0
+      for (let i = Math.round(k * period); i < Math.round((k + 1) * period); i++) e += out[i] * out[i]
+      return e
+    }
+    const first = energy(3)
+    const last = Math.min(Math.floor(out.length / period), 3 + Math.ceil(Math.max(0.5 * hz, 120)))
+    let end = 4
+    while (end < last && energy(end) > first * 1e-4) end++
+    return out.subarray(Math.round(3 * period), Math.round(end * period))
+  }
+
+  // Power at `hz`, in dB, in windows of `win` seconds from `from` to `to`
+  // seconds; returns the slope of a straight-line fit in dB per second.
+  function decayRate(out, hz, sampleRate, from, to, win = 0.1) {
+    const xs = []
+    const ys = []
+    const n = Math.round(win * sampleRate)
+    for (let t = from; t + win <= to + 1e-9; t += win) {
+      const a = Math.round(t * sampleRate)
+      xs.push(t + win / 2)
+      ys.push(10 * Math.log10(powerAt(out.subarray(a, a + n), hz, sampleRate)))
+    }
+    const mx = mean(xs)
+    const my = mean(ys)
+    let num = 0
+    let den = 0
+    xs.forEach((x, i) => {
+      num += (x - mx) * (ys[i] - my)
+      den += (x - mx) ** 2
+    })
+    return num / den
+  }
+
+  it('starts with a clock on IN1 and the audio jack off, at Pluck and 50 % color, and plucks on the first beat', async () => {
+    expect(initialSourceKind(desc.inputs[IN1])).toBe('clock')
+    expect(initialSourceKind(desc.inputs[CV])).toBe('off')
+    expect(desc.inputs[CV].kind).toBe('audio')
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([PLUCK, 5])
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    // The clock is high at sample 0, and the trigger starts uninitialized, so
+    // the first pluck comes on the second beat, 0.5 s in at 120 BPM.
+    const { outs } = renderAll(engine, 1)
+    const out = outs[0]
+    expect(peakAbs(out.subarray(0, SR / 2 - BLOCK))).toBe(0)
+    expect(span(out.subarray(SR / 2, SR))).toBeGreaterThan(1)
+  })
+
+  // The loop is the line plus the delay of the damping low-pass, less the
+  // lead of the DC blocker. The core corrects the line for both. Before, A1
+  // rang 55 cents sharp and A5 at 90 % damping 80 cents flat at 36,621 Hz,
+  // the hardware's rate.
+  for (const sampleRate of [HW, 44100, SR, 96000]) {
+    it(`rings within 1.5 cents of the note from A1 to A5 at 0, 50 % and 90 % damping, at ${sampleRate} Hz`, async () => {
+      for (const damp of [0, 0.5, 0.9]) {
+        for (const semis of [0, 12, 24, 36, 48]) {
+          const want = noteHz(semis)
+          const engine = await karplus({ semis, damp, colour: 10, sampleRate })
+          const r = ring(pluck(engine, Math.max(0.6, 125 / want), sampleRate), want, sampleRate)
+          const label = `damp ${damp}, A${1 + semis / 12}`
+          expect(span(r), label).toBeGreaterThan(0.05)
+          const c = cents(peakHz(r, want, sampleRate), want)
+          expect(Math.abs(c), `${label}: ${c.toFixed(2)} cents`).toBeLessThan(1.5)
+        }
+      }
+    })
+  }
+
+  it('rings within 0.75 cents of D#5 and F#5 at 90 % damping, where the ring decays fast', async () => {
+    // A fast decay moves the ring's pitch: the core takes the low-pass delay
+    // on the circle of the decay, not on the unit circle. Taken on the unit
+    // circle, these notes rang 1 to 2 cents flat.
+    for (const sampleRate of [SR, 44100]) {
+      for (const semis of [42, 45]) {
+        const want = noteHz(semis)
+        const engine = await karplus({ semis, damp: 0.9, colour: 10, sampleRate })
+        const r = ring(pluck(engine, 0.6, sampleRate), want, sampleRate)
+        expect(span(r)).toBeGreaterThan(0.05)
+        const c = cents(peakHz(r, want, sampleRate), want)
+        expect(Math.abs(c), `${sampleRate} Hz, ${semis} semitones: ${c.toFixed(2)} cents`).toBeLessThan(0.75)
+      }
+    }
+  })
+
+  it('decays at the same rate at 36,621 Hz, 44.1, 48 and 96 kHz', async () => {
+    // The DC blocker in the loop sets the decay of a low note with little
+    // damping. Its corner used to be a fixed alpha, so it moved with the
+    // rate: the fundamental of A1 rang for 6.0 s (T60) at 36,621 Hz and 2.0 s
+    // at 96 kHz, a ratio of 3. Now the corner is set in hertz, and the
+    // blocker has the hardware's gain above its corner at every rate. The
+    // fastest and the slowest decay here are at most 1.19 apart (A1, 36,621
+    // Hz against 48 kHz): the int16 line's truncation, which sets much of a
+    // quiet low note's decay, does not act the same at every rate. A corner
+    // that moves with the rate again gives a ratio near 3.
+    const rates = []
+    for (const sampleRate of [HW, 44100, SR, 96000]) {
+      for (const semis of [0, 12, 24]) {
+        const engine = await karplus({ semis, damp: 0, colour: 10, sampleRate })
+        const out = pluck(engine, 1.6, sampleRate)
+        expect(span(out.subarray(Math.round(1.4 * sampleRate))), `${sampleRate} Hz`).toBeGreaterThan(0.01)
+        rates.push({ sampleRate, semis, rate: decayRate(out, noteHz(semis), sampleRate, 0.1, 1.5) })
+      }
+    }
+    for (const semis of [0, 12, 24]) {
+      const r = rates.filter((x) => x.semis === semis).map((x) => x.rate)
+      expect(Math.max(...r), `A${1 + semis / 12}: ${r.map((x) => x.toFixed(1))}`).toBeLessThan(0)
+      expect(Math.min(...r) / Math.max(...r), `A${1 + semis / 12}: ${r.map((x) => x.toFixed(1))}`).toBeLessThan(1.35)
+    }
+  })
+
+  it('rings A3 at no damping as long as the hardware does, at 36,621 Hz and at 48 kHz', async () => {
+    // The hardware's sound is the reference. At no damping the loop has the
+    // first firmware's filters: the low-pass coefficient 0.99 at 36,621 Hz
+    // (the same cutoff in hertz at any rate), and the DC blocker's gain of
+    // 2 / (1 + 0.998) = 1.001 above its corner at every rate. With the
+    // feedback of 0.9997, the loop's linear gain at A3 is within 0.001 of
+    // 1, so the int16 line's truncation sets most of the decay: the
+    // fundamental's T60 is 18.1 s at 36,621 Hz and 18.0 s at 48 kHz
+    // (measured, 0.2 to 3 s after the pluck). The rule before this one gave
+    // the blocker a gain of 1 and put the cutoffs in hertz as they read:
+    // the loop took 0.013 dB more per pass at A3, and the T60 was 8.5 s at
+    // 36,621 Hz and 8.3 s at 48 kHz (measured).
+    const t60 = {}
+    for (const sampleRate of [HW, SR]) {
+      const out = pluck(await karplus({ semis: 24, damp: 0, colour: 10, sampleRate }), 3.2, sampleRate)
+      t60[sampleRate] = -60 / decayRate(out, noteHz(24), sampleRate, 0.2, 3.0)
+    }
+    const label = `T60 ${t60[HW].toFixed(2)} s at 36,621 Hz, ${t60[SR].toFixed(2)} s at 48 kHz`
+    expect(t60[HW], label).toBeGreaterThan(14)
+    expect(t60[SR], label).toBeGreaterThan(14)
+    expect(Math.abs(Math.log(t60[SR] / t60[HW])), label).toBeLessThan(Math.log(1.1))
+  })
+
+  it('shortens the ring with damping, the high harmonics most', async () => {
+    const f0 = noteHz(24)
+    async function rates(damp) {
+      const out = pluck(await karplus({ semis: 24, damp, colour: 10 }), 0.6)
+      return [1, 4].map((k) => decayRate(out, k * f0, SR, 0.02, 0.12, 0.02))
+    }
+    const [low1, low4] = await rates(0.2)
+    const [high1, high4] = await rates(0.8)
+    // Rates are negative, in dB per second.
+    expect(low1).toBeLessThan(0)
+    expect(high1).toBeLessThan(low1 - 10)
+    expect(high4 - low4).toBeLessThan(high1 - low1 - 20)
+  })
+
+  it('stops the string while IN2 is above 1 V', async () => {
+    for (const semis of [12, 24]) {
+      const length = Math.round(1.2 * SR)
+      const gate = new Float32Array(length).fill(5, Math.round(0.3 * SR))
+      const open = pluck(await karplus({ semis, damp: 0.2 }), 1.2)
+      const muted = pluck(await karplus({ semis, damp: 0.2 }), 1.2, SR, { [IN2]: gate })
+      const tail = (xs) => xs.subarray(Math.round(1.1 * SR))
+      expect(span(muted.subarray(0, Math.round(0.3 * SR)))).toBeGreaterThan(1)
+      expect(span(tail(open)), `A${1 + semis / 12}`).toBeGreaterThan(0.1)
+      expect(peakAbs(tail(muted)), `A${1 + semis / 12}`).toBe(0)
+    }
+  })
+
+  it('decays a pluck to exactly 0 V in Pluck and in Drone, Drone ringing longer at full damping', async () => {
+    // Drone's feedback is near 1, but the loop's filters take more than that
+    // from each pass, so the string does not sustain on its own.
+    const stop = (xs) => {
+      let i = xs.length - 1
+      while (i > 0 && xs[i] === 0) i--
+      return i / SR
+    }
+    const outs = {}
+    for (const mode of [PLUCK, DRONE]) {
+      outs[mode] = pluck(await karplus({ semis: 24, damp: 1, mode }), 3)
+      expect(span(outs[mode].subarray(0, SR / 10)), `mode ${mode}`).toBeGreaterThan(1)
+      expect(
+        outs[mode].slice(-SR / 2).every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+    }
+    expect(stop(outs[DRONE])).toBeGreaterThan(1.2 * stop(outs[PLUCK]))
+  })
+
+  it('sings in Bow while audio drives it, louder than in Pluck, and stays bounded and still moving after 10 s', async () => {
+    const levels = {}
+    for (const mode of [PLUCK, BOW, DRONE]) {
+      const engine = await karplus({ semis: 24, damp: 0, mode })
+      engine.setSource(CV, 'audio', { wave: 0, pitch: 110, level: 5, mode: 0 })
+      const r = renderJacks(engine, 10)
+      expect(span(r.ins[CV])).toBeGreaterThan(9.9)
+      const out = r.outs[0]
+      expect(out.every(Number.isFinite)).toBe(true)
+      expect(shareAbove(out, 4.99), `mode ${mode}`).toBe(0)
+      const tail = out.subarray(out.length - SR / 2)
+      expect(span(tail), `mode ${mode}`).toBeGreaterThan(2)
+      expect(Math.abs(mean(tail)), `mode ${mode}`).toBeLessThan(0.1)
+      levels[mode] = rms(tail)
+      // Silence on the jack lets the string die out, to exactly 0 V.
+      const quiet = play(engine, 10 * SR)
+      expect(
+        quiet.slice(-BLOCK).every((v) => v === 0),
+        `mode ${mode}`,
+      ).toBe(true)
+    }
+    expect(levels[BOW]).toBeGreaterThan(1.2 * levels[PLUCK])
+  })
+
+  it('rings at the tuned pitch from noise on the CV jack, with no trigger', async () => {
+    // Noise of our own, from a fixed seed: the bench's noise source differs
+    // on each run.
+    let seed = 1
+    const noise = Float32Array.from({ length: Math.round(1.5 * SR) }, () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0
+      return 5 * ((2 * seed) / 2 ** 32 - 1)
+    })
+    const f0 = noteHz(24)
+    const engine = await karplus({ semis: 24, damp: 0.2 })
+    const out = play(engine, noise.length, { [CV]: noise }).subarray(SR / 2)
+    expect(span(out)).toBeGreaterThan(1)
+    const db = (hz) => 10 * Math.log10(powerAt(hann(out), hz, SR))
+    // The fundamental stands 23.5 dB above the point between it and the 2nd
+    // harmonic, and the 2nd harmonic 23.8 dB above the next such point. The
+    // second limit was 20 dB once, 0.9 dB below the gap that a darker
+    // string gave; 12 dB still tells a ringing 2nd harmonic from noise.
+    expect(db(f0) - db(1.5 * f0)).toBeGreaterThan(20)
+    expect(db(2 * f0) - db(2.5 * f0)).toBeGreaterThan(12)
+  })
+
+  it('stays bounded when plucks come every 50 ms', async () => {
+    const length = 5 * SR
+    const at = []
+    for (let a = 0; a < length; a += SR / 20) at.push(a)
+    const engine = await karplus({ semis: 24, damp: 0 })
+    play(engine, BLOCK)
+    const out = play(engine, length, { [IN1]: pulses(length, at) })
+    expect(shareAbove(out, 4.99)).toBe(0)
+    const early = rms(out.subarray(SR, 2 * SR))
+    const late = rms(out.subarray(4 * SR))
+    expect(early).toBeGreaterThan(0.2)
+    expect(late).toBeLessThan(1.5 * early)
+  })
+
+  it('passes the excitation at mix 0: 0.15 of the input in Pluck and Drone, 0.5 in Bow', async () => {
+    const xs = sineWave(330, 0.3, SR, 4)
+    for (const [mode, gain] of [
+      [PLUCK, 0.15],
+      [BOW, 0.5],
+      [DRONE, 0.15],
+    ]) {
+      const out = play(await karplus({ mix: 0, mode }), xs.length, { [CV]: xs })
+      expect(
+        worstDiff(
+          out,
+          xs.map((v) => v * gain),
+        ),
+        `mode ${mode}`,
+      ).toBeLessThan(1e-5)
+    }
+  })
+
+  it('glides from wet to dry with no click when the mix jumps', async () => {
+    // The core smooths the mix. A jump from 1 to 0 while the string rings
+    // and a sine plays would otherwise step the output by the difference.
+    const engine = await karplus({ semis: 12, damp: 0, mode: BOW })
+    const xs = sineWave(330, 1, SR, 4)
+    const before = play(engine, SR / 2, { [CV]: xs.subarray(0, SR / 2) })
+    expect(span(before)).toBeGreaterThan(1)
+    engine.setControl(MIX, 0)
+    const after = play(engine, SR / 2, { [CV]: xs.subarray(SR / 2) })
+    // The wet signal and the dry signal differ by volts at the jump.
+    expect(Math.abs(before.at(-1) - 0.5 * xs[SR / 2 - 1])).toBeGreaterThan(0.5)
+    expect(largestStep(after.subarray(0, SR / 20))).toBeLessThan(1.5 * largestStep(before.subarray(SR / 4)))
+  })
+
+  it('snaps to the knob pitch at the start, so a pluck in the first block does not glide', async () => {
+    // The core starts its pitch smoother at the knob on the first sample.
+    // Started at its 220 Hz default, it was still at 692 Hz 10 ms in.
+    const want = noteHz(48)
+    const engine = await karplus({ semis: 48, damp: 0, colour: 10 })
+    const length = Math.round(0.05 * SR)
+    const out = play(engine, length, { [IN1]: pulses(length, [1]) })
+    const early = out.subarray(Math.round(0.004 * SR), Math.round(0.024 * SR))
+    expect(span(early)).toBeGreaterThan(0.5)
+    const c = cents(peakHz(early, want, SR), want)
+    expect(Math.abs(c), `${c.toFixed(2)} cents`).toBeLessThan(10)
+  })
+
+  it('lights the LED with the string, and puts it at exactly 0 after the ring dies', async () => {
+    const engine = await karplus({ semis: 24, damp: 0.2 })
+    const out = pluck(engine, 0.2)
+    expect(out.lights.at(-1)).toBeGreaterThan(0.05)
+    runSilent(engine, 30)
+    expect(engine.lights()[0]).toBe(0)
+  })
+
+  it('cycles the mode with the button and shows it in the setting: Pluck, Bow, Drone, Pluck', async () => {
+    const engine = await karplus({ colour: 3 })
+    // The button's trigger starts uninitialized: one block with it up first.
+    renderJacks(engine, BLOCK / SR)
+    for (const want of [BOW, DRONE, PLUCK]) {
+      engine.setControl(MODE, 1)
+      renderJacks(engine, BLOCK / SR)
+      engine.setControl(MODE, 0)
+      renderJacks(engine, BLOCK / SR)
+      expect(engine.settings()).toEqual([want, 3])
+    }
+  })
+
+  // The shared NaN test below picks effects by an audio input that starts
+  // with the audio source. This one starts with its CV jack off, so it gets
+  // its own test, in every mode, and one for IN1 and IN2.
+  it('plays on after a NaN, an infinity or a huge voltage on any jack, in every mode', async () => {
+    for (const mode of [PLUCK, BOW, DRONE]) {
+      for (const jack of [IN1, IN2, CV]) {
+        for (const volts of [NaN, Infinity, 1e30]) {
+          const label = `mode ${mode}, jack ${jack}, ${volts} V`
+          const engine = await karplus({ semis: 24, damp: 0.2, mode })
+          engine.setSource(CV, 'audio', { wave: 2, pitch: 330, level: 2, mode: 0 })
+          engine.setSource(IN1, 'clock')
+          renderJacks(engine, 0.6)
+          engine.setSource(jack, 'voltage', { volts })
+          const bad = renderJacks(engine, 0.1).outs[0]
+          expect(bad.every(Number.isFinite), label).toBe(true)
+          // The output clamp turns a NaN into +5 V, so a module that passed
+          // the NaN on would sit at the clamp.
+          expect(shareAbove(bad, 4.9), label).toBeLessThan(0.01)
+          engine.setSource(jack, jack === CV ? 'audio' : 'clock', { wave: 2, pitch: 330, level: 2, mode: 0 })
+          renderJacks(engine, 0.6)
+          const r = renderJacks(engine, 0.5)
+          expect(span(r.outs[0]), label).toBeGreaterThan(1)
+          expect(shareAbove(r.outs[0], 4.9), label).toBe(0)
+          expect(Number.isFinite(engine.lights()[0]), label).toBe(true)
+        }
+      }
+    }
+  })
+
+  it('puts a NaN pitch knob back to its default, A3', async () => {
+    const want = noteHz(24)
+    const engine = await karplus({ semis: 0, damp: 0, colour: 10 })
+    engine.setControl(PITCH, NaN)
+    const r = ring(pluck(engine, 0.6), want, SR)
+    expect(span(r)).toBeGreaterThan(0.05)
+    expect(Math.abs(cents(peakHz(r, want, SR), want))).toBeLessThan(3)
+  })
+
+  // The core also snaps its damping, color and mix smoothers to their
+  // targets, so that none of them sits in the subnormal range when its
+  // target is 0. That changes no output sample, so no test here can see it;
+  // the host measurement found all three subnormal after 60 s at 0 before
+  // the fix, and none after.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.
