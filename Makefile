@@ -90,12 +90,29 @@ upload:
 
 $(FIRMWARES):
 	@mkdir -p dist/$@
+	$(FW_PREBUILD)
 	arduino-cli compile \
 		--config-file $(CONFIG_FILE) \
 		--fqbn $(call fqbn_for,$@) \
 		--libraries $(SHARED_LIB_DIR) \
 		--output-dir dist/$@ \
+		$(FW_EXTRA_FLAGS) \
 		$(call fwdir,$@)
+
+# mod2-sample includes "sample.h", its sample bank, and the repo may not hold
+# a real one (see the Sample bank builder in web/). A sample.h in the firmware
+# folder (gitignored) is always used. With none there, write an empty bank to
+# dist/mod2-sample/empty-bank/ and put that folder on the compiler's include
+# path, so the firmware still compiles. The generated file never goes into the
+# firmware folder, where it could pass for the reader's own bank. The include
+# search finds the sketch's own folder before any -I folder, so a sample.h
+# there wins even with the flag. The empty bank needs node (any version with
+# ES modules); web/tools/write-sample-header.js uses no packages.
+MOD2_SAMPLE_BANK_DIR := $(CURDIR)/dist/mod2-sample/empty-bank
+mod2-sample: FW_PREBUILD = $(if $(wildcard $(call fwdir,mod2-sample)/sample.h),,\
+	node "$(WEB_DIR)/tools/write-sample-header.js" "$(MOD2_SAMPLE_BANK_DIR)/sample.h")
+mod2-sample: FW_EXTRA_FLAGS = $(if $(wildcard $(call fwdir,mod2-sample)/sample.h),,\
+	--build-property 'compiler.cpp.extra_flags="-I$(MOD2_SAMPLE_BANK_DIR)"')
 
 upload-%: %
 	@if [ -z "$(PORT)" ]; then \
@@ -235,9 +252,13 @@ web: web-wasm
 # Wasm files and panel SVGs only; enough for `pnpm dev` and `pnpm test`.
 web-wasm: $(WEB_WASM) $(WEB_PANELS)
 
-# The embed build for the blog site, all in web/dist-embed/:
+# The embed builds for the blog site, all in web/dist-embed/:
 #   maddie-synths.iife.js and maddie-synths.css  -> the site's assets/
 #   static/ (bench-processor.js, wasm/, panels/) -> the site's static/synths/web/
+#   sample-bank.iife.js and sample-bank.css      -> the site's assets/ (the
+#                                                   Sample bank builder; it
+#                                                   loads no static files)
+# check:embed checks that both stylesheets keep every rule under the widget root.
 # The blog's scripts/sync-tools.sh runs this target and copies those files.
 web-embed: web-wasm
 	cd $(WEB_DIR) && pnpm install --frozen-lockfile && pnpm build:embed && pnpm check:embed

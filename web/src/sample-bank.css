@@ -1,0 +1,137 @@
+/*
+ * The Sample bank builder's own classes (sb-). Both the development page
+ * (sample-bank-page.css) and the embed (sample-bank-embed.css) import this
+ * file after app.css, so it can use the theme colors and the wm- classes.
+ * Every rule is under .maddie-web-module, the root class that both pages use.
+ * The web module embed (embed.css) does not import this file, so its
+ * stylesheet stays as it was.
+ */
+
+@layer components {
+  .maddie-web-module .sb-builder {
+    @apply flex flex-col gap-6;
+  }
+  .maddie-web-module .sb-intro {
+    @apply flex flex-col gap-2;
+  }
+  .maddie-web-module .sb-toolbar {
+    @apply flex flex-wrap items-center gap-4 px-1;
+  }
+  .maddie-web-module .sb-file-btn {
+    @apply relative cursor-pointer;
+  }
+  /* The real input stays in the page for the keyboard and screen readers,
+     but the label around it is what shows. */
+  .maddie-web-module .sb-file-input {
+    @apply absolute inset-0 cursor-pointer opacity-0;
+  }
+  .maddie-web-module .sb-check {
+    @apply flex items-center gap-2 text-sm;
+  }
+  .maddie-web-module .sb-check input {
+    @apply accent-go;
+  }
+  .maddie-web-module code {
+    @apply font-mono text-paper;
+  }
+  .maddie-web-module .sb-link {
+    @apply underline;
+  }
+
+  /* Three rows of six slots, with the INDEX positions across the top and the
+     GROUP positions down the side. Narrow screens scroll the grid sideways
+     instead of breaking the rows, so the layout always matches the knobs. */
+  .maddie-web-module .sb-grid {
+    @apply flex flex-col gap-2 overflow-x-auto;
+  }
+  .maddie-web-module .sb-grid-row {
+    @apply grid gap-2;
+    grid-template-columns: 4.5rem repeat(6, minmax(7.5rem, 1fr));
+  }
+  .maddie-web-module .sb-grid-head,
+  .maddie-web-module .sb-grid-corner {
+    @apply flex items-center justify-center text-xs font-bold text-dim;
+  }
+  .maddie-web-module .sb-slot {
+    @apply flex min-h-28 min-w-0 flex-col gap-1 rounded-md border border-dashed border-white/25 bg-bench p-2 text-xs;
+  }
+  .maddie-web-module .sb-slot-filled {
+    @apply cursor-grab border-solid;
+  }
+  .maddie-web-module .sb-slot-selected {
+    @apply border-2 border-go;
+  }
+  .maddie-web-module .sb-slot-over {
+    @apply border-2 border-paper bg-board;
+  }
+  .maddie-web-module .sb-slot-error .sb-slot-info {
+    @apply text-warn;
+  }
+  .maddie-web-module .sb-slot-num {
+    @apply flex items-center justify-between gap-1 font-bold;
+  }
+  .maddie-web-module .sb-slot-tag {
+    @apply rounded bg-go px-1 text-bench;
+  }
+  .maddie-web-module .sb-slot-empty {
+    @apply text-dim;
+  }
+  .maddie-web-module .sb-slot-name {
+    @apply truncate;
+  }
+  .maddie-web-module .sb-slot-info {
+    @apply text-dim tabular-nums;
+  }
+  .maddie-web-module .sb-slot-actions {
+    @apply mt-auto flex gap-1;
+  }
+  .maddie-web-module .sb-slot-btn {
+    @apply rounded border border-white/25 px-1.5 py-0.5;
+  }
+  .maddie-web-module .sb-slot-btn:hover {
+    @apply border-go;
+  }
+
+  .maddie-web-module .sb-meter {
+    @apply h-3 overflow-hidden rounded bg-bench;
+  }
+  .maddie-web-module .sb-meter span {
+    @apply block h-full bg-go;
+  }
+  .maddie-web-module .sb-meter-over span {
+    @apply bg-warn;
+  }
+  .maddie-web-module .sb-size-text {
+    @apply px-1 text-sm tabular-nums;
+  }
+
+  .maddie-web-module .sb-preview {
+    @apply flex flex-wrap items-start gap-6;
+  }
+  .maddie-web-module .sb-panel {
+    @apply shrink-0 overflow-hidden rounded-sm shadow-lg select-none;
+    height: min(70vh, 520px);
+  }
+  .maddie-web-module .sb-panel svg {
+    @apply block h-full w-full;
+  }
+  .maddie-web-module .sb-panel-ink {
+    @apply fill-paper;
+  }
+  .maddie-web-module .sb-preview-side {
+    @apply flex max-w-md min-w-64 flex-1 flex-col gap-3;
+  }
+  .maddie-web-module .sb-selected {
+    @apply text-sm font-bold;
+  }
+
+  .maddie-web-module .sb-steps {
+    @apply list-decimal pl-6 text-sm text-dim;
+  }
+  .maddie-web-module .sb-commands {
+    @apply flex items-start gap-2;
+  }
+  .maddie-web-module .sb-commands pre {
+    @apply flex-1 overflow-x-auto rounded bg-bench p-3 text-sm;
+  }
+}
