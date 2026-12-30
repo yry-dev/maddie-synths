@@ -2,12 +2,15 @@
 
 Description:
 Clock-aware beat repeat. Audio comes in on the CV jack (sampled by the RP2350
-ADC inside the ~36.6 kHz PWM ISR, per firmwares/mod2-fx/README.md) and an
-always-recording ~95 KB SRAM buffer keeps the last ~1.3 s ready. Patch a clock
-into IN1 to set the musical grid and raise the stutter gate on IN2 (or latch it
-with a long button press): the effect locks the last slice of audio and
-machine-guns it in divisions picked by POT1 ({1/32 ... 1 bar} clocked, 20 ms -
-1 s free). POT2 sets the per-repeat behaviour (decay / pitch-ramp amount).
+ADC inside the ~36.6 kHz PWM ISR, per
+firmwares/hagiwo-mod2/mod2-fx/README.md) and an always-recording ~95 KB SRAM
+buffer keeps the last ~1.3 s ready. Patch a clock into IN1 to set the musical
+grid and raise the stutter gate on IN2 (or latch it with a long button press):
+the effect locks the last slice of audio and machine-guns it in divisions
+picked by POT1 ({1/32 ... 1 bar} clocked, 20 ms - 1 s free). A division
+longer than 1.3 s (a bar below 185 BPM) is cut to 1.3 s and leaves the grid.
+The grid starts at the gate's rising edge. POT2 sets the per-repeat behaviour
+(decay / pitch-ramp amount).
 Short button presses cycle the flavour: Straight / Decaying / Pitch-ramp up /
 Pitch-ramp down. Hold BUTTON + turn POT1 for wet/dry mix, BUTTON + POT2 for
 auto-stutter probability (roll per division for instant IDM); both persist to
@@ -88,7 +91,8 @@ uint sliceLed;    // PWM slice for LED brightness
 
 /* -------------------- shared DSP core --------------------------------- */
 // ~95 KB int16 arena in SRAM = ~1.3 s of always-recording audio (RP2350 has
-// 520 KB) — covers a bar at 60 BPM in 4/4 with headroom.
+// 520 KB). That holds a half note down to 93 BPM, but a full bar in 4/4 only
+// from 185 BPM up; loop() clamps a longer division to 1.3 s.
 static int16_t stutterArena[(uint32_t)(sc::kStutterBufferSec * mod2::AUDIO_FS) + 16];
 sc::StutterCore core;
 sc::DcBlocker dcBlock;  // removes the ADC's unipolar bias from the audio in
@@ -118,14 +122,18 @@ void __isr onPwmWrap()
   const int raw = analogRead(mod2::CV_PIN);
   const float in = dcBlock.process(raw * (2.0f / 1023.0f) - 1.0f);
 
-  /* --- IN1: clock period measurement (sample-accurate edges) --------- */
+  /* --- IN1: clock period measurement (sample-accurate edges) ---------
+     The count goes up on every sample, the edge sample too, so the period
+     is the exact number of samples between two edges. (It skipped the edge
+     sample before: the period came out one sample short, and the repeats
+     ran ahead of the clock by 3.3 ms a minute at 120 BPM.) */
   const bool in1 = digitalRead(mod2::IN1_PIN) == HIGH;
+  if (g_samplesSinceTick < 0xFFFFFFF0u)
+    g_samplesSinceTick++;
   if (in1 && !isrLastIn1) {
     if (g_samplesSinceTick < CLOCK_MAX_PERIOD)
       g_clockPeriod = g_samplesSinceTick;
     g_samplesSinceTick = 0;
-  } else if (g_samplesSinceTick < 0xFFFFFFF0u) {
-    g_samplesSinceTick++;
   }
   isrLastIn1 = in1;
 

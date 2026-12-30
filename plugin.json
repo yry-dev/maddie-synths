@@ -563,6 +563,17 @@
         "Effect",
         "Delay"
       ]
+    },
+    {
+      "slug": "mod2-stutter",
+      "name": "Stutter",
+      "description": "Clock-aware beat repeat: while the IN2 gate is high, the last slice of audio repeats in divisions of the IN1 clock (or 20 ms to 1 s with no clock), straight, quieter each time, or pitched up or down each time. Port of the mod2-stutter firmware.",
+      "manualUrl": "",
+      "tags": [
+        "Effect",
+        "Delay",
+        "Clock modulator"
+      ]
     }
   ],
   "wipNote": "wipModules are Claude-generated maddie synths originals excluded from the build; move an entry back to modules to re-enable it (see rack-plugins/Makefile WIP_SOURCES and plugin.cpp).",
@@ -598,17 +609,6 @@
         "Effect",
         "Granular",
         "Sampler"
-      ]
-    },
-    {
-      "slug": "mod2-stutter",
-      "name": "Stutter",
-      "description": "Clock-aware beat repeat / glitch stutter. Port of the mod2-stutter firmware.",
-      "manualUrl": "",
-      "tags": [
-        "Effect",
-        "Delay",
-        "Clock modulator"
       ]
     },
     {

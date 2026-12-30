@@ -20240,6 +20240,485 @@ describe.runIf(modules.some((m) => m.slug === 'mod2-granular'))('mod2-granular b
   // sends.
 })
 
+describe.runIf(modules.some((m) => m.slug === 'mod2-stutter'))('mod2-stutter behavior', () => {
+  const desc = modules.find((m) => m.slug === 'mod2-stutter')
+  const [LENGTH, BEHAV, MIX, MODE] = [0, 1, 2, 3]
+  const [IN1, IN2, CV] = [0, 1, 2]
+  const [MODE_SETTING, PROB_SETTING] = [0, 1]
+  const [STRAIGHT, DECAY, UP, DOWN] = [0, 1, 2, 3]
+
+  // The laws, as the core's comments state them. With no clock the length
+  // is 0.02 * 50 ** knob seconds. With a clock the knob picks one of eight
+  // ratios of the period, and a length above 1.3 s is cut to 1.3 s. The
+  // slice is that length rounded to whole samples.
+  const freeSec = (knob) => 0.02 * 50 ** knob
+  const RATIOS = [1 / 8, 1 / 4, 1 / 3, 1 / 2, 2 / 3, 1, 2, 4]
+  const knobForRatio = (r) => (RATIOS.indexOf(r) + 0.5) / 8
+  const BUFFER_SEC = 1.3
+  // The engage fade is a one-pole with a 4 ms time constant that snaps to 1
+  // within 1e-4: after 9.2 time constants, 37 ms. Copies are compared from
+  // 40 ms in, and 4 ms clear of the grain window at the slice end.
+  const SETTLE_SEC = 0.04
+  const EDGE_SEC = 0.004
+  // int16 storage: a 5 V sample comes back within about 3e-4 V.
+  const COPY_TOL = 1e-3
+
+  async function stutter({ length = 0.4, behav = 0.5, mix = 1, mode = STRAIGHT, prob = 0, sampleRate = SR } = {}) {
+    const { engine } = await load(desc, sampleRate)
+    engine.setControl(LENGTH, length)
+    engine.setControl(BEHAV, behav)
+    engine.setControl(MIX, mix)
+    engine.setSetting(MODE_SETTING, mode)
+    engine.setSetting(PROB_SETTING, prob)
+    return engine
+  }
+
+  // Play signals of our own into the jacks, past the bench sources. Each of
+  // cv, in1 and in2 is a function of the sample index (volts), or null for
+  // 0 V. Returns the output, the CV input and the LED after each block.
+  function play(engine, seconds, { cv = null, in1 = null, in2 = null } = {}) {
+    const sr = engine.transport.sampleRate
+    const len = Math.round(seconds * sr)
+    const out = new Float32Array(len)
+    const input = new Float32Array(len)
+    const lights = []
+    const start = engine.played ?? 0
+    for (let i = 0; i < len; i += BLOCK) {
+      const n = Math.min(BLOCK, len - i)
+      for (let k = 0; k < n; k++) {
+        const t = start + i + k
+        engine.inputs[CV].buf[k] = cv ? cv(t) : 0
+        engine.inputs[IN1].buf[k] = in1 ? in1(t) : 0
+        engine.inputs[IN2].buf[k] = in2 ? in2(t) : 0
+      }
+      input.set(engine.inputs[CV].buf.subarray(0, n), i)
+      engine.wm.wm_process(n)
+      out.set(engine.outputs[0].buf.subarray(0, n), i)
+      lights.push(engine.lights()[0])
+    }
+    engine.played = start + len
+    return { out, input, lights }
+  }
+
+  // A clock of 1 ms pulses, one every `period` samples, from sample `from`.
+  const pulses =
+    (period, from = 0, until = Infinity) =>
+    (t) =>
+      t >= from && t < until && (t - from) % period < 48 ? 10 : 0
+  // A gate that is high from sample `on` to sample `off`.
+  const gate =
+    (on, off = Infinity) =>
+    (t) =>
+      t >= on && t < off ? 10 : 0
+  // A linear chirp from 50 Hz to 8 kHz over 4 s, 4 V peak: no two slices
+  // of it are alike, so a copy from the wrong place does not match.
+  const chirp = (sr) => (t) => 4 * Math.sin(2 * Math.PI * (50 * (t / sr) + 0.5 * (7950 / 4) * (t / sr) ** 2))
+  const sine =
+    (hz, sr, volts = 4) =>
+    (t) =>
+      volts * Math.sin((2 * Math.PI * hz * t) / sr)
+
+  // The worst difference between out[from + i] and input[from + i - lag]
+  // for i in 0 .. n.
+  function copyError(out, input, from, n, lag) {
+    let worst = 0
+    for (let i = from; i < from + n; i++) worst = Math.max(worst, Math.abs(out[i] - input[i - lag]))
+    return worst
+  }
+
+  // The largest one-sample step from a to b.
+  function maxStep(xs, a, b) {
+    let m = 0
+    for (let i = Math.max(1, a); i < b; i++) m = Math.max(m, Math.abs(xs[i] - xs[i - 1]))
+    return m
+  }
+
+  // With a steady input, the grain window is exactly 0 on the first sample
+  // of each repeat, so the output is exactly 0 there. The slice can end one
+  // sample before its division and start again for that sample, so a run
+  // of zeros counts once, at its last sample.
+  function zeros(out, from, to = out.length) {
+    const z = []
+    for (let i = from; i < to; i++) {
+      if (out[i] !== 0) continue
+      if (z.length && z[z.length - 1] === i - 1) z[z.length - 1] = i
+      else z.push(i)
+    }
+    return z
+  }
+
+  it('starts with the clock on IN1 and IN2 and audio on the CV jack, at Straight and 100 %', async () => {
+    const kinds = desc.inputs.map((j) => initialSourceKind(j))
+    expect(kinds).toEqual(['clock', 'clock', 'audio'])
+    const { engine } = await load(desc)
+    expect(engine.settings()).toEqual([STRAIGHT, 0])
+  })
+
+  // A fresh page: the bench clock (120 BPM, 50 % width) on IN1 and IN2 and
+  // the plucked audio source on the CV jack. The gate rises on each beat
+  // and stays high for half a beat. From the third beat the clock period is
+  // known (24,000 samples), and the default length knob (0.4) picks half
+  // of it: 0.25 s. So the first half of each beat replays the half beat
+  // before it, sample for sample, and the second half is dry. This guards
+  // the gate: a gate taken from the trigger's rising edge alone engaged for
+  // one sample and the stutter made no sound.
+  it('replays the half beat before each beat on a fresh page at 120 BPM', async () => {
+    const { engine } = await load(desc)
+    for (const j of desc.inputs) engine.setSource(j.index, initialSourceKind(j))
+    const { outs, ins } = renderJacks(engine, 4.2)
+    const out = outs[0]
+    const input = ins[CV]
+    expect(span(input)).toBeGreaterThan(4)
+    const beats = risingEdges(ins[IN2]).filter((b) => b >= 3 * 24000 - 10 && b + 24000 <= out.length)
+    expect(beats.length).toBeGreaterThanOrEqual(2)
+    const L = 12000
+    const from = Math.round(SETTLE_SEC * SR)
+    const edge = Math.round(EDGE_SEC * SR)
+    for (const b of beats) {
+      expect(copyError(out, input, b + from, L - from - edge, L), `beat at ${b}`).toBeLessThan(COPY_TOL)
+      // The dry input differs from the half beat before it.
+      expect(copyError(out, input, b + from, L - from - edge, 0)).toBeGreaterThan(0.5)
+      // Second half of the beat: dry again, once the fade-out is over.
+      expect(copyError(out, input, b + L + from, L - from - edge, 0)).toBeLessThan(1e-5)
+    }
+  })
+
+  // The repeats keep the clock's grid. Clock: one pulse every half second
+  // (24,000 samples at 48 kHz, 48,000 at 96 kHz). The default knob picks
+  // half the period, so with the gate held high for 30 s a repeat starts
+  // every quarter second, within one sample. With a steady 1 V input the
+  // output is exactly 0 on the first sample of each repeat. The core's old
+  // seconds timer drifted 88 samples over 30 s at 48 kHz, and a clock count
+  // that left out the edge sample made each period one sample short (30
+  // samples over 30 s). The LED flashes on each repeat and goes dark
+  // between them.
+  for (const sampleRate of [SR, 96000]) {
+    it(`starts a repeat every half clock period for 30 s with no drift, at ${sampleRate} Hz`, async () => {
+      const engine = await stutter({ sampleRate })
+      const P = sampleRate / 2
+      const E = 3 * P
+      const { out, lights } = play(engine, 33.5, { cv: () => 1, in1: pulses(P), in2: gate(E) })
+      // The first sample of the first repeat still has the dry input under
+      // the engage fade, so the search starts one sample later.
+      const z = zeros(out, E + 1)
+      expect(z.length).toBeGreaterThan(100)
+      for (let k = 0; k < z.length; k++) {
+        expect(Math.abs(z[k] - (E + ((k + 1) * P) / 2)), `repeat ${k + 1}`).toBeLessThanOrEqual(1)
+      }
+      // Between the seams the steady 1 V comes back at full level.
+      expect(out[E + P / 4 + P / 8]).toBeCloseTo(1, 3)
+      const late = lights.slice(Math.ceil((E + P) / BLOCK))
+      expect(Math.max(...late)).toBeGreaterThan(0.9)
+      expect(Math.min(...late)).toBeLessThan(0.1)
+    })
+  }
+
+  // With no clock, the knob sets the length: 0.02 * 50 ** knob seconds,
+  // rounded to whole samples. Each repeat is the slice before the gate,
+  // sample for sample. A fractional slice length made every repeat an
+  // interpolated copy: 1 V off on this chirp.
+  for (const sampleRate of [SR, 44100]) {
+    it(`repeats the slice before the gate sample for sample, 0.02 * 50 ** knob s long, at ${sampleRate} Hz`, async () => {
+      for (const knob of [0.2, 0.5, 0.77, 1]) {
+        const engine = await stutter({ length: knob, sampleRate })
+        const E = Math.round(1.5 * sampleRate)
+        const L = Math.round(freeSec(knob) * sampleRate)
+        const { out, input } = play(engine, 1.5 + 3.5 * freeSec(knob) + 0.1, { cv: chirp(sampleRate), in2: gate(E) })
+        expect(span(input)).toBeGreaterThan(7)
+        const from = Math.round(SETTLE_SEC * sampleRate)
+        const edge = Math.round(EDGE_SEC * sampleRate)
+        // First repeat: lag L. Second and third: the same slice again.
+        expect(copyError(out, input, E + from, L - from - edge, L), `knob ${knob}`).toBeLessThan(COPY_TOL)
+        // Repeat k starts within a sample of k * the length in samples.
+        for (const k of [1, 2]) {
+          const s = Math.round(E + k * freeSec(knob) * sampleRate)
+          const errs = [s - 1, s, s + 1].map((b) => copyError(out, input, b + edge, L - 2 * edge, b - E + L))
+          expect(Math.min(...errs), `knob ${knob} repeat ${k + 1}`).toBeLessThan(COPY_TOL)
+        }
+      }
+    })
+  }
+
+  // With a clock, each knob step picks its ratio of the period. A clock of
+  // 0.6 s at 192 kHz and the ratio 2 make a 1.2 s slice: 230,400 samples,
+  // nearly all of the buffer. The ratio 4 asks for 2.4 s, which the module
+  // cuts to 1.3 s.
+  it('picks each clock ratio, and cuts a length above 1.3 s, at 48 kHz and 192 kHz', async () => {
+    for (const [sampleRate, periodSec, ratios] of [
+      [SR, 0.5, RATIOS],
+      [192000, 0.6, [2, 4]],
+    ]) {
+      for (const r of ratios) {
+        const engine = await stutter({ length: knobForRatio(r), sampleRate })
+        const P = Math.round(periodSec * sampleRate)
+        const E = 3 * P
+        const L = Math.round(Math.min(r * periodSec, BUFFER_SEC) * sampleRate)
+        const { out, input } = play(engine, E / sampleRate + Math.min(r * periodSec, BUFFER_SEC) + 0.01, {
+          cv: chirp(sampleRate),
+          in1: pulses(P),
+          in2: gate(E),
+        })
+        const from = Math.round(SETTLE_SEC * sampleRate)
+        const edge = Math.round(EDGE_SEC * sampleRate)
+        expect(copyError(out, input, E + from, L - from - edge, L), `${sampleRate} Hz ratio ${r}`).toBeLessThan(
+          COPY_TOL,
+        )
+      }
+    }
+  })
+
+  // The firmware's clock rule: the first tick only starts the count; the
+  // clock is lost when its last tick is four periods old; a period of 1.3 s
+  // or more is not a clock. In each case the length falls back to the free
+  // length of the knob (0.4: 95.7 ms).
+  it('uses the free length with one tick, after the clock stops and with a clock slower than 1.3 s', async () => {
+    const freeL = Math.round(freeSec(0.4) * SR)
+    // The stopped clock ticks at 1, 2, 3 and 4 periods; it is lost at 8,
+    // and the gate comes 0.2 s later, when the length has settled.
+    const cases = [
+      ['one tick', pulses(24000, 100, 101), SR],
+      ['stopped clock', pulses(24000, 0, 24000 * 4 + 1), 8 * 24000 + 9600],
+      ['1.4 s clock', pulses(Math.round(1.4 * SR)), Math.round(3.5 * SR)],
+    ]
+    for (const [name, in1, E] of cases) {
+      const engine = await stutter()
+      const { out, input } = play(engine, E / SR + 0.15, { cv: chirp(SR), in1, in2: gate(E) })
+      const from = Math.round(SETTLE_SEC * SR)
+      expect(copyError(out, input, E + from, freeL - from - 200, freeL), name).toBeLessThan(COPY_TOL)
+    }
+    // Control: with the clock still running, the same gate gives the clock
+    // length (half the period).
+    const engine = await stutter()
+    const E = 8 * 24000 + 100
+    const { out, input } = play(engine, E / SR + 0.3, { cv: chirp(SR), in1: pulses(24000), in2: gate(E) })
+    expect(copyError(out, input, E + 2000, 12000 - 2400, 12000)).toBeLessThan(COPY_TOL)
+  })
+
+  // A release in mid-slice fades the repeat out over the engage fade (a
+  // one-pole, 4 ms time constant) while the dry input fades in. The slice
+  // here is not a whole number of periods of the 100 Hz sine, so the
+  // repeat and the dry input differ at the release. Before the fix the
+  // output jumped there by 3.2 V.
+  it('fades out on a release in mid-slice, in every flavour, with no click', async () => {
+    for (const mode of [STRAIGHT, DECAY, UP, DOWN]) {
+      const engine = await stutter({ length: 0.45, behav: 1, mode })
+      const E = SR
+      const R = E + Math.round(0.43 * SR)
+      const { out } = play(engine, 2, { cv: sine(100, SR), in2: gate(E, R) })
+      const own = (4 * 2 * Math.PI * 100) / SR
+      // Decay at full travel is down to 1/8 (0.5 V) by the release.
+      expect(span(out.subarray(R - 2000, R))).toBeGreaterThan(0.9)
+      // The repeat and the dry input really differ at the release.
+      let differ = 0
+      for (let i = R - 50; i < R; i++) differ = Math.max(differ, Math.abs(out[i] - sine(100, SR)(i)))
+      expect(differ, `mode ${mode}`).toBeGreaterThan(0.5)
+      expect(maxStep(out, R - 2, R + 3000), `mode ${mode}`).toBeLessThan(2 * own)
+      expect(maxStep(out, E - 2, E + 3000), `mode ${mode}`).toBeLessThan(2 * own)
+    }
+  })
+
+  // A release at the end of the slice: the grain window is at 0 there, so
+  // the output is the dry input under the engage fade-out alone,
+  // in * (1 - (1 - dt / 4 ms) ** (k + 1)) at k samples after the release.
+  // Before the fix the slice started again under the fade-out and played
+  // its first 20 ms or so a second time, at up to half level.
+  it('plays only the fading dry input after a release at the slice end', async () => {
+    const engine = await stutter({ length: 0.5 })
+    const E = SR
+    const L = Math.round(freeSec(0.5) * SR)
+    const R = E + L
+    const { out, input } = play(engine, 1.5, { cv: chirp(SR), in2: gate(E, R) })
+    const step = 1 / SR / 0.004
+    let worst = 0
+    for (let k = 0; k < 2000; k++) {
+      const want = input[R + k] * (1 - (1 - step) ** (k + 1))
+      worst = Math.max(worst, Math.abs(out[R + k] - want))
+    }
+    expect(span(input.subarray(R, R + 2000))).toBeGreaterThan(7)
+    expect(worst).toBeLessThan(COPY_TOL)
+  })
+
+  // Pitch up and down: each repeat reads faster or slower by
+  // 1 +/- 0.12 * knob, so repeat n of a 500 Hz sine plays at
+  // 500 * (1 +/- 0.12 * knob) ** n Hz. A ramp reaches the end of the
+  // division in mid-slice; the grain window fades out there too. Without
+  // that, the restart stepped the output by 4 V.
+  for (const [mode, sign] of [
+    [UP, 1],
+    [DOWN, -1],
+  ]) {
+    it(`pitches each repeat ${sign > 0 ? 'up' : 'down'} by 0.12 * knob, with no click at the seams`, async () => {
+      for (const behav of [0.5, 1]) {
+        const engine = await stutter({ length: 0.67, behav, mode })
+        const E = SR
+        const L = Math.round(freeSec(0.67) * SR)
+        const { out } = play(engine, 1 + 6 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+        const k = 1 + sign * 0.12 * behav
+        for (let n = 0; n < 5; n++) {
+          // A faster read wraps to the slice start at L / k ** n samples;
+          // measure before that, clear of the grain window.
+          const a = E + n * L + Math.round(L / 8)
+          const b = E + n * L + Math.round(Math.min((3 * L) / 4, L / k ** n - 300))
+          let first = -1
+          let last = -1
+          let count = 0
+          for (let i = a + 1; i < b; i++) {
+            if (out[i - 1] < 0 && out[i] >= 0) {
+              if (first < 0) first = i
+              last = i
+              count++
+            }
+          }
+          const hz = ((count - 1) * SR) / (last - first)
+          const want = 500 * k ** n
+          expect(Math.abs(hz - want) / want, `knob ${behav} repeat ${n}: ${hz} Hz`).toBeLessThan(0.01)
+        }
+        // The signal's own largest step grows with its pitch: at most 1.12 ** 5.
+        const own = (4 * 2 * Math.PI * 500 * Math.max(1, k ** 5)) / SR
+        expect(maxStep(out, E + 3000, E + 5 * L), `knob ${behav}`).toBeLessThan(1.5 * own)
+      }
+    })
+  }
+
+  // Decay: each repeat is quieter by 1 - 0.5 * knob, down to 0.05 of the
+  // first.
+  it('makes each repeat quieter by 1 - 0.5 * knob in Decay, down to 0.05', async () => {
+    for (const behav of [0.4, 1]) {
+      const engine = await stutter({ length: 0.67, behav, mode: DECAY })
+      const E = SR
+      const L = Math.round(freeSec(0.67) * SR)
+      const { out } = play(engine, 1 + 7 * freeSec(0.67), { cv: sine(500, SR), in2: gate(E) })
+      const rms = (n) => {
+        const part = out.subarray(E + n * L + L / 4, E + n * L + (3 * L) / 4)
+        return Math.sqrt(mean(part.map((v) => v * v)))
+      }
+      const first = rms(0)
+      expect(first).toBeGreaterThan(2.5)
+      for (let n = 1; n < 7; n++) {
+        const want = Math.max(0.05, (1 - 0.5 * behav) ** n)
+        expect(rms(n) / first, `knob ${behav} repeat ${n}`).toBeCloseTo(want, 2)
+      }
+    }
+  })
+
+  // Full pitch up for 10 s: the rate stops at x4 and the output stays
+  // bounded and moving.
+  it('stays bounded and moving after 10 s of full pitch up', async () => {
+    const engine = await stutter({ length: 0.3, behav: 1, mode: UP })
+    const { out } = play(engine, 11, { cv: sine(200, SR), in2: gate(SR) })
+    const last = out.subarray(out.length - SR)
+    expect(last.every(Number.isFinite)).toBe(true)
+    expect(span(last)).toBeGreaterThan(2)
+    expect(shareAbove(last, 4.9)).toBe(0)
+  })
+
+  it('steps the flavour with the button and shares it with the setting', async () => {
+    const engine = await stutter()
+    // A Rack BooleanTrigger starts unset: the first block must see the
+    // button up, as it does on the page. The bench holds a press for one
+    // block of its own process(), so the press goes through it.
+    renderJacks(engine, BLOCK / SR)
+    const press = () => {
+      engine.setControl(MODE, 1)
+      renderJacks(engine, BLOCK / SR)
+      engine.setControl(MODE, 0)
+      renderJacks(engine, BLOCK / SR)
+    }
+    const seen = []
+    for (let i = 0; i < 4; i++) {
+      press()
+      seen.push(engine.settings()[MODE_SETTING])
+    }
+    expect(seen).toEqual([DECAY, UP, DOWN, STRAIGHT])
+    engine.setSetting(MODE_SETTING, DOWN)
+    press()
+    expect(engine.settings()[MODE_SETTING]).toBe(STRAIGHT)
+  })
+
+  // Probability 0 %: no division repeats and the output is the dry input.
+  // 50 %: about half of the divisions repeat, and the LED flashes for each
+  // one. A skipped division fades the dry input in from the seam's
+  // silence. The old core switched to the dry input in one sample: a step
+  // of 4 V with this sine.
+  it('repeats no division at 0 % and about half of them at 50 %, with no click', async () => {
+    const engine = await stutter({ length: 0.2, prob: 4 })
+    const { out, input } = play(engine, 3, { cv: chirp(SR), in2: gate(SR) })
+    expect(copyError(out, input, SR, 2 * SR - 1, 0)).toBeLessThan(1e-5)
+
+    const half = await stutter({ length: 0.5, prob: 2 })
+    const res = play(half, 1 + 40 * freeSec(0.5), { cv: sine(100, SR), in2: gate(SR) })
+    let flashes = 0
+    for (let b = 1; b < res.lights.length; b++) if (res.lights[b] - res.lights[b - 1] > 0.5) flashes++
+    expect(flashes).toBeGreaterThan(10)
+    expect(flashes).toBeLessThan(30)
+    const own = (4 * 2 * Math.PI * 100) / SR
+    expect(maxStep(res.out, SR - 2, res.out.length)).toBeLessThan(1.5 * own)
+  })
+
+  // Mix: out = dry + mix * (repeat - dry), so mix 0 is the dry input
+  // exactly and mix 0.5 is the mean of the two.
+  it('mixes the repeat with the dry input', async () => {
+    for (const mix of [0, 0.5]) {
+      const engine = await stutter({ length: 0.5, mix })
+      const E = SR
+      const L = Math.round(freeSec(0.5) * SR)
+      const { out, input } = play(engine, 1 + freeSec(0.5), { cv: chirp(SR), in2: gate(E) })
+      let worst = 0
+      for (let i = E + 2400; i < E + L - 300; i++) {
+        worst = Math.max(worst, Math.abs(out[i] - (input[i] + mix * (input[i - L] - input[i]))))
+      }
+      expect(worst, `mix ${mix}`).toBeLessThan(COPY_TOL)
+    }
+  })
+
+  it('ends at exactly 0 V in silence after a stutter', async () => {
+    const engine = await stutter({ mode: DECAY, behav: 0.7 })
+    play(engine, 2, { cv: sine(300, SR), in2: (t) => ((t / 6000) % 2 < 1 ? 10 : 0) })
+    const { out } = play(engine, 1)
+    expect(out.subarray(out.length / 2).every((v) => v === 0)).toBe(true)
+  })
+
+  // A huge sample on the CV jack while the buffer records counts as
+  // silence. Stored, it would come back as a full-scale click in every
+  // repeat.
+  it('keeps one huge input sample out of the repeats', async () => {
+    for (const bad of [Infinity, 1e30, NaN]) {
+      const engine = await stutter({ length: 0.5 })
+      const B = SR - 2000
+      const cv = (t) => (t === B ? bad : sine(200, SR, 1)(t))
+      const { out } = play(engine, 1.6, { cv, in2: gate(SR) })
+      const after = out.subarray(SR, out.length)
+      expect(span(after)).toBeGreaterThan(1.5)
+      expect(
+        after.every((v) => Math.abs(v) < 1.01),
+        `${bad}`,
+      ).toBe(true)
+    }
+  })
+
+  // A NaN on IN1 or IN2 leaves the trigger as it was, and a NaN control
+  // goes back to its default (the length knob: 0.4, a 95.7 ms free slice).
+  it('ignores a NaN on IN1 and IN2, and puts a NaN length back to 0.4', async () => {
+    const engine = await stutter({ length: 1 })
+    engine.setControl(LENGTH, NaN)
+    const E = SR
+    const L = Math.round(freeSec(0.4) * SR)
+    const { out, input } = play(engine, 1.3, {
+      cv: chirp(SR),
+      in1: (t) => (t % 1000 === 0 ? NaN : 0),
+      in2: (t) => (t >= E && t % 7 === 0 ? NaN : t >= E ? 10 : 0),
+    })
+    expect(copyError(out, input, E + 2000, L - 2400, L)).toBeLessThan(COPY_TOL)
+    expect(out.every(Number.isFinite)).toBe(true)
+  })
+
+  // Not testable from the output: the smoothers of the amount and the mix
+  // now snap to a target of 0 instead of decaying into subnormal numbers
+  // (the host measurement found both subnormal after 60 s of silence
+  // before the fix, and both exactly 0 after), and the core clamps a NaN
+  // parameter, which the glue's own control clamp already stops.
+})
+
 // Every effect: one bad sample on the audio jack must not stop it for good. A
 // filter state that holds a NaN stays NaN, and the output clamp then turns it
 // into a steady +5 V.

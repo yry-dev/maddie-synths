@@ -62,7 +62,7 @@ first. Do the items in order, one at a time.
 
 ## 5. Buffer and spectral effects
 
-- [ ] mod2-stutter
+- [ ] mod2-stutter (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-freeze
 - [ ] mod2-granular (all steps done but step 8: listen in Rack and on the page)
 - [ ] mod2-pitch-shifter
