@@ -75,6 +75,26 @@ One part of the bench that feeds an input jack of the web module: a clock, a man
 **Monitor tone**:
 A tone that the bench plays from one CV or gate output of the web module, so the reader can hear a module that makes no sound of its own.
 
+### Samples
+
+**Sample bank**:
+The ordered set of recorded sounds that one sample-playing module carries. Its size and order are fixed by the module.
+_Avoid_: Sample set, kit
+
+**Slot**:
+One numbered place in a sample bank. A slot holds one sound or is empty.
+
+**Sample group**:
+Six adjacent slots of the mod2-sample bank, chosen together by one control.
+_Avoid_: Bank (a bank is all the slots)
+
+**Sample header**:
+The generated file that gives a sample bank to a firmware when the firmware is built.
+
+**Sample bank builder**:
+The browser tool with which a reader fills a sample bank and gets it in a form that a unit can take.
+_Avoid_: Sampler (the sampler is the module), converter
+
 ### Hardware and build
 
 **Board**:

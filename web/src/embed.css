@@ -31,6 +31,13 @@
  * "rounded" in a test comment became a stray rule. Name the only sources here.
  */
 @source "./**/*.{vue,js}";
+/*
+ * The Sample bank builder has its own embed and stylesheet
+ * (sample-bank-embed.css). Leave its files out, so that a word in them adds
+ * no rule to this stylesheet.
+ */
+@source not "./**/sample-*.js";
+@source not "./**/SampleBank*.vue";
 
 /* On the development page these styles are on <body>. Here the widget root gets them. */
 @layer base {

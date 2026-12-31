@@ -1,0 +1,23 @@
+/*
+ * The Sample bank builder's embed build. It follows embed.css: the host page
+ * owns <html> and <body>, and the scope plugin in vite.sample-bank.config.js
+ * moves every rule under .maddie-web-module, the root class of both embeds.
+ * See embed.css for the reasons behind each line.
+ */
+
+@layer theme, base, components, utilities;
+
+@import "tailwindcss/theme.css" layer(theme);
+@import "tailwindcss/preflight.css" layer(base);
+@import "tailwindcss/utilities.css" layer(utilities) source(none);
+
+@import "./app.css";
+@import "./sample-bank.css";
+
+@source "./**/*.{vue,js}";
+
+@layer base {
+  .maddie-web-module {
+    @apply rounded-lg bg-bench text-paper antialiased;
+  }
+}

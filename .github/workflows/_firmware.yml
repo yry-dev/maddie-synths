@@ -124,12 +124,22 @@ jobs:
       # root Makefile's `dist` target -- the repo intentionally ships some WIP
       # sketches that don't yet compile (e.g. the Mutable Instruments ports that
       # need un-vendored headers). The build fails only if none compile.
+      #
+      # mod2-sample also needs a sample.h, which the repo may not hold. As the
+      # root Makefile does, write an empty sample bank with the Sample bank
+      # builder's header writer (node, preinstalled on the runner; no packages)
+      # into out/, and put that folder on the include path. This is a check of
+      # the header format that readers download, so it is strict: if node or
+      # the compile fails, the step fails (mod2-breakbeats keeps its warning).
+      # A firmware with an empty bank plays nothing, so its .uf2 does not go
+      # into artifacts/, and release.yml does not publish it.
       - name: Compile firmwares
+        id: compile
         if: steps.select.outputs.has == 'true'
         run: |
           set -uo pipefail
           mkdir -p artifacts
-          built=""; failed=""
+          built=""; failed=""; checked=""
           while IFS= read -r fw; do
             [ -n "$fw" ] || continue
             echo "=== Building $fw (${{ matrix.fqbn }}) ==="
@@ -147,14 +157,33 @@ jobs:
               failed="$failed $fw"
               continue
             fi
+            extra=()
+            empty_bank=false
+            if [ "$fw" = mod2-sample ] && [ ! -f "$(dirname "$ino")/sample.h" ]; then
+              empty_bank=true
+              if ! node web/tools/write-sample-header.js "$PWD/out/mod2-sample-bank/sample.h"; then
+                echo "::error title=sample header check failed::web/tools/write-sample-header.js failed"
+                exit 1
+              fi
+              extra=(--build-property "compiler.cpp.extra_flags=\"-I$PWD/out/mod2-sample-bank\"")
+            fi
             if arduino-cli compile \
                 --config-file arduino-cli.yaml \
                 --fqbn "${{ matrix.fqbn }}" \
                 --libraries firmwares/shared \
                 --output-dir "out/$fw" \
+                "${extra[@]}" \
                 "$(dirname "$ino")"; then
-              cp "out/$fw/$fw.ino.${{ matrix.ext }}" "artifacts/$fw.${{ matrix.ext }}"
-              built="$built $fw"
+              if [ "$empty_bank" = true ]; then
+                echo "$fw compiled with an empty sample bank; its .${{ matrix.ext }} is not published."
+                checked="$checked $fw"
+              else
+                cp "out/$fw/$fw.ino.${{ matrix.ext }}" "artifacts/$fw.${{ matrix.ext }}"
+                built="$built $fw"
+              fi
+            elif [ "$empty_bank" = true ]; then
+              echo "::error title=sample header check failed::$fw did not compile with the empty sample bank"
+              exit 1
             else
               echo "::warning title=firmware build skipped::$fw did not compile and was skipped"
               failed="$failed $fw"
@@ -162,15 +191,18 @@ jobs:
           done < selected.txt
           echo ""
           echo "Built:$built"
+          [ -n "$checked" ] && echo "Compiled as a check only (empty sample bank):$checked" || true
           [ -n "$failed" ] && echo "Skipped (failed to compile):$failed" || true
-          # Fail only if literally nothing built for this board.
-          if [ -z "$built" ]; then
+          # Fail only if literally nothing compiled for this board.
+          if [ -z "$built$checked" ]; then
             echo "::error::No ${{ matrix.board }} firmware compiled."
             exit 1
           fi
+          # A run that only checked mod2-sample has nothing to upload.
+          if [ -n "$built" ]; then echo "artifacts=true" >> "$GITHUB_OUTPUT"; fi
 
       - name: Upload firmware artifacts
-        if: steps.select.outputs.has == 'true'
+        if: steps.compile.outputs.artifacts == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: firmware-${{ matrix.board }}

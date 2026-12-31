@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite'
 import vue from '@vitejs/plugin-vue'
 import tailwindcss from '@tailwindcss/vite'
+import { resolve } from 'node:path'
 
 export default defineConfig({
   plugins: [vue(), tailwindcss()],
@@ -11,6 +12,16 @@ export default defineConfig({
   // worklet is bundled as a worker chunk. The iife format puts the worklet and
   // everything it imports from src/lib/ into that one file.
   worker: { format: 'iife' },
+  // Two pages: the web modules (index.html) and the Sample bank builder
+  // (sample-bank.html).
+  build: {
+    rolldownOptions: {
+      input: {
+        main: resolve(import.meta.dirname, 'index.html'),
+        sampleBank: resolve(import.meta.dirname, 'sample-bank.html'),
+      },
+    },
+  },
   test: {
     include: ['tests/unit/**/*.test.js'],
     environment: 'node',

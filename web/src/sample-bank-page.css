@@ -1,0 +1,15 @@
+/*
+ * The Sample bank builder's development page (sample-bank.html). Like
+ * style.css, the page owns the whole document, so it takes all of Tailwind.
+ */
+
+@import "tailwindcss" source(none);
+@source "./**/*.{vue,js}";
+@import "./app.css";
+@import "./sample-bank.css";
+
+@layer base {
+  body {
+    @apply bg-bench text-paper antialiased;
+  }
+}

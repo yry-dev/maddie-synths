@@ -1,10 +1,13 @@
 /* Sample
 
 Description:
-One-shot 16-bit PCM sample player - up to 18 samples (~20 s total) stored
-in flash. Two-stage selection: group (POT2) then index within group
-(POT3). Variable-speed playback (0.5-1.5x) with anti-aliasing
-interpolation. Requires a generated sample.h (see scripts/wav_to_sample.py).
+One-shot 16-bit PCM sample player - up to 18 samples stored in flash.
+Two-stage selection: group (POT2) then index within group (POT3).
+Variable-speed playback (0.5-1.5x) with anti-aliasing interpolation.
+The samples come from sample.h in this folder. Make it with the Sample bank
+builder (web/sample-bank.html), which keeps a bank to 1,957,888 bytes, about
+26.7 s at 36.6 kHz. With no sample.h here, `make mod2-sample` builds the
+firmware with an empty bank, which plays nothing.
 
 Key Variables:
   A0 -> Playback speed (0.5-1.5x)

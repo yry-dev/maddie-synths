@@ -181,8 +181,13 @@ never be committed. The files are available from HAGIWO's Patreon:
 
 Copy the `sample.h` from each download into that firmware's folder, then build
 it with `make mod2-sample` or `make mod2-breakbeats`. Without the file the
-build stops at `#include "sample.h"`; `make dist` and CI skip that firmware and
-go on.
+`mod2-breakbeats` build stops at `#include "sample.h"`; `make dist` and CI skip
+that firmware and go on. `mod2-sample` builds without the file, with an empty
+sample bank (it needs `node` for that).
+
+For `mod2-sample` you can also make a sample bank from your own sounds with the
+Sample bank builder (`web/sample-bank.html`; `pnpm dev` in `web/` serves it).
+It writes the `sample.h` for you.
 
 Please support the original creator!
 

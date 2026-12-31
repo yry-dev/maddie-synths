@@ -41,7 +41,7 @@ Digital sample playback module with 18 sample slots and variable playback speed.
 
 - **16-Bit PCM Samples**:
   - High-quality sample storage
-  - Up to 20 seconds total sample storage
+  - Up to about 26.7 seconds total sample storage (the Sample bank builder's limit)
   - Samples stored in flash memory (sample.h)
 
 - **Anti-Aliasing**:
@@ -92,16 +92,24 @@ Digital sample playback module with 18 sample slots and variable playback speed.
 
 ## Loading Custom Samples
 
-Samples are stored in the `sample.h` file. 
-The one Hagiwo did is located at his patreon page. Go give the maker some love!
+The firmware reads its sample bank from `sample.h`, a sample header that the build compiles in.
+HAGIWO's own bank is on his Patreon page. Go give the maker some love!
 
-To load your own samples:
+To make a bank from your own sounds, use the Sample bank builder at
+[madelyn.sh/tools/sample-bank/](https://madelyn.sh/tools/sample-bank/). In this repo, `pnpm dev` in `web/`
+serves it at `/sample-bank.html`. Put a sound file in each slot that you want, then download `sample.h`.
 
-1. Convert audio to 16-bit PCM, mono
-2. Sample rate should match ~36.6 kHz or will be pitch-shifted
-3. Format samples as C arrays in sample.h
-4. Update sample count and lengths
-5. Recompile and upload firmware
+Put `sample.h` in this folder, next to `mod2-sample.ino`, then build and flash:
+
+```sh
+make mod2-sample
+make upload FW=mod2-sample PORT=<port>   # make board-list shows the port
+```
+
+In the Arduino IDE, put `sample.h` in the sketch folder and upload the sketch.
+
+With no `sample.h` in this folder, `make mod2-sample` builds the firmware with an empty bank. The unit
+then plays nothing.
 
 ## Version History
 
@@ -124,7 +132,7 @@ To load your own samples:
 - **Sample Rate**: ~36.6 kHz (150 MHz / 4096)
 - **Audio Resolution**: 10-bit PWM output, 16-bit sample storage
 - **Sample Format**: 16-bit PCM, mono
-- **Maximum Storage**: ~20 seconds total (at 36.6 kHz)
+- **Maximum Storage**: about 26.7 seconds total (at 36.6 kHz), the limit of the Sample bank builder
 - **Interpolation**: Linear (fractional indexing)
 - **Speed Resolution**: 12-bit fractional indexing
 
